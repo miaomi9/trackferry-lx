@@ -1,6 +1,7 @@
 package com.trackferry.nativeapp.player
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -59,5 +60,44 @@ class MvRulesTest {
     fun sharpnessUsesCommonNames() {
         val sizes = listOf(3840 to 2160, 1920 to 800, 1080 to 1920, 1280 to 720, 640 to 360, 0 to 0)
         assertEquals(listOf("4K", "1080p", "1080p", "720p", "360p", ""), sizes.map { (w, h) -> MvRules.sharpness(w, h) })
+    }
+
+    @Test
+    fun autoCropFollowsWebRule() {
+        // 16:9 视频在 20:9 (915x412) 手机横屏：裁掉约 20% <= 25%，默认铺满
+        assertTrue(MvRules.autoCropMV(16f / 9f, 915f / 412f))
+        assertTrue(MvRules.autoCropMV(16f / 9f, 16f / 9f))
+        // 4:3、竖拍、裁掉超过四分之一、竖屏视口或非法比例：默认完整画面
+        assertFalse(MvRules.autoCropMV(4f / 3f, 915f / 412f))
+        assertFalse(MvRules.autoCropMV(9f / 16f, 915f / 412f))
+        assertFalse(MvRules.autoCropMV(16f / 9f, 2.5f))
+        assertFalse(MvRules.autoCropMV(2.5f, 16f / 9f))
+        assertFalse(MvRules.autoCropMV(16f / 9f, 412f / 915f))
+        assertFalse(MvRules.autoCropMV(Float.NaN, 2f))
+    }
+
+    @Test
+    fun manageEntryRespectsRoleServerModeAndTrack() {
+        val libTrack = FakeMvHost.track(id = "7", source = "library")
+        val onlineTrack = FakeMvHost.track(id = "7", source = "netease")
+        val onlineIdTrack = FakeMvHost.track(id = "online:netease:123", source = "library")
+
+        // 管理员 + 支持管理的新服务端 + 非纯听 + 非沙盒 + 曲库歌
+        assertTrue(MvManagePolicy.canManageTrack(libTrack, canSettings = true, listeningMode = false, sandboxMode = false, adminSupported = true))
+        assertTrue(MvManagePolicy.showTrackMenuManage(libTrack, hasMv = false, anyVideo = true, canSettings = true, listeningMode = false, sandboxMode = false, adminSupported = true))
+        assertFalse("没扫到视频且这首歌没 MV 时不显示指定入口", MvManagePolicy.showTrackMenuManage(libTrack, hasMv = false, anyVideo = false, canSettings = true, listeningMode = false, sandboxMode = false, adminSupported = true))
+
+        // 旧服务端、普通成员、纯听模式、沙盒模式、在线歌：均不显示管理入口
+        assertFalse(MvManagePolicy.canManageTrack(libTrack, canSettings = true, listeningMode = false, sandboxMode = false, adminSupported = false))
+        assertFalse(MvManagePolicy.canManageTrack(libTrack, canSettings = false, listeningMode = false, sandboxMode = false, adminSupported = true))
+        assertFalse(MvManagePolicy.canManageTrack(libTrack, canSettings = true, listeningMode = true, sandboxMode = false, adminSupported = true))
+        assertFalse(MvManagePolicy.canManageTrack(libTrack, canSettings = true, listeningMode = false, sandboxMode = true, adminSupported = true))
+        assertFalse(MvManagePolicy.canManageTrack(onlineTrack, canSettings = true, listeningMode = false, sandboxMode = false, adminSupported = true))
+        assertFalse(MvManagePolicy.canManageTrack(onlineIdTrack, canSettings = true, listeningMode = false, sandboxMode = false, adminSupported = true))
+
+        // 多视频时普通成员/旧服务端/纯听模式仍可换着看；单视频时只有可管理才显示
+        assertTrue(MvManagePolicy.showPlayerSwap(itemCount = 2, canManageCurrentTrack = false))
+        assertFalse(MvManagePolicy.showPlayerSwap(itemCount = 1, canManageCurrentTrack = false))
+        assertTrue(MvManagePolicy.showPlayerSwap(itemCount = 1, canManageCurrentTrack = true))
     }
 }

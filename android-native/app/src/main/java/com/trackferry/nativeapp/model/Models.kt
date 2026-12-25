@@ -466,3 +466,15 @@ data class LibrarySnapshot(
     val artistCount: Int? = null,
     val catalogRevision: Long = 0,
 )
+
+/** 热评加载状态（对齐 web/src/components/Comments.tsx 的 useTalkState）。 */
+enum class TalkLoadStatus { Loading, Ready, Empty }
+
+/** 歌曲热评当前状态：加载中、已就绪或为空（区分服务端关闭和这首歌无热评）。 */
+@Immutable
+data class TalkUiState(
+    val status: TalkLoadStatus = TalkLoadStatus.Empty,
+    val items: List<CommentItem> = emptyList(),
+    val off: Boolean = false,
+    val total: Long = 0L,
+)

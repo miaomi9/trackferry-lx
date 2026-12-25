@@ -300,14 +300,16 @@ class MvUiTest {
         assertTrue("有热评时歌名与进度条之间应留出气泡区", withTalkProgressTop - withTalkTitleBottom > 120f)
         rule.onNodeWithTag("mv.talkToggle").assertIsDisplayed()
 
-        // 换成没有热评：歌名紧挨进度条上方，没有热评按钮、没有空白胶囊
+        // 换成没有热评：歌名紧挨进度条上方，底部胶囊与热评按钮保持在位不跳，点一下原地说明暂无热评
         currentComments = emptyList()
         pump()
         val noTalkTitleBottom = rule.onNodeWithTag("mv.portrait.title").fetchSemanticsNode().boundsInRoot.bottom
         val noTalkProgressTop = rule.onNodeWithTag("mv.progress").fetchSemanticsNode().boundsInRoot.top
         assertTrue("没热评时歌名应紧贴进度条上方", noTalkProgressTop - noTalkTitleBottom < 40f)
-        assertTrue(rule.onAllNodesWithTag("mv.talkToggle").fetchSemanticsNodes().isEmpty())
-        assertTrue(rule.onAllNodesWithTag("mv.capsule").fetchSemanticsNodes().isEmpty())
+        rule.onNodeWithTag("mv.capsule").assertIsDisplayed()
+        rule.onNodeWithTag("mv.talkToggle").assertIsDisplayed().performClick()
+        pump(100L)
+        rule.onNodeWithText("这首歌暂无热评").assertIsDisplayed()
     }
 
     @Test

@@ -399,8 +399,10 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
     private fun watchMvList() {
         appScope.launch(Dispatchers.Main.immediate) {
             combine(_currentMe, _routeStatus, networkRepository.library) { me, route, library ->
-                Triple(me.userId, route.kind != RouteKind.Offline, library.catalogRevision)
-            }.distinctUntilChanged().collectLatest { (user, online, _) ->
+                listOf(me.userId, me.canSettings, route.kind != RouteKind.Offline, library.catalogRevision)
+            }.distinctUntilChanged().collectLatest { key ->
+                val user = key[0] as Long
+                val online = key[2] as Boolean
                 if (user <= 0 || !online) return@collectLatest
                 delay(MV_SETTLE_MS) // 同步时曲库会连着变几次，等它停下来
                 mv.refresh()

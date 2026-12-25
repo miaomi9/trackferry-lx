@@ -197,6 +197,7 @@ internal tailrec fun Context.findActivity(): Activity? = when (this) {
 fun TrackFerryRoot(
     app: TrackFerryApp,
     isForeground: Boolean,
+    isInPictureInPicture: Boolean = false,
 ) {
     val themeMode by app.themeMode.collectAsState()
     val lightPreset by app.lightPreset.collectAsState()
@@ -433,7 +434,29 @@ fun TrackFerryRoot(
         val sheetHazeActive = enableHaze && sheetHazeState != null && (sheetStack.isNotEmpty() || lastRenderedRoute != null)
 
         val mvOwned by app.mv.owned.collectAsState()
-        val mvEntry = remember(mvOwned) { MvEntry(mvOwned, app.mv::open) }
+        val mvAnyVideo by app.mv.anyVideo.collectAsState()
+        val mvAdminSupported by app.mv.adminSupported.collectAsState()
+        var mvPickerTrack by remember { mutableStateOf<Track?>(null) }
+        var mvFitCover by remember { mutableStateOf(app.preferences.mvFitCover()) }
+        val mvEntry = remember(
+            mvOwned,
+            mvAnyVideo,
+            mvAdminSupported,
+            currentMe.canSettings,
+            listen,
+            serverConfig.isSandboxMode,
+        ) {
+            MvEntry(
+                owned = mvOwned,
+                open = app.mv::open,
+                anyVideo = mvAnyVideo,
+                adminSupported = mvAdminSupported,
+                canSettings = currentMe.canSettings,
+                listeningMode = listen,
+                sandboxMode = serverConfig.isSandboxMode,
+                manage = { t, _ -> mvPickerTrack = t },
+            )
+        }
         val mvOpen by remember { app.mv.show.map { it != null }.distinctUntilChanged() }.collectAsState(false)
 
         // 实时同步系统状态栏与导航栏图标颜色（看 MV 时由 MV 页接管，免得浅色主界面把深色全屏状态栏刷黑）
@@ -1342,12 +1365,38 @@ fun TrackFerryRoot(
                         app.haptics.lightTick()
                         app.playbackStore.toggleCommentBubbles()
                     },
-                    commentsFor = { mvTrack ->
-                        remember(mvTrack.id, mvTrack.title, mvTrack.artist, dataRevision) {
-                            if (app.switchingRepository.isSandboxMode()) app.repository.getComments(mvTrack.id)
-                            else app.networkRepository.getCommentsForTrack(mvTrack)
+                    talkStateFor = { mvTrack ->
+                        remember(mvTrack.id, mvTrack.title, mvTrack.artist, dataRevision, serverConfig.isSandboxMode) {
+                            if (app.switchingRepository.isSandboxMode()) {
+                                val list = app.repository.getComments(mvTrack.id)
+                                if (list.isNotEmpty()) {
+                                    com.trackferry.nativeapp.model.TalkUiState(
+                                        status = com.trackferry.nativeapp.model.TalkLoadStatus.Ready,
+                                        items = list,
+                                        off = false,
+                                        total = list.size.toLong(),
+                                    )
+                                } else {
+                                    com.trackferry.nativeapp.model.TalkUiState(
+                                        status = com.trackferry.nativeapp.model.TalkLoadStatus.Empty,
+                                    )
+                                }
+                            } else {
+                                app.networkRepository.getCommentsStateForTrack(mvTrack)
+                            }
                         }
                     },
+                    canManageTrack = { mvEntry.canManage(it) },
+                    pickerTrack = mvPickerTrack,
+                    onOpenPicker = { mvPickerTrack = it },
+                    onClosePicker = { mvPickerTrack = null },
+                    onPickerToast = { app.playbackStore.setErrorMessage(it) },
+                    fitCover = mvFitCover,
+                    onFitCoverChange = { cover ->
+                        mvFitCover = cover
+                        app.preferences.saveMvFitCover(cover)
+                    },
+                    inPictureInPicture = isInPictureInPicture,
                 )
 
                 // 播放或接力错误轻提示条（自动 3.5s 消失或点击关闭）

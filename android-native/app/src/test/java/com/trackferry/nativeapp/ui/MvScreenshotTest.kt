@@ -230,7 +230,8 @@ class MvScreenshotTest {
             advanceMs = 800L,
         )
         rule.onNodeWithTag("mv.portrait.title").assertIsDisplayed()
-        assertTrue(rule.onAllNodesWithTag("mv.talkToggle").fetchSemanticsNodes().isEmpty())
+        rule.onNodeWithTag("mv.talkToggle").assertIsDisplayed()
+        rule.onNodeWithText("无热评").assertIsDisplayed()
         savePng(rule.runOnIdle { capture(view) }, "03-没有热评.png")
     }
 

@@ -122,6 +122,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.trackferry.nativeapp.BuildConfig
+import com.trackferry.nativeapp.core.clockText
+import com.trackferry.nativeapp.core.dayText
 import com.trackferry.nativeapp.core.sourceTracks
 import com.trackferry.nativeapp.core.totalArtists
 import com.trackferry.nativeapp.core.totalTracks
@@ -4840,10 +4842,7 @@ fun SettingsSubPage(
                 ?: last?.optLong("finished_ms", 0L)?.takeIf { it > 0L }
                 ?: 0L
             if (fnFinishedMs > 0L) {
-                feiniuLastScan = runCatching {
-                    val zdt = java.time.Instant.ofEpochMilli(fnFinishedMs).atZone(java.time.ZoneId.systemDefault())
-                    "%02d-%02d %02d:%02d".format(zdt.monthValue, zdt.dayOfMonth, zdt.hour, zdt.minute)
-                }.getOrDefault("")
+                feiniuLastScan = "${clockText(fnFinishedMs)} ${dayText(fnFinishedMs)}"
             }
             (sourceTracks(last, "feiniu") ?: totalTracks.takeIf { it >= 0 && feiniuServing })?.let { feiniuTracks = it }
         }
@@ -5429,8 +5428,8 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                                         SettingTallyItem(value = "$feiniuTracks", label = "首歌")
                                         SettingTallyItem(value = "${if (serverArtistCount > 0) serverArtistCount else defaultArtistCount}", label = "位歌手")
                                         SettingTallyItem(
-                                            value = feiniuLastScan.takeIf { it.isNotBlank() } ?: if (AdminApiHelper.isLive(app)) "已同步" else "演示",
-                                            label = "最近同步",
+                                            value = feiniuLastScan.substringBefore(' ').ifBlank { if (AdminApiHelper.isLive(app)) "已同步" else "演示" },
+                                            label = if (feiniuLastScan.isBlank()) "最近同步" else "${feiniuLastScan.substringAfter(' ')}同步",
                                         )
                                     }
                                     Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))

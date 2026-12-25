@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -75,6 +77,8 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import com.trackferry.nativeapp.core.PinyinSearch
 import com.trackferry.nativeapp.core.SourceCatalog
+import com.trackferry.nativeapp.core.agoText
+import com.trackferry.nativeapp.core.grouped
 import com.trackferry.nativeapp.core.TitleOrder
 import com.trackferry.nativeapp.design.DesignTokens
 import com.trackferry.nativeapp.design.GlassBottomSheet
@@ -140,6 +144,7 @@ internal fun PwaButton(
     small: Boolean = false,
     enabled: Boolean = true,
     icon: TfIcon? = null,
+    minHeight: Dp? = null,
 ) {
     val palette = LocalPalette.current
     val radius = DesignTokens.Layout.sheetHandleHeightDp + DesignTokens.Layout.dockCapsulePaddingDp / 2
@@ -156,7 +161,7 @@ internal fun PwaButton(
         PwaBtnKind.Quiet -> palette.ink2
         PwaBtnKind.Default -> palette.inkBright
     }
-    val minH = if (small) DesignTokens.Layout.sheetHandleWidthDp else DesignTokens.Layout.chipHeightDp
+    val minH = minHeight ?: if (small) DesignTokens.Layout.sheetHandleWidthDp else DesignTokens.Layout.chipHeightDp
     val hPad = if (kind == PwaBtnKind.Quiet) DesignTokens.Layout.dockBottomMarginDp else DesignTokens.Layout.gutterDp
     Row(
         modifier = Modifier
@@ -1124,7 +1129,7 @@ internal fun NeteasePlaylistDetailScreen(
                     Text(
                         text = if (online != null) {
                             "曲目来自${ClientApiService.sourcePlatformLabel(shownSource).ifBlank { "在线平台" }}；曲库有的放曲库的，放不了的换一家在线音源"
-                        } else "${formatAgo(remoteSyncedAtMs)}同步，每天自动刷新",
+                        } else "${agoText(remoteSyncedAtMs).ifEmpty { "还没" }}同步，每天自动刷新",
                         color = palette.ink3,
                         fontSize = DesignTokens.TypeSize.caption,
                     )
@@ -1574,55 +1579,75 @@ private fun SyncedEntryRow(
     }
 }
 
-private fun formatAgo(ms: Long): String {
-    if (ms <= 0L) return "还没"
-    val mins = ((System.currentTimeMillis() - ms) / 60_000L).coerceAtLeast(0L)
-    return when {
-        mins < 1L -> "刚刚"
-        mins < 60L -> "$mins 分钟前"
-        mins < 24 * 60L -> "${mins / 60L} 小时前"
-        else -> "${mins / (24 * 60L)} 天前"
-    }
+/** 曲库目录的三类，顺序就是切换栏的顺序。 */
+internal enum class CatalogKind(val title: String, val unit: String) {
+    Artists("歌手", "位歌手"),
+    Albums("专辑", "张专辑"),
+    Tracks("歌曲", "首歌"),
 }
+
+private const val CATALOG_PAGE = 50
 
 /**
  * 1:1 移植 `web/src/pages/Library.tsx:569-670` + `library-catalog.css` 的 `Catalog`（全部专辑 / 全部歌手统一目录页）：
  * - 顶行：纯文字 `< 曲库` + 输出设备胶囊；
- * - `.catalog-head`：`全部专辑` / `全部歌手` + `N 张专辑` / `N 位歌手`；
- * - `.catalog-bar`（底部细线）：左 `.catalog-switch` 下划线 Tab（`歌手` | `专辑` 互相直切）+ 右 `.catalog-sort` 排序文字按钮（点击弹出底部排序 `Sheet`）；
- * - 网格：专辑 3 列（封面 6dp 圆角 + 标题最多 2 行 + 歌手），歌手 4 列（圆形头像 + 居中歌手名 + `N 首`）。
+ * - `.catalog-head`：`全部专辑` / `全部歌手` / `全部歌曲` + 总数；歌曲多一个「随机播放」；
+ * - `.catalog-bar`（底部细线）：左 `.catalog-switch` 下划线 Tab（`歌手` | `专辑` | `歌曲` 互相直切）+ 右 `.catalog-sort` 排序文字按钮（点击弹出底部排序 `Sheet`）；
+ * - 网格：专辑 2～3 列（封面 6dp 圆角 + 标题最多 2 行 + 歌手），歌手 3～4 列（圆形头像 + 居中歌手名 + `N 首`）；歌曲是分页列表。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun LibraryCatalogScreen(
-    isArtists: Boolean,
+    kind: CatalogKind,
     albums: List<Album>,
     artists: List<Artist>,
     activeOutput: OutputTarget,
     onOpenOutputSheet: () -> Unit,
-    onSwitchKind: (Boolean) -> Unit,
+    onSwitchKind: (CatalogKind) -> Unit,
     onBack: () -> Unit,
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
     repository: NetworkRepository? = null,
     catalogRevision: Long = 0,
     total: Int? = null,
+    library: LibrarySnapshot,
+    currentTrackId: String?,
+    onPlayQueue: (List<Track>, Int) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onOpenTrackMenu: (Track) -> Unit,
 ) {
     val palette = LocalPalette.current
+    val isArtists = kind == CatalogKind.Artists
+    val isTracks = kind == CatalogKind.Tracks
+    val context = LocalContext.current
+    val app = remember(context) { context.applicationContext as? TrackFerryApp }
+    val live = AdminApiHelper.rememberIsLive(app)
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    // 一页 50 首，同网页的「全部歌曲」目录
+    val songs = remember(repository) { AllSongsState(CATALOG_PAGE) }
+    var drawing by remember { mutableStateOf(false) }
+    if (isTracks) LaunchedEffect(songs, songs.request, catalogRevision, live) { songs.load(app, repository, library, live) }
     var albumSort by remember { mutableStateOf(CatalogSort.Added) }
     var artistSort by remember { mutableStateOf(CatalogSort.Tracks) }
     var sortSheetOpen by remember { mutableStateOf(false) }
 
-    val activeSort = if (isArtists) artistSort else albumSort
+    val activeSort = when (kind) {
+        CatalogKind.Artists -> artistSort
+        CatalogKind.Albums -> albumSort
+        CatalogKind.Tracks -> if (songs.sort == "name") CatalogSort.Name else CatalogSort.Added
+    }
     val order = when (activeSort) {
         CatalogSort.Added -> "default"
         CatalogSort.Tracks -> "count"
         CatalogSort.Name -> "name"
     }
-    var pagedAlbums by remember(repository, isArtists, activeSort, catalogRevision) { mutableStateOf<List<Album>?>(null) }
-    var pagedArtists by remember(repository, isArtists, activeSort, catalogRevision) { mutableStateOf<List<Artist>?>(null) }
-    var next by remember(repository, isArtists, activeSort, catalogRevision) { mutableStateOf<JSONObject?>(null) }
+    var pagedAlbums by remember(repository, kind, activeSort, catalogRevision) { mutableStateOf<List<Album>?>(null) }
+    var pagedArtists by remember(repository, kind, activeSort, catalogRevision) { mutableStateOf<List<Artist>?>(null) }
+    var next by remember(repository, kind, activeSort, catalogRevision) { mutableStateOf<JSONObject?>(null) }
 
     suspend fun readPage(after: JSONObject?) {
+        if (isTracks) return
         val source = repository ?: return
         if (isArtists) {
             val result = withContext(Dispatchers.IO) {
@@ -1647,7 +1672,7 @@ internal fun LibraryCatalogScreen(
         }
     }
 
-    LaunchedEffect(repository, isArtists, activeSort, catalogRevision) { readPage(null) }
+    LaunchedEffect(repository, kind, activeSort, catalogRevision) { readPage(null) }
     val sortLabel: (CatalogSort) -> String = { s ->
         when (s) {
             CatalogSort.Added -> "最近收录"
@@ -1668,21 +1693,23 @@ internal fun LibraryCatalogScreen(
             CatalogSort.Name -> artists.sortedBy { it.name }
         }
     }
-    val title = if (isArtists) "歌手" else "专辑"
+    val title = kind.title
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
-    val artistCols = adaptiveGridColumns(phone = 4, tablet = 6, largeTablet = 7)
-    val albumCols = adaptiveGridColumns(phone = 3, tablet = 5, largeTablet = 5)
+    // 420 以下专辑两列、歌手三列，同网页
+    val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp <= 420
+    val artistCols = adaptiveGridColumns(phone = if (narrow) 3 else 4, tablet = 6, largeTablet = 7)
+    val albumCols = adaptiveGridColumns(phone = if (narrow) 2 else 3, tablet = 5, largeTablet = 5)
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
+            state = listState,
             flingBehavior = rememberIosFlingBehavior(),
             contentPadding = PaddingValues(
                 start = DesignTokens.Layout.gutterDp,
                 end = DesignTokens.Layout.gutterDp,
-                top = DesignTokens.Layout.trackCoverRadiusDp,
+                top = DesignTokens.Layout.spaceXlDp,
                 bottom = bottomClearance,
             ),
-            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
@@ -1698,60 +1725,78 @@ internal fun LibraryCatalogScreen(
                 }
             }
             item(key = "cat_head") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.gutterDp),
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = DesignTokens.Layout.folderChipPadDp, bottom = DesignTokens.Layout.spaceXlDp),
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space3xlDp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = "全部$title",
                         color = palette.inkBright,
-                        fontSize = DesignTokens.TypeSize.displayLarge,
-                        lineHeight = DesignTokens.TypeSize.displayLargeLineHeight,
+                        fontSize = DesignTokens.TypeSize.catalogHeading,
+                        lineHeight = DesignTokens.TypeSize.catalogHeadingLineHeight,
                         fontWeight = FontWeight(520),
                     )
+                    val count = when (kind) {
+                        CatalogKind.Artists -> total ?: sortedArtists.size
+                        CatalogKind.Albums -> total ?: sortedAlbums.size
+                        CatalogKind.Tracks -> songs.total
+                    }
                     Text(
-                        text = if (isArtists) "${total ?: sortedArtists.size} 位歌手" else "${total ?: sortedAlbums.size} 张专辑",
+                        text = "${grouped(count)} ${kind.unit}",
                         color = palette.ink2,
-                        fontSize = DesignTokens.TypeSize.caption,
-                        modifier = Modifier.padding(bottom = DesignTokens.Layout.sheetHandleHeightDp),
+                        fontSize = DesignTokens.TypeSize.folderNote,
+                    )
+                    if (isTracks && songs.items.isNotEmpty()) PwaButton(
+                        text = if (drawing) "取歌中" else "随机播放",
+                        icon = TfIcon.Play,
+                        enabled = !drawing,
+                        onClick = {
+                            scope.launch {
+                                drawing = true
+                                try { playLibraryRandom(context, app, live, library, onPlayQueue) } finally { drawing = false }
+                            }
+                        },
                     )
                 }
             }
             item(key = "cat_bar") {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
+                Column(modifier = Modifier.fillMaxWidth().padding(bottom = DesignTokens.Layout.space3xlDp)) {
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                        itemVerticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.controlSecondaryIconDp)) {
-                            listOf(true to "歌手", false to "专辑").forEach { (tabIsArtists, tabLabel) ->
-                                val selected = isArtists == tabIsArtists
-                                Column(
+                        Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.folderTreeToggleDp)) {
+                            CatalogKind.entries.forEach { tab ->
+                                val selected = tab == kind
+                                Box(
                                     modifier = Modifier
-                                        .heightIn(min = DesignTokens.Layout.chipHeightDp)
-                                        .clickable { if (!selected) onSwitchKind(tabIsArtists) }
-                                        .padding(horizontal = DesignTokens.Layout.sheetHandleHeightDp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.SpaceBetween,
+                                        .size(DesignTokens.Layout.trackCoverSizeDp)
+                                        .clickable { if (!selected) onSwitchKind(tab) },
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
                                     Text(
-                                        text = tabLabel,
+                                        text = tab.title,
                                         color = if (selected) palette.stone else palette.ink2,
                                         fontSize = DesignTokens.TypeSize.body,
                                         fontWeight = if (selected) FontWeight(520) else FontWeight.Normal,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .width(DesignTokens.Layout.nowBarCoverSizeDp)
+                                            .align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
                                             .height(DesignTokens.Layout.dockCapsulePaddingDp / 2)
                                             .background(if (selected) palette.stone else Color.Transparent),
                                     )
                                 }
                             }
                         }
+                        if (isTracks) BatchTracks(songs.items, paged = songs.pages > 1)
                         Row(
                             modifier = Modifier
                                 .heightIn(min = DesignTokens.Layout.chipHeightDp)
@@ -1759,13 +1804,13 @@ internal fun LibraryCatalogScreen(
                                 .clickable { sortSheetOpen = true }
                                 .padding(horizontal = DesignTokens.Layout.trackCoverRadiusDp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
+                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.folderTagRadiusDp),
                         ) {
-                            TfVectorIcon(icon = TfIcon.Queue, tint = palette.ink2, size = DesignTokens.Layout.gutterDp)
+                            SortGlyph(palette.ink2)
                             Text(
                                 text = sortLabel(activeSort),
                                 color = palette.ink2,
-                                fontSize = DesignTokens.TypeSize.caption,
+                                fontSize = DesignTokens.TypeSize.folderNote,
                             )
                         }
                     }
@@ -1778,7 +1823,16 @@ internal fun LibraryCatalogScreen(
                 }
             }
 
-            if (isArtists) {
+            if (isTracks) {
+                songs.error?.let { item(key = "cat_songs_error") { Text(it, color = palette.bad, fontSize = DesignTokens.TypeSize.body) } }
+                if (songs.items.isEmpty() && songs.error == null) item(key = "cat_songs_empty") {
+                    Text(if (songs.loading) "正在加载歌曲…" else "曲库里还没有歌曲。", color = palette.ink3, fontSize = DesignTokens.TypeSize.body)
+                }
+                allSongsRows(songs, DesignTokens.Layout.hairlineDp * 0, currentTrackId, onPlayQueue, onToggleFavorite, onOpenTrackMenu) { page ->
+                    scope.launch { listState.scrollToItem(0) }
+                    songs.go(page)
+                }
+            } else if (isArtists) {
                 if (sortedArtists.isEmpty()) {
                     item(key = "cat_art_empty") {
                         Text("曲库里还没有歌手。", color = palette.ink3, fontSize = DesignTokens.TypeSize.body)
@@ -1791,8 +1845,8 @@ internal fun LibraryCatalogScreen(
                         contentType = { "cat_artist_row" },
                     ) { row ->
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = DesignTokens.Layout.folderTreeToggleDp),
+                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXlDp),
                         ) {
                             row.forEach { artist ->
                                 Column(
@@ -1805,7 +1859,7 @@ internal fun LibraryCatalogScreen(
                                     CoverArtwork(
                                         artwork = artist.artwork,
                                         size = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.gutterDp,
-                                        cornerRadius = DesignTokens.Layout.trackCoverSizeDp,
+                                        cornerRadius = DesignTokens.Layout.albumTileDp,
                                         coverUrl = artist.coverUrl,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1815,16 +1869,18 @@ internal fun LibraryCatalogScreen(
                                     Text(
                                         text = artist.name,
                                         color = palette.inkBright,
-                                        fontSize = DesignTokens.TypeSize.caption,
+                                        fontSize = DesignTokens.TypeSize.body,
+                                        lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
                                         fontWeight = FontWeight.Medium,
                                         textAlign = TextAlign.Center,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = "${artist.trackCount} 首",
+                                        text = "${grouped(artist.trackCount)} 首",
                                         color = palette.ink2,
-                                        fontSize = DesignTokens.TypeSize.micro,
+                                        fontSize = DesignTokens.TypeSize.caption,
+                                        modifier = Modifier.padding(top = DesignTokens.Layout.folderBarDp),
                                         textAlign = TextAlign.Center,
                                         maxLines = 1,
                                     )
@@ -1847,8 +1903,8 @@ internal fun LibraryCatalogScreen(
                         contentType = { "cat_album_row" },
                     ) { row ->
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = DesignTokens.Layout.folderTreeToggleDp),
+                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXlDp),
                         ) {
                             row.forEach { album ->
                                 Column(
@@ -1870,7 +1926,8 @@ internal fun LibraryCatalogScreen(
                                     Text(
                                         text = album.title,
                                         color = palette.inkBright,
-                                        fontSize = DesignTokens.TypeSize.caption,
+                                        fontSize = DesignTokens.TypeSize.body,
+                                        lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
@@ -1878,7 +1935,8 @@ internal fun LibraryCatalogScreen(
                                     Text(
                                         text = album.artist,
                                         color = palette.ink2,
-                                        fontSize = DesignTokens.TypeSize.micro,
+                                        fontSize = DesignTokens.TypeSize.caption,
+                                        modifier = Modifier.padding(top = DesignTokens.Layout.folderBarDp),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1897,8 +1955,11 @@ internal fun LibraryCatalogScreen(
         }
 
         if (sortSheetOpen) {
-            val options = if (isArtists) listOf(CatalogSort.Tracks, CatalogSort.Name)
-            else listOf(CatalogSort.Added, CatalogSort.Tracks, CatalogSort.Name)
+            val options = when (kind) {
+                CatalogKind.Artists -> listOf(CatalogSort.Tracks, CatalogSort.Name)
+                CatalogKind.Albums -> listOf(CatalogSort.Added, CatalogSort.Tracks, CatalogSort.Name)
+                CatalogKind.Tracks -> listOf(CatalogSort.Added, CatalogSort.Name)
+            }
             Dialog(
                 onDismissRequest = { sortSheetOpen = false },
                 properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -1924,7 +1985,11 @@ internal fun LibraryCatalogScreen(
                                     .fillMaxWidth()
                                     .heightIn(min = DesignTokens.Layout.trackCoverSizeDp)
                                     .clickable {
-                                        if (isArtists) artistSort = opt else albumSort = opt
+                                        when (kind) {
+                                            CatalogKind.Artists -> artistSort = opt
+                                            CatalogKind.Albums -> albumSort = opt
+                                            CatalogKind.Tracks -> songs.sortBy(if (opt == CatalogSort.Name) "name" else "added")
+                                        }
                                         sortSheetOpen = false
                                     }
                                     .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp),
@@ -1946,6 +2011,20 @@ internal fun LibraryCatalogScreen(
                 }
             }
         }
+    }
+}
+
+/** 排序按钮上的图标，路径同网页 `.catalog-sort`。 */
+@Composable
+private fun SortGlyph(tint: Color) {
+    androidx.compose.foundation.Canvas(Modifier.size(DesignTokens.Layout.gutterDp)) {
+        val s = size.minDimension / 20f
+        fun line(x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(
+            tint, androidx.compose.ui.geometry.Offset(x1 * s, y1 * s), androidx.compose.ui.geometry.Offset(x2 * s, y2 * s),
+            strokeWidth = 1.5f * s, cap = androidx.compose.ui.graphics.StrokeCap.Round,
+        )
+        line(3f, 5f, 12f, 5f); line(3f, 9f, 9f, 9f); line(3f, 13f, 7f, 13f)
+        line(15f, 5f, 15f, 15f); line(12f, 12f, 15f, 15f); line(18f, 12f, 15f, 15f)
     }
 }
 
@@ -2436,7 +2515,10 @@ internal fun PlaylistDetailScreen(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FavoritesDetailScreen(
-    tracks: List<Track>,
+    page: ClientApiService.FavoritePage,
+    source: String,
+    onSource: (String) -> Unit,
+    onOpenSearch: (String) -> Unit,
     status: String?,
     fallbackArtwork: ArtworkPalette,
     currentTrackId: String?,
@@ -2448,15 +2530,9 @@ internal fun FavoritesDetailScreen(
     onOpenTrackMenu: (Track) -> Unit,
 ) {
     val palette = LocalPalette.current
+    val tracks = page.tracks
+    val sources = remember(page.sources) { listOf("" to "全部收藏") + page.sources }
     val playable = remember(tracks) { tracks.filterNot { it.sourceKey == "missing" } }
-    val context = LocalContext.current
-    val app = remember(context) { context.applicationContext as? TrackFerryApp }
-    val isLive = AdminApiHelper.rememberIsLive(app)
-    var about by remember { mutableStateOf<ListAbout?>(null) }
-    LaunchedEffect(isLive, tracks.size) {
-        if (!isLive || app == null) return@LaunchedEffect
-        AdminApiHelper.requestJson(app, "GET", "/api/library/favorites?limit=1").onSuccess { about = ListAbout.from(it) }
-    }
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
 
     LazyColumn(
@@ -2464,17 +2540,16 @@ internal fun FavoritesDetailScreen(
         contentPadding = PaddingValues(
             start = DesignTokens.Layout.gutterDp,
             end = DesignTokens.Layout.gutterDp,
-            top = DesignTokens.Layout.trackCoverRadiusDp,
+            top = DesignTokens.Layout.folderEmptyPadDp,
             bottom = bottomClearance,
         ),
-        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp),
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding(),
     ) {
         item(key = "fav_nav") {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(bottom = DesignTokens.Layout.gutterDp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -2484,29 +2559,29 @@ internal fun FavoritesDetailScreen(
         }
         item(key = "fav_head") {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(bottom = DesignTokens.Layout.space5xlDp),
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
             ) {
-                CoverArtwork(
+                EditableListCover(
+                    id = "favorites",
                     artwork = tracks.firstOrNull()?.artwork ?: fallbackArtwork,
-                    size = DesignTokens.Layout.playerCoverDp + DesignTokens.Layout.dockHeightDp,
-                    cornerRadius = DesignTokens.Layout.dockBottomMarginDp,
+                    size = DesignTokens.Layout.listCoverDp,
                     coverUrl = tracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl,
                 )
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.gutterDp),
-                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space4xlDp),
+                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceLgDp),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = "收藏的",
                         color = palette.inkBright,
-                        fontSize = DesignTokens.TypeSize.displayLarge,
-                        lineHeight = DesignTokens.TypeSize.displayLargeLineHeight,
+                        fontSize = DesignTokens.TypeSize.listHeading,
+                        lineHeight = DesignTokens.TypeSize.listHeadingLineHeight,
                         fontWeight = FontWeight(520),
                     )
                     Text(
-                        text = "${tracks.size} 首",
+                        text = "${grouped(page.total)} 首",
                         color = palette.ink2,
                         fontSize = DesignTokens.TypeSize.body,
                     )
@@ -2537,11 +2612,25 @@ internal fun FavoritesDetailScreen(
                         }
                     }
                 }
-                ListAboutBlock(about)
+                ListAboutBlock(page.about)
             }
         }
+        if (page.sources.size > 1) item(key = "fav_sources") {
+            val at = sources.indexOfFirst { it.first == source }.coerceAtLeast(0)
+            Box(Modifier.padding(bottom = DesignTokens.Layout.spaceXlDp)) {
+                PwaKindChips(
+                    options = sources.map { it.second },
+                    selected = sources[at].second,
+                    onSelect = { name -> sources.firstOrNull { it.second == name }?.let { onSource(it.first) } },
+                )
+            }
+        }
+        if (page.unavailable.isNotEmpty()) item(key = "fav_unavailable") {
+            Text("${page.unavailable.joinToString("、")}的收藏暂时读不到", color = palette.ink2, fontSize = DesignTokens.TypeSize.body,
+                modifier = Modifier.padding(bottom = DesignTokens.Layout.spaceXlDp))
+        }
         if (status != null) {
-            item(key = "fav_status") { Text(status, color = palette.ink2, fontSize = DesignTokens.TypeSize.body) }
+            item(key = "fav_status") { Text(status, color = palette.ink2, fontSize = DesignTokens.TypeSize.body, modifier = Modifier.padding(bottom = DesignTokens.Layout.spaceXlDp)) }
         }
         if (tracks.isEmpty() && status == null) {
             item(key = "fav_empty") {
@@ -2558,16 +2647,23 @@ internal fun FavoritesDetailScreen(
                 key = { index, track -> "fav_${track.id}_$index" },
                 contentType = { _, _ -> "detail_track" },
             ) { idx, track ->
-                DetailTrackRow(
+                val play = {
+                    if (track.sourceKey != "missing") onPlayFromIndex(playable, tracks.take(idx).count { it.sourceKey != "missing" })
+                }
+                if (page.mixed) FavoriteEntryRow(
+                    row = page.rows[idx],
+                    isCurrent = track.id == currentTrackId,
+                    onClick = {
+                        if (page.rows[idx].state == "missing") onOpenSearch("${track.title} ${track.artist}".trim()) else play()
+                    },
+                    onOpenMenu = { onOpenTrackMenu(track) },
+                ) else DetailTrackRow(
                     track = track,
                     indexNumber = null,
                     showAlbum = true,
                     isCurrent = track.id == currentTrackId,
                     showDivider = idx < tracks.lastIndex,
-                    onClick = {
-                        if (track.sourceKey != "missing")
-                            onPlayFromIndex(playable, tracks.take(idx).count { it.sourceKey != "missing" })
-                    },
+                    onClick = play,
                     onToggleFavorite = { onToggleFavorite(track.id) },
                     onOpenMenu = { onOpenTrackMenu(track) },
                 )
@@ -2575,6 +2671,113 @@ internal fun FavoritesDetailScreen(
         }
     }
 }
+
+/** 收藏里带来源的一行：歌手 · 收藏在哪，右边是曲库、平台或放不了。取消收藏在右边的菜单里，同网页。 */
+@Composable
+private fun FavoriteEntryRow(
+    row: ClientApiService.FavoriteRow,
+    isCurrent: Boolean,
+    onClick: () -> Unit,
+    onOpenMenu: () -> Unit,
+) {
+    val palette = LocalPalette.current
+    val track = row.track
+    val failed = row.why.isNotBlank()
+    val missing = row.state == "missing"
+    val platform = !failed && row.state == "online" && !row.byName && !track.sourceKey.isNullOrBlank()
+    val dim = if (missing || failed) 0.45f else 1f
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = DesignTokens.Layout.dockHeightDp)
+                .clickable(onClick = onClick)
+                .padding(vertical = DesignTokens.Layout.folderTagRadiusDp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceLgDp),
+        ) {
+            CoverArtwork(
+                artwork = track.artwork,
+                size = DesignTokens.Layout.nowBarCoverSizeDp,
+                cornerRadius = DesignTokens.Layout.spaceSmDp,
+                coverUrl = track.coverUrl,
+                modifier = Modifier.alpha(dim),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    color = if (isCurrent) palette.stone else if (missing) palette.ink2 else palette.inkBright,
+                    fontSize = DesignTokens.TypeSize.body,
+                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.alpha(if (failed) dim else 1f),
+                )
+                MvLine(track.takeIf { row.linked }) {
+                    Text(
+                        text = favoriteMeta(row),
+                        color = palette.ink3,
+                        fontSize = DesignTokens.TypeSize.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .widthIn(max = DesignTokens.Layout.updateGateRingInnerDp)
+                    .clip(RoundedCornerShape(DesignTokens.Layout.spaceLgDp))
+                    .background(
+                        when {
+                            failed || missing -> Color.Transparent
+                            row.state == "library" -> palette.stone.copy(alpha = 0.12f)
+                            else -> palette.ink.copy(alpha = 0.08f)
+                        },
+                    )
+                    .padding(horizontal = DesignTokens.Layout.spaceMdDp, vertical = DesignTokens.Layout.space2xsDp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
+            ) {
+                if (platform) SourceBadgeIcon(source = track.sourceKey.orEmpty(), origin = track.origin, size = DesignTokens.Layout.space3xlDp)
+                Text(
+                    text = when {
+                        failed -> "放不了"
+                        row.state == "library" -> "曲库"
+                        platform -> SourceCatalog.sourceDisplayName(track.sourceKey, track.origin)
+                        row.state == "online" -> "按歌名找"
+                        else -> "没找到"
+                    },
+                    color = if (failed || missing) palette.ink3 else if (row.state == "library") palette.stone else palette.ink2,
+                    fontSize = if (platform) DesignTokens.TypeSize.caption else DesignTokens.TypeSize.micro,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(DesignTokens.Layout.nowBarCoverSizeDp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onOpenMenu),
+                contentAlignment = Alignment.Center,
+            ) {
+                TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = DesignTokens.Layout.gutterDp)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(DesignTokens.Glass.borderWidth * 0.5f)
+                .background(palette.lineSoft),
+        )
+    }
+}
+
+/** “歌手 · 来源、来源”，放不了的接着写原因。 */
+internal fun favoriteMeta(row: ClientApiService.FavoriteRow): String = listOfNotNull(
+    row.track.artist.ifBlank { null },
+    row.places.joinToString("、").ifBlank { null },
+    row.why.ifBlank { null }?.let { "$it，放的时候跳过" },
+).joinToString(" · ")
 
 /**
  * 1:1 移植 `web/src/pages/Library.tsx:677-728` + `app.css:509-511, 593` 的 `AlbumPage`（专辑详情页）：
@@ -3289,6 +3492,7 @@ private fun DetailTrackRow(
     onOpenMenu: () -> Unit,
 ) {
     val palette = LocalPalette.current
+    val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp > DesignTokens.Layout.folderWideDp.value
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -3379,7 +3583,8 @@ private fun DetailTrackRow(
                 val meta = buildString {
                     append(track.artist)
                     if (showAlbum && track.album.isNotBlank()) append(" · ${track.album}")
-                    append(" · ${formatDuration(track.durationMs)}")
+                    // 手机上不写时长，宽屏才写（同网页）
+                    if (wide) append(" · ${formatDuration(track.durationMs)}")
                 }
                 MvLine(track) {
                     Text(

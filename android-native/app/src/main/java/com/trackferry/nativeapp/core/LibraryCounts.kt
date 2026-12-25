@@ -5,6 +5,9 @@ import com.trackferry.nativeapp.model.LibrarySnapshot
 import org.json.JSONObject
 import java.util.Locale
 
+/** 数字带千分位，写法同网页 `n()`。 */
+fun grouped(n: Int): String = String.format(Locale.CHINA, "%,d", n)
+
 /** 整个曲库的歌数。接上服务端后 [LibrarySnapshot.tracks] 只是第一页，不能拿它的长度当总数。 */
 fun LibrarySnapshot.totalTracks(): Int = trackCount ?: tracks.size
 

@@ -10,9 +10,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.trackferry.nativeapp.TrackFerryApp
 import com.trackferry.nativeapp.design.DesignTokens
 import com.trackferry.nativeapp.design.GlassBottomSheet
@@ -46,7 +49,7 @@ internal fun BatchTracks(tracks: List<Track>, paged: Boolean = false, folderId: 
         selectedIds = if (folderId != null) unique.map { it.id }.toSet() else emptySet()
         picking = folderId != null
     }
-    PwaButton(if (loading) "正在读取…" else if (folderId == null) "多选" else "加入歌单（含子目录）", small = true, enabled = !loading, onClick = {
+    PwaButton(if (loading) "正在读取…" else if (folderId == null) "多选" else "加入歌单", small = true, enabled = !loading, onClick = {
         when {
             folderId == null -> show(tracks)
             count > selectionLimit -> notify("一次最多加入 2,000 首，请进入子目录操作")
@@ -63,30 +66,33 @@ internal fun BatchTracks(tracks: List<Track>, paged: Boolean = false, folderId: 
     })
     if (rows.isEmpty()) return
     fun close() { rows = emptyList(); selectedIds = emptySet(); picking = false }
-    GlassBottomSheet(visible = true, title = if (picking) "把已选的 ${selectedIds.size} 首歌加入" else "多选",
-        onDismiss = ::close, showBack = picking, onBack = { picking = false }) {
-        if (picking) {
-            val batch = remember(selectedIds, rows) { rows.filter { it.id in selectedIds } }
-            AddToPlaylistSheetContent(playlists = emptyList(), track = batch.first(), batchTracks = batch,
-                onPickPlaylist = {}, onCompleted = { notify(it); close() })
-        } else {
-            BatchBar(selectedIds.size, rows.size, paged, onAll = {
-                if (selectedIds.size == minOf(rows.size, selectionLimit)) selectedIds = emptySet()
-                else {
-                    selectedIds = rows.take(selectionLimit).map { it.id }.toSet()
-                    if (rows.size > selectionLimit) notify("一次最多选 2,000 首，先加入这些，再选剩下的")
-                }
-            }, onCancel = ::close, onAdd = { picking = true })
-            LazyColumn(Modifier.weight(1f, fill = false)) {
-                keyedItems(rows, key = { it.id }) { row ->
-                    val checked = row.id in selectedIds
-                    Text((if (checked) "✓  " else "○  ") + row.title + " · " + row.artist,
-                        color = if (checked) palette.stone else palette.ink, fontSize = DesignTokens.TypeSize.body,
-                        modifier = Modifier.fillMaxWidth().semantics { selected = checked }.clickable {
-                            if (checked) selectedIds = selectedIds - row.id
-                            else if (selectedIds.size < selectionLimit) selectedIds = selectedIds + row.id
-                            else notify("一次最多选 2,000 首")
-                        }.padding(vertical = DesignTokens.Layout.spaceMdDp))
+    // 按钮会放在一行里，抽屉单开一层，不占这一行的位置
+    Dialog(onDismissRequest = ::close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        GlassBottomSheet(visible = true, title = if (picking) "把已选的 ${selectedIds.size} 首歌加入" else "多选",
+            onDismiss = ::close, showBack = picking, onBack = { picking = false }) {
+            if (picking) {
+                val batch = remember(selectedIds, rows) { rows.filter { it.id in selectedIds } }
+                AddToPlaylistSheetContent(playlists = emptyList(), track = batch.first(), batchTracks = batch,
+                    onPickPlaylist = {}, onCompleted = { notify(it); close() })
+            } else {
+                BatchBar(selectedIds.size, rows.size, paged, onAll = {
+                    if (selectedIds.size == minOf(rows.size, selectionLimit)) selectedIds = emptySet()
+                    else {
+                        selectedIds = rows.take(selectionLimit).map { it.id }.toSet()
+                        if (rows.size > selectionLimit) notify("一次最多选 2,000 首，先加入这些，再选剩下的")
+                    }
+                }, onCancel = ::close, onAdd = { picking = true })
+                LazyColumn(Modifier.weight(1f, fill = false)) {
+                    keyedItems(rows, key = { it.id }) { row ->
+                        val checked = row.id in selectedIds
+                        Text((if (checked) "✓  " else "○  ") + row.title + " · " + row.artist,
+                            color = if (checked) palette.stone else palette.ink, fontSize = DesignTokens.TypeSize.body,
+                            modifier = Modifier.fillMaxWidth().semantics { selected = checked }.clickable {
+                                if (checked) selectedIds = selectedIds - row.id
+                                else if (selectedIds.size < selectionLimit) selectedIds = selectedIds + row.id
+                                else notify("一次最多选 2,000 首")
+                            }.padding(vertical = DesignTokens.Layout.spaceMdDp))
+                    }
                 }
             }
         }
@@ -108,7 +114,7 @@ internal fun BatchBar(count: Int, total: Int, paged: Boolean, onAll: () -> Unit,
 }
 
 @Composable
-internal fun AcquireAll(tracks: List<Track>) {
+internal fun AcquireAll(tracks: List<Track>, minHeight: Dp? = null) {
     val context = LocalContext.current
     val app = context.applicationContext as? TrackFerryApp ?: return
     if (tracks.isEmpty() || !AdminApiHelper.rememberIsLive(app) || LocalListening.current) return
@@ -119,7 +125,7 @@ internal fun AcquireAll(tracks: List<Track>) {
         ready = AdminApiHelper.requestJson(app, "GET", "/api/acquire").getOrNull()?.optJSONObject("status")?.optBoolean("ready") == true
     }
     if (!ready) return
-    PwaButton(if (busy) "正在提交…" else "全部转存（${tracks.size} 首）", small = true, enabled = !busy, onClick = {
+    PwaButton(if (busy) "正在提交…" else "全部转存（${tracks.size} 首）", kind = PwaBtnKind.Quiet, small = true, minHeight = minHeight, enabled = !busy, onClick = {
         busy = true
         scope.launch {
             try {

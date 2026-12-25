@@ -290,7 +290,11 @@ object DesignTokens {
         val folderSearchHeightDp = 40.dp
         val folderTouchDp = 44.dp
         val folderRowIndentDp = 60.dp
-        val folderCardWidthDp = 88.dp
+        val folderCardWidthDp = 90.dp
+        val folderPageTopDp = 76.dp
+        val folderSortWidthDp = 156.dp
+        val listCoverDp = 180.dp
+        val hitCoverDp = 50.dp
         val folderListMinDp = 240.dp
         val folderListMaxDp = 500.dp
         val folderWideDp = 760.dp
@@ -393,6 +397,10 @@ object DesignTokens {
         val folderHeadingLineHeight = 27.sp
         val folderMicro = 11.sp
         val folderMicroLineHeight = 14.sp
+        val listHeading = 30.sp
+        val listHeadingLineHeight = 36.sp
+        val catalogHeading = 26.sp
+        val catalogHeadingLineHeight = 32.sp
         val pickTitle = 16.sp
         val pickTitleLineHeight = 22.sp
     }

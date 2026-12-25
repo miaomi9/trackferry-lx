@@ -1,5 +1,8 @@
 package com.trackferry.nativeapp.ui
 
+import androidx.compose.runtime.LaunchedEffect
+import com.trackferry.nativeapp.network.AdminApiHelper
+import com.trackferry.nativeapp.TrackFerryApp
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.annotation.DrawableRes
@@ -338,4 +341,18 @@ private fun BuiltInTileIcon(
             }
         }
     }
+}
+
+/** [SourceCatalog.serversSaid]，还不知道服务器名字时先问一次；名字或开关变了跟着重画。 */
+@Composable
+internal fun rememberServersSaid(app: TrackFerryApp?): String {
+    val catalog by SourceCatalog.state.collectAsState()
+    val known = catalog.entries.keys.any(SourceCatalog::isServer)
+    LaunchedEffect(app, known) {
+        // 家庭成员读不到来源设置，就用默认的说法
+        if (!known) AdminApiHelper.requestJson(app, "GET", "/api/sources").onSuccess {
+            SourceCatalog.learnFromSourcesJson(it.optJSONArray("sources"), whole = true)
+        }
+    }
+    return SourceCatalog.serversSaid(catalog)
 }

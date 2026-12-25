@@ -7,7 +7,7 @@ import org.json.JSONArray
 
 enum class PlayMode(val label: String, val wire: String) {
     Sequential("顺序播放", "order"),
-    Loop("列表循环", "loop"),
+    Loop("顺序循环", "loop"),
     Shuffle("随机播放", "shuffle"),
     RepeatOne("单曲循环", "one"),
 }

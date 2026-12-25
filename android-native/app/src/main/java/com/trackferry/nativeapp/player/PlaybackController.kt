@@ -110,7 +110,7 @@ class PlaybackController(
     private var serviceStarted: Boolean = false
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var lastWidgetPushMs: Long = 0L
-    private var localModeBeforeRemote = PlayMode.Sequential
+    private var localModeBeforeRemote = PlayMode.Loop
     private var localPlaylistBeforeRemote: String? = null
     private var handoffEpoch = 0L
     private fun homeAllowed() = activeNetworkRepository()?.canUseHomeControl != false

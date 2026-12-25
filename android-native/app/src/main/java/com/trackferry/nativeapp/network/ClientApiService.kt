@@ -1943,7 +1943,7 @@ class ClientApiService(
                 val subtitle = when {
                     !online -> "离线"
                     playingTitle.isNotBlank() -> playingTitle
-                    else -> "空闲"
+                    else -> "待播"
                 }
                 result.add(
                     OutputTarget(
@@ -1967,7 +1967,7 @@ class ClientApiService(
                     OutputTarget(
                         id = id,
                         name = name,
-                        subtitle = if (online) "空闲" else "离线",
+                        subtitle = if (online) "待播" else "离线",
                         kind = OutputKind.Cast,
                         isOnline = online,
                         volume = 0.60f,

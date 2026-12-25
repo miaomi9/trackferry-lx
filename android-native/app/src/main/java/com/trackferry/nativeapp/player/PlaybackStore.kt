@@ -441,14 +441,7 @@ class PlaybackStore(
     fun cyclePlayMode(): PlayMode {
         var next = PlayMode.Sequential
         _state.update { s ->
-            next = TfCoreBridge.queueRule(5, 0, 0, s.playMode.coreValue)?.let { value ->
-                PlayMode.entries.first { it.coreValue == value }
-            } ?: when (s.playMode) {
-                PlayMode.Sequential -> PlayMode.Loop
-                PlayMode.Loop -> PlayMode.Shuffle
-                PlayMode.Shuffle -> PlayMode.RepeatOne
-                PlayMode.RepeatOne -> PlayMode.Sequential
-            }
+            next = nextPlayMode(s.playMode)
             s.copy(playMode = next)
         }
         return next
@@ -576,11 +569,22 @@ class PlaybackStore(
         _spectrum.value = frame
     }
 
-    private val PlayMode.coreValue: Int
-        get() = when (this) {
-            PlayMode.Sequential -> 0
-            PlayMode.Shuffle -> 1
-            PlayMode.RepeatOne -> 2
-            PlayMode.Loop -> 3
-        }
 }
+
+private val PlayMode.coreValue: Int
+    get() = when (this) {
+        PlayMode.Sequential -> 0
+        PlayMode.Shuffle -> 1
+        PlayMode.RepeatOne -> 2
+        PlayMode.Loop -> 3
+    }
+
+/** 点一下播放方式会换成哪一种；按钮的读屏名称也用它，说的和做的是同一件事。 */
+internal fun nextPlayMode(mode: PlayMode): PlayMode =
+    TfCoreBridge.queueRule(5, 0, 0, mode.coreValue)?.let { value -> PlayMode.entries.first { it.coreValue == value } }
+        ?: when (mode) {
+            PlayMode.Sequential -> PlayMode.Loop
+            PlayMode.Loop -> PlayMode.Shuffle
+            PlayMode.Shuffle -> PlayMode.RepeatOne
+            PlayMode.RepeatOne -> PlayMode.Sequential
+        }

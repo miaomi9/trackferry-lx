@@ -331,13 +331,13 @@ internal fun MoreHomeContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(41.dp),
+                    .heightIn(min = 41.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Box(
                     modifier = Modifier
-                        .height(41.dp)
+                        .heightIn(min = 41.dp)
                         .spec(id = "more.title", font = titleStyle),
                     contentAlignment = Alignment.CenterStart,
                 ) {
@@ -345,6 +345,7 @@ internal fun MoreHomeContent(
                         text = "更多",
                         color = palette.inkBright,
                         style = titleStyle,
+                        modifier = Modifier.wholeLine(titleStyle),
                     )
                 }
                 ThemePillButton(
@@ -371,17 +372,17 @@ internal fun MoreHomeContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(rowHeight)
+                                .heightIn(min = rowHeight)
                                 .then(if (row.listen == SheetRoute.PlayerSettings) Modifier.spec("listen.more.settings",
                                     padLeft = DesignTokens.Layout.gutterDp, padRight = DesignTokens.Layout.gutterDp) else Modifier)
                                 .clickable { row.page?.let(onOpenSubPage) ?: row.listen?.let { onListen?.invoke(it) } }
-                                .padding(horizontal = DesignTokens.Layout.gutterDp),
+                                .padding(horizontal = DesignTokens.Layout.deviceIconDp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             SvgPathIcon(
                                 pathData = row.iconPath,
                                 tint = palette.ink,
-                                size = DesignTokens.Layout.controlSecondaryIconDp,
+                                size = DesignTokens.Layout.space5xlDp,
                                 strokeWidthDp = 1.65.dp,
                             )
                             Spacer(Modifier.width(16.dp))
@@ -389,28 +390,29 @@ internal fun MoreHomeContent(
                                 Text(
                                     text = row.label,
                                     color = palette.inkBright,
-                                    fontSize = DesignTokens.TypeSize.body,
-                                    fontWeight = FontWeight.Medium,
+                                    fontSize = DesignTokens.TypeSize.bodyLarge,
+                                    lineHeight = DesignTokens.TypeSize.bodyLargeLineHeight,
+                                    fontWeight = FontWeight(540),
                                 )
-                                Spacer(Modifier.height(2.dp))
                                 Text(
                                     text = row.note,
-                                    color = palette.ink2,
+                                    color = palette.ink3,
                                     fontSize = DesignTokens.TypeSize.caption,
+                                    lineHeight = DesignTokens.TypeSize.captionLineHeight,
                                 )
                             }
                             Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-                            TfVectorIcon(
-                                icon = TfIcon.ChevronRight,
+                            SvgPathIcon(
+                                pathData = "M7.5 3l9 9-9 9",
                                 tint = palette.ink3,
-                                size = 15.dp,
+                                size = DesignTokens.Layout.space2xlDp,
+                                strokeWidthDp = 1.8.dp,
                             )
                         }
                         if (idx < rows.lastIndex) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 58.dp, end = DesignTokens.Layout.gutterDp)
                                     .height(0.5.dp)
                                     .background(palette.lineSoft),
                             )

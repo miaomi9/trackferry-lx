@@ -356,9 +356,7 @@ func (m *Manager) songs(ctx context.Context, page, size int, sort string) ([]Son
 		return nil, 0, err
 	}
 	p, err := c.songsSorted(ctx, page, size, sort)
-	if !IsParamError(err) {
-		m.note(c, err)
-	}
+	m.note(c, err)
 	return p.List, p.Total, err
 }
 

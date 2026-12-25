@@ -346,14 +346,43 @@ func TestSongsDescAndParamErrors(t *testing.T) {
 	if songs, total, err := m.SongsDesc(ctx, 2, 200); err != nil || total != 1 || len(songs) != 1 || gotSort != "createdAt,desc" {
 		t.Fatalf("SongsDesc: songs=%d total=%d sort=%q err=%v", len(songs), total, gotSort, err)
 	}
-	if _, _, err := m.Songs(ctx, 1, 1000); !IsParamError(err) || m.Status().Error != "" {
-		t.Fatalf("HTTP 400 should be param error without poisoning link status: err=%v status=%+v", err, m.Status())
+	if _, _, err := m.Songs(ctx, 1, 1000); !IsParamError(err) || m.Status().Error == "" {
+		t.Fatalf("HTTP 400 should be recorded by note(): err=%v status=%+v", err, m.Status())
 	}
-	if _, _, err := m.Songs(ctx, 1, 999); !IsParamError(err) || m.Status().Error != "" {
-		t.Fatalf("APIError should be param error without poisoning link status: err=%v status=%+v", err, m.Status())
+	if _, _, err := m.Songs(ctx, 1, 200); err != nil || m.Status().Error != "" {
+		t.Fatalf("successful retry must clear link error: err=%v status=%+v", err, m.Status())
 	}
-	if _, _, err := m.Songs(ctx, 1, 500); err == nil || IsParamError(err) || m.Status().Error == "" {
-		t.Fatalf("HTTP 500 must not be treated as param error: err=%v status=%+v", err, m.Status())
+	if _, _, err := m.Songs(ctx, 1, 999); !IsParamError(err) || m.Status().Error == "" {
+		t.Fatalf("APIError should be recorded by note(): err=%v status=%+v", err, m.Status())
+	}
+	if _, _, err := m.Songs(ctx, 1, 500); err == nil || IsParamError(err) || !CanFallbackPageSize(err) || m.Status().Error == "" {
+		t.Fatalf("HTTP 500 should allow page-1 fallback and be noted: err=%v status=%+v", err, m.Status())
+	}
+	for _, err := range []error{
+		&HTTPError{Status: http.StatusRequestEntityTooLarge},
+		&HTTPError{Status: http.StatusRequestURITooLong},
+		&HTTPError{Status: http.StatusBadGateway},
+		&APIError{Code: 100001, Msg: "bad size"},
+		ErrTooLarge,
+		errors.New("这个地址没有返回飞牛音乐的数据"),
+	} {
+		if !CanFallbackPageSize(err) {
+			t.Errorf("CanFallbackPageSize(%v) = false, want true", err)
+		}
+	}
+	for _, err := range []error{
+		ErrAuth,
+		ErrCert,
+		ErrNotLinked,
+		ErrGate,
+		ErrGateCode,
+		context.Canceled,
+		context.DeadlineExceeded,
+		clean(&url.Error{Op: "Get", URL: "https://nas/x", Err: errors.New("connection refused")}),
+	} {
+		if CanFallbackPageSize(err) {
+			t.Errorf("CanFallbackPageSize(%v) = true, want false", err)
+		}
 	}
 	if IsParamError(ErrAuth) || !IsParamError(ErrTooLarge) {
 		t.Fatal("IsParamError classification mismatch")

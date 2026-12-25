@@ -59,8 +59,9 @@ func (f Feiniu) Rows(ctx context.Context, page, size int) ([]Row, int, error) {
 	return feiniuRows(songs), total, err
 }
 
-func (Feiniu) initialPageSize() int            { return feiniuPageSize }
-func (Feiniu) isPageParamError(err error) bool { return feiniu.IsParamError(err) }
+func (Feiniu) initialPageSize() int               { return feiniuPageSize }
+func (Feiniu) canFallbackPageSize(err error) bool { return feiniu.CanFallbackPageSize(err) }
+func (Feiniu) isPageLimitError(err error) bool    { return feiniu.IsParamError(err) }
 
 func (f Feiniu) rowsDesc(ctx context.Context, page, size int) ([]Row, int, bool, error) {
 	dc, ok := f.FeiniuAPI.(interface {
@@ -165,7 +166,8 @@ func feiniuSongs(songs []feiniu.Song) []RemoteSong {
 // continue reading when a middle page is shorter than requested.
 type adaptivePager interface {
 	initialPageSize() int
-	isPageParamError(err error) bool
+	canFallbackPageSize(err error) bool
+	isPageLimitError(err error) bool
 }
 
 // tailPager is an optional internal capability for servers that can also page newest-first to
@@ -318,16 +320,17 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 
 	prev := ""
 	hitLimit := false
+	var pageErr error
 	for page := 1; ; page++ {
 		songs, n, err := srv.Rows(ctx, page, reqSize)
 		if err != nil {
-			if adaptive && page == 1 && reqSize > pageSize && pager.isPageParamError(err) {
+			if adaptive && page == 1 && reqSize > pageSize && ctx.Err() == nil && pager.canFallbackPageSize(err) {
 				reqSize = pageSize
 				page = 0
 				continue
 			}
-			if adaptive && page > 1 && !unknown && raw > 0 && raw < total && pager.isPageParamError(err) {
-				hitLimit = true
+			if adaptive && page > 1 && !unknown && raw > 0 && raw < total && pager.isPageLimitError(err) {
+				hitLimit, pageErr = true, err
 				break
 			}
 			return abort(err)
@@ -392,12 +395,15 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 					break
 				}
 				if err != nil {
-					if page == 1 && descSize > pageSize && pager.isPageParamError(err) {
+					if page == 1 && descSize > pageSize && ctx.Err() == nil && pager.canFallbackPageSize(err) {
 						descSize = pageSize
 						page = 0
 						continue
 					}
-					if pager.isPageParamError(err) {
+					if pager.isPageLimitError(err) {
+						if pageErr == nil {
+							pageErr = err
+						}
 						break
 					}
 					return abort(err)
@@ -440,6 +446,9 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 	if !unknown && incomplete {
 		if got == 0 {
 			return abort(fmt.Errorf("%s一共 %d 首，只读到 0 首；原有曲目先不删", srv.Name(), total))
+		}
+		if pageErr != nil {
+			return abort(fmt.Errorf("%s一共 %d 首，只读到 %d 首（%w）；已读到的照常可用，原有曲目先不删", srv.Name(), total, got, pageErr))
 		}
 		return abort(fmt.Errorf("%s一共 %d 首，只读到 %d 首；已读到的照常可用，原有曲目先不删", srv.Name(), total, got))
 	}

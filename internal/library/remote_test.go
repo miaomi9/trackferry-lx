@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -189,12 +190,13 @@ func TestFeiniuOffKeepsItsSongs(t *testing.T) {
 type pagedFeiniuRemote struct {
 	FeiniuAPI
 	songs       []feiniu.Song
-	maxSize     int  // 0 = honor requested size; >0 = clamp returned count per page
-	rejectAbove int  // >0 = return APIError when requested size > rejectAbove
-	maxPage     int  // >0 = cap page number; beyond it return empty or pageErr
-	pageErr     bool // true = return APIError beyond maxPage instead of empty list
-	shortPage2  int  // >0 = return fewer rows on forward page 2 while keeping offset aligned
-	dupOnPage2  bool // true = repeat the last song of page 1 at the start of page 2 (total stays raw count)
+	maxSize     int   // 0 = honor requested size; >0 = clamp returned count per page
+	rejectAbove int   // >0 = return rejectErr (default APIError) when requested size > rejectAbove
+	rejectErr   error // error returned when rejectAbove triggers
+	maxPage     int   // >0 = cap page number; beyond it return empty or pageErr
+	pageErr     bool  // true = return APIError beyond maxPage instead of empty list
+	shortPage2  int   // >0 = return fewer rows on forward page 2 while keeping offset aligned
+	dupOnPage2  bool  // true = repeat the last song of page 1 at the start of page 2 (total stays raw count)
 	enableDesc  bool
 	ascSizes    []int
 	descCalls   int
@@ -206,6 +208,9 @@ func (f *pagedFeiniuRemote) Ready() bool  { return true }
 func (f *pagedFeiniuRemote) Songs(_ context.Context, page, size int) ([]feiniu.Song, int, error) {
 	f.ascSizes = append(f.ascSizes, size)
 	if f.rejectAbove > 0 && size > f.rejectAbove {
+		if f.rejectErr != nil {
+			return nil, 0, f.rejectErr
+		}
 		return nil, 0, &feiniu.APIError{Code: 400, Msg: "size too large"}
 	}
 	if f.maxPage > 0 && page > f.maxPage {
@@ -246,6 +251,9 @@ func (f *pagedFeiniuRemote) SongsDesc(_ context.Context, page, size int) ([]fein
 	}
 	f.descCalls++
 	if f.rejectAbove > 0 && size > f.rejectAbove {
+		if f.rejectErr != nil {
+			return nil, 0, f.rejectErr
+		}
 		return nil, 0, &feiniu.APIError{Code: 400, Msg: "size too large"}
 	}
 	if f.maxPage > 0 && page > f.maxPage {
@@ -309,15 +317,39 @@ func TestFeiniuAdaptivePaging(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects oversized page and falls back to 200", func(t *testing.T) {
-		l, _ := newLib(t, nil)
-		f := &pagedFeiniuRemote{songs: makeSongs(520), rejectAbove: 200, enableDesc: true}
-		l.Servers = []Server{Feiniu{f}}
-		if err := l.Scan(ctx); err != nil || l.Size() != 520 {
-			t.Fatalf("fallback: err=%v size=%d asc=%v", err, l.Size(), f.ascSizes)
+	t.Run("page 1 oversized error fallback matrix", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			err         error
+			wantSuccess bool
+		}{
+			{"http 500 falls back to 200", &feiniu.HTTPError{Status: http.StatusInternalServerError}, true},
+			{"http 413 falls back to 200", &feiniu.HTTPError{Status: http.StatusRequestEntityTooLarge}, true},
+			{"business api error falls back to 200", &feiniu.APIError{Code: 100001, Msg: "size invalid"}, true},
+			{"auth error does not retry", feiniu.ErrAuth, false},
 		}
-		if len(f.ascSizes) != 4 || f.ascSizes[0] != 1000 || f.ascSizes[1] != 200 || f.descCalls != 0 {
-			t.Fatalf("expected [1000 200 200 200] and 0 desc calls, got asc=%v desc=%d", f.ascSizes, f.descCalls)
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				l, _ := newLib(t, nil)
+				f := &pagedFeiniuRemote{songs: makeSongs(520), rejectAbove: 200, rejectErr: tc.err, enableDesc: true}
+				l.Servers = []Server{Feiniu{f}}
+				err := l.Scan(ctx)
+				if tc.wantSuccess {
+					if err != nil || l.Size() != 520 {
+						t.Fatalf("expected fallback to succeed: err=%v size=%d asc=%v", err, l.Size(), f.ascSizes)
+					}
+					if len(f.ascSizes) != 4 || f.ascSizes[0] != 1000 || f.ascSizes[1] != 200 || f.descCalls != 0 {
+						t.Fatalf("expected [1000 200 200 200] and 0 desc calls, got asc=%v desc=%d", f.ascSizes, f.descCalls)
+					}
+					return
+				}
+				if !errors.Is(err, tc.err) {
+					t.Fatalf("expected %v, got %v", tc.err, err)
+				}
+				if len(f.ascSizes) != 1 || f.ascSizes[0] != 1000 {
+					t.Fatalf("expected no retry on %v, got asc=%v", tc.err, f.ascSizes)
+				}
+			})
 		}
 	})
 
@@ -422,8 +454,8 @@ func TestFeiniuTailBackfillAndPartialRead(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected partial read error")
 		}
-		if got := err.Error(); !strings.Contains(got, "900") || !strings.Contains(got, "800") {
-			t.Fatalf("error should state total and read counts, got: %s", got)
+		if got := err.Error(); !strings.Contains(got, "900") || !strings.Contains(got, "800") || !strings.Contains(got, "page out of range") {
+			t.Fatalf("error should state total, read counts and original server error, got: %s", got)
 		}
 		// Existing track was not deleted, and the 800 newly read tracks are immediately usable.
 		if _, ok := l.ByPath("fn:g8888"); !ok {

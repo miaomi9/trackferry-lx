@@ -69,6 +69,30 @@ func IsParamError(err error) bool {
 	return errors.As(err, &he) && (he.Status == http.StatusBadRequest || he.Status == http.StatusUnprocessableEntity)
 }
 
+// CanFallbackPageSize reports whether a page-1 error with a large page size should be retried
+// once with the default smaller page size. Auth, certificate, gate, cancellation, and transport
+// failures are not caused by page size and must not be retried.
+func CanFallbackPageSize(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrAuth) || errors.Is(err, ErrCert) || errors.Is(err, ErrNotLinked) ||
+		errors.Is(err, ErrGate) || errors.Is(err, ErrGateCode) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var te *transportError
+	if errors.As(err, &te) {
+		return false
+	}
+	var ne net.Error
+	if errors.As(err, &ne) {
+		return false
+	}
+	var ue *url.Error
+	return !errors.As(err, &ue)
+}
+
 // Session is what a login leaves behind. The password is not part of it.
 type Session struct {
 	Base     string    `json:"base"` // https://nas:5667
@@ -183,6 +207,14 @@ func (c *client) request(ctx context.Context, method, path string, q url.Values,
 	return req, nil
 }
 
+type transportError struct {
+	msg string
+	err error
+}
+
+func (e *transportError) Error() string { return e.msg }
+func (e *transportError) Unwrap() error { return e.err }
+
 // clean hides the address and certificate chain details of a transport error.
 func clean(err error) error {
 	if errors.Is(err, ErrCert) {
@@ -191,9 +223,9 @@ func clean(err error) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {
 		if ue.Timeout() {
-			return errors.New("连接飞牛音乐超时")
+			return &transportError{msg: "连接飞牛音乐超时", err: ue.Err}
 		}
-		return fmt.Errorf("连不上飞牛音乐：%w", ue.Err)
+		return &transportError{msg: fmt.Sprintf("连不上飞牛音乐：%v", ue.Err), err: ue.Err}
 	}
 	return err
 }

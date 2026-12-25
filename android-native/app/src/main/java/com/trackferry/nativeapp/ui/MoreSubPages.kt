@@ -5423,7 +5423,7 @@ fun SettingsSubPage(
 
         // 吸顶分组坞滚动占位槽（真实悬浮胶囊叠在 Box 上层，1:1 复刻 PWA position: sticky; top: 52px）
         item(key = "settings_group_slot") {
-            Spacer(modifier = Modifier.height(DesignTokens.Layout.folderTouchDp + DesignTokens.Layout.spaceMdDp))
+            Spacer(modifier = Modifier.height(DesignTokens.Layout.folderTouchDp + DesignTokens.Layout.space2xsDp))
         }
 
         // ═════════════════════════════════════════════════════════════════════
@@ -6293,8 +6293,12 @@ FolderSettingCard(
         if (showGroup("play")) {
         item { SettingGroupHeader("播放") }
         if (currentMe.canChangeMode && app != null) item {
-            LiquidGlassSurface(shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
-                elevation = DesignTokens.Layout.hairlineDp * 0, blurRadius = DesignTokens.Layout.hairlineDp * 0) {
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp),
+                elevation = DesignTokens.Layout.hairlineDp * 0,
+                fillOverride = settingCardFill(palette),
+                blurRadius = DesignTokens.Layout.hairlineDp * 0,
+            ) {
                 ModeRow(listening = false) { app.openExperience() }
             }
         }
@@ -9853,12 +9857,13 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
         if (showGroup("about")) {
         item {
             LiquidGlassSurface(
-                shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
-                elevation = 0.dp,
-                blurRadius = 0.dp,
+                shape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp),
+                elevation = DesignTokens.Layout.hairlineDp * 0,
+                fillOverride = settingCardFill(palette),
+                blurRadius = DesignTokens.Layout.hairlineDp * 0,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = DesignTokens.Layout.trackCoverRadiusDp),
+                    .padding(top = DesignTokens.Layout.space2xlDp),
             ) {
                 Column(modifier = Modifier.padding(DesignTokens.Layout.gutterDp)) {
                     Row(
@@ -10503,32 +10508,30 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
 // 设置页私有辅助组件（严格对齐 settings.css 与 Setting.tsx）
 // ═════════════════════════════════════════════════════════════════════════════
 
+/** 设置页卡片底色：接近「更多」页卡片（palette.panel）的深色/浅色半透明底，避免在浅透水面背景上显得偏浅。 */
+private fun settingCardFill(palette: com.trackferry.nativeapp.design.TrackFerryPalette): Color =
+    palette.panel.copy(alpha = if (palette.isDark) 0.78f else 0.72f)
+
 @Composable
 private fun SettingGroupHeader(title: String) {
     val palette = LocalPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = DesignTokens.Layout.controlSecondaryIconDp, bottom = DesignTokens.Layout.dockCapsulePaddingDp),
+            .padding(
+                start = DesignTokens.Layout.spaceSmDp,
+                top = DesignTokens.Layout.space2xlDp,
+                bottom = DesignTokens.Layout.space2xsDp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = title,
             color = palette.ink3,
-            fontSize = DesignTokens.TypeSize.caption,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.8.sp,
-        )
-        Spacer(Modifier.width(DesignTokens.Layout.dockBottomMarginDp))
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .height(0.6.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(palette.lineSoft, Color.Transparent),
-                    ),
-                ),
+            fontSize = DesignTokens.TypeSize.folderSmall,
+            lineHeight = DesignTokens.TypeSize.folderSmall,
+            fontWeight = FontWeight(540),
+            letterSpacing = DesignTokens.TypeSize.folderSmall * 0.1f,
         )
     }
 }
@@ -10918,18 +10921,19 @@ internal fun SettingAccordionCard(
     }
 
     LiquidGlassSurface(
-        shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
-        elevation = 0.dp,
-        blurRadius = 0.dp,
+        shape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp),
+        elevation = DesignTokens.Layout.hairlineDp * 0,
+        fillOverride = settingCardFill(palette),
+        blurRadius = DesignTokens.Layout.hairlineDp * 0,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 72.dp)
+                    .heightIn(min = DesignTokens.Layout.trackRowMinHeightDp + DesignTokens.Layout.space2xsDp)
                     .clickable(onClick = onToggle)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = DesignTokens.Layout.space3xlDp, vertical = DesignTokens.Layout.spaceXlDp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -10952,8 +10956,9 @@ internal fun SettingAccordionCard(
                         Text(
                             text = title,
                             color = palette.inkBright,
-                            fontSize = DesignTokens.TypeSize.bodyLarge,
-                            fontWeight = FontWeight(560),
+                            fontSize = DesignTokens.TypeSize.pickTitle,
+                            lineHeight = DesignTokens.TypeSize.pickTitleLineHeight,
+                            fontWeight = FontWeight(580),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
@@ -10974,7 +10979,7 @@ internal fun SettingAccordionCard(
                                     Text(
                                         text = stateLabel,
                                         color = if (light == SettingLight.Bad) palette.bad else palette.ink2,
-                                        fontSize = DesignTokens.TypeSize.dockLabelLineHeight,
+                                        fontSize = DesignTokens.TypeSize.folderSmall,
                                         maxLines = 1,
                                     )
                                 }
@@ -10982,12 +10987,12 @@ internal fun SettingAccordionCard(
                         }
                     }
                     if (says.isNotBlank()) {
-                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                        Spacer(Modifier.height(DesignTokens.Layout.folderBarDp))
                         Text(
                             text = says,
                             color = palette.ink2,
                             fontSize = DesignTokens.TypeSize.caption,
-                            lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
+                            lineHeight = DesignTokens.TypeSize.captionLineHeight,
                             maxLines = if (expanded) Int.MAX_VALUE else 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -10997,7 +11002,7 @@ internal fun SettingAccordionCard(
                 TfVectorIcon(
                     icon = TfIcon.ChevronDown,
                     tint = palette.ink3,
-                    size = 13.dp,
+                    size = DesignTokens.Layout.folderGlyphSmallDp,
                     modifier = Modifier.rotate(chevronAngle),
                 )
             }
@@ -11132,18 +11137,19 @@ internal fun SettingSwitchedCard(
         return
     }
     LiquidGlassSurface(
-        shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
-        elevation = 0.dp,
-        blurRadius = 0.dp,
+        shape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp),
+        elevation = DesignTokens.Layout.hairlineDp * 0,
+        fillOverride = settingCardFill(palette),
+        blurRadius = DesignTokens.Layout.hairlineDp * 0,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 72.dp)
+                    .heightIn(min = DesignTokens.Layout.trackRowMinHeightDp + DesignTokens.Layout.space2xsDp)
                     .clickable(enabled = canExpand, onClick = onToggleExpand)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = DesignTokens.Layout.space3xlDp, vertical = DesignTokens.Layout.spaceXlDp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -11161,8 +11167,9 @@ internal fun SettingSwitchedCard(
                         Text(
                             text = title,
                             color = palette.inkBright,
-                            fontSize = DesignTokens.TypeSize.bodyLarge,
-                            fontWeight = FontWeight(560),
+                            fontSize = DesignTokens.TypeSize.pickTitle,
+                            lineHeight = DesignTokens.TypeSize.pickTitleLineHeight,
+                            fontWeight = FontWeight(580),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -11181,7 +11188,7 @@ internal fun SettingSwitchedCard(
                                 Text(
                                     text = stateLabel,
                                     color = if (light == SettingLight.Bad) palette.bad else palette.ink2,
-                                    fontSize = DesignTokens.TypeSize.dockLabelLineHeight,
+                                    fontSize = DesignTokens.TypeSize.folderSmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -11189,13 +11196,13 @@ internal fun SettingSwitchedCard(
                         }
                     }
                     if (says.isNotBlank()) {
-                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                        Spacer(Modifier.height(DesignTokens.Layout.folderBarDp))
                         // 对齐 settings.css:68：开关卡片收起时说明不截断，让用户完整看到原因
                         Text(
                             text = says,
                             color = palette.ink2,
                             fontSize = DesignTokens.TypeSize.caption,
-                            lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
+                            lineHeight = DesignTokens.TypeSize.captionLineHeight,
                         )
                     }
                 }
@@ -11211,7 +11218,7 @@ internal fun SettingSwitchedCard(
                     TfVectorIcon(
                         icon = TfIcon.ChevronDown,
                         tint = palette.ink3,
-                        size = 13.dp,
+                        size = DesignTokens.Layout.folderGlyphSmallDp,
                         modifier = Modifier.rotate(chevronAngle),
                     )
                 }
@@ -11596,15 +11603,16 @@ internal fun SettingActionCard(
         return
     }
     LiquidGlassSurface(
-        shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
-        elevation = 0.dp,
-        blurRadius = 0.dp,
+        shape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp),
+        elevation = DesignTokens.Layout.hairlineDp * 0,
+        fillOverride = settingCardFill(palette),
+        blurRadius = DesignTokens.Layout.hairlineDp * 0,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.dockBottomMarginDp),
+                .padding(horizontal = DesignTokens.Layout.space3xlDp, vertical = DesignTokens.Layout.spaceXlDp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -11628,21 +11636,22 @@ internal fun SettingActionCard(
                         Text(
                             text = title,
                             color = palette.inkBright,
-                            fontSize = DesignTokens.TypeSize.bodyLarge,
-                            fontWeight = FontWeight(560),
+                            fontSize = DesignTokens.TypeSize.pickTitle,
+                            lineHeight = DesignTokens.TypeSize.pickTitleLineHeight,
+                            fontWeight = FontWeight(580),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        if (!stateLabel.isNullOrBlank()) Text(stateLabel, color = palette.ink2, fontSize = DesignTokens.TypeSize.dockLabelLineHeight, maxLines = 1)
+                        if (!stateLabel.isNullOrBlank()) Text(stateLabel, color = palette.ink2, fontSize = DesignTokens.TypeSize.folderSmall, maxLines = 1)
                     }
                     if (says.isNotBlank()) {
-                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                        Spacer(Modifier.height(DesignTokens.Layout.folderBarDp))
                         Text(
                             text = says,
                             color = palette.ink2,
                             fontSize = DesignTokens.TypeSize.caption,
-                            lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
+                            lineHeight = DesignTokens.TypeSize.captionLineHeight,
                         )
                     }
                 }

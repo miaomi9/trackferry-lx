@@ -51,6 +51,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.trackferry.nativeapp.network.AdminApiHelper
 import com.trackferry.nativeapp.network.ClientApiService
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,6 +96,7 @@ import com.trackferry.nativeapp.design.TfIcon
 import com.trackferry.nativeapp.design.TfVectorIcon
 import com.trackferry.nativeapp.design.rememberIosFlingBehavior
 import com.trackferry.nativeapp.model.ChartBoard
+import com.trackferry.nativeapp.model.PlayMode
 import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.model.byName
 import com.trackferry.nativeapp.stage.CoverArtwork
@@ -114,6 +117,14 @@ private data class ChartPlatformSpec(
  * 5. 更新时间与说明 `.bd-when`（含 QQ 音乐提示与存成歌单成功反馈）；
  * 6. 纯文字底划线过滤 Tab `.bd-filter`（「全榜」/「只看曲库有的」）+ 榜单歌曲行 `.bd-row`。
  */
+/** 现在选中的设备是不是在随机放。只盯这一样，进度走动时页面不重画。 */
+@Composable
+internal fun rememberShuffling(app: TrackFerryApp?): Boolean {
+    val store = app?.playbackStore ?: return false
+    val shuffling = remember(store) { store.state.map { it.playMode == PlayMode.Shuffle }.distinctUntilChanged() }
+    return shuffling.collectAsState(store.state.value.playMode == PlayMode.Shuffle).value
+}
+
 @Composable
 fun ChartsScreen(
     currentTrackId: String?,
@@ -126,6 +137,7 @@ fun ChartsScreen(
     val palette = LocalPalette.current
     val context = LocalContext.current
     val app = context.applicationContext as? TrackFerryApp
+    val shuffling = rememberShuffling(app)
     val libraryState = app?.repository?.library?.collectAsState()
     val libraryTrackIds = remember(libraryState?.value?.tracks) {
         libraryState?.value?.tracks?.map { it.id }?.toSet().orEmpty()
@@ -484,6 +496,15 @@ fun ChartsScreen(
                             maxLines = 1,
                         )
                     }
+
+                    // 选中的设备在随机放时才摆：照榜上的名次从头放，同网页
+                    if (shuffling && playableVisible.isNotEmpty()) PwaButton(
+                        text = "按名次",
+                        kind = PwaBtnKind.Quiet,
+                        small = true,
+                        minHeight = DesignTokens.Layout.nowBarCoverSizeDp,
+                        onClick = { app?.playbackController?.playInOrder(playableVisible.map { it.track }) },
+                    )
 
                     if (!onlyLibrary) {
                         AcquireAll(

@@ -42,9 +42,9 @@ private val customCovers = MutableStateFlow<Map<String, Long>?>(null)
 
 private fun coverPath(id: String) = "/api/lists/${URLEncoder.encode(id, "UTF-8").replace("+", "%20")}/cover"
 
-/** 这个列表的自定义封面地址；没有自定义封面、没连服务端时是 null。 */
+/** 问一次哪些列表有自定义封面；一页放一个就够，不要放进每个格子里。 */
 @Composable
-internal fun rememberListCover(app: TrackFerryApp?, id: String): String? {
+internal fun RefreshListCovers(app: TrackFerryApp?) {
     val live = AdminApiHelper.rememberIsLive(app)
     LaunchedEffect(app, live) {
         if (!live) return@LaunchedEffect
@@ -55,6 +55,12 @@ internal fun rememberListCover(app: TrackFerryApp?, id: String): String? {
             }
         }
     }
+}
+
+/** 这个列表的自定义封面地址；没有自定义封面、没连服务端时是 null。所在页面要有 [RefreshListCovers]。 */
+@Composable
+internal fun rememberListCover(app: TrackFerryApp?, id: String): String? {
+    val live = AdminApiHelper.rememberIsLive(app)
     val version = customCovers.collectAsState().value?.get(id) ?: return null
     return if (live) "${AdminApiHelper.activeBaseUrl(app)}${coverPath(id)}?v=$version" else null
 }
@@ -66,6 +72,7 @@ internal fun EditableListCover(id: String, artwork: ArtworkPalette, coverUrl: St
     val context = LocalContext.current
     val app = remember(context) { context.applicationContext as? TrackFerryApp }
     val scope = rememberCoroutineScope()
+    RefreshListCovers(app)
     val custom = rememberListCover(app, id)
     val asked = customCovers.collectAsState().value != null
     var busy by remember { mutableStateOf(false) }

@@ -261,6 +261,7 @@ internal fun PlaylistsCatalogScreenV2(
     onFollowNetease: suspend (String?, Boolean) -> Result<NeteasePlaylist>,
     onOpenCreatePlaylist: () -> Unit,
 ) {
+    RefreshListCovers(LocalContext.current.applicationContext as? TrackFerryApp)
     val palette = LocalPalette.current
     var query by remember { mutableStateOf("") }
     var sourceFilter by remember { mutableStateOf("全部歌单") }
@@ -539,6 +540,7 @@ private fun NeteasePlaylistTile(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
+    val customCover = rememberListCover(LocalContext.current.applicationContext as? TrackFerryApp, playlist.id)
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
@@ -553,7 +555,7 @@ private fun NeteasePlaylistTile(
                 artwork = playlist.artwork,
                 size = DesignTokens.Layout.playerCoverDp + DesignTokens.Layout.dockHeightDp,
                 cornerRadius = DesignTokens.Layout.trackCoverRadiusDp,
-                coverUrl = playlist.coverUrl,
+                coverUrl = customCover ?: playlist.coverUrl,
                 modifier = Modifier.fillMaxSize(),
             )
             Box(
@@ -883,6 +885,7 @@ internal fun NeteasePlaylistDetailScreen(
     val isLive = AdminApiHelper.rememberIsLive(app)
     val scope = rememberCoroutineScope()
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
+    val shuffling = rememberShuffling(app)
     var onlyLibrary by remember(playlist.id) { mutableStateOf(false) }
     var query by remember(playlist.id) { mutableStateOf("") }
     var statusNotice by remember(playlist.id) { mutableStateOf<String?>(null) }
@@ -1103,7 +1106,8 @@ internal fun NeteasePlaylistDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp),
                 ) {
                     val headCover = DesignTokens.Layout.playerCoverDp + DesignTokens.Layout.dockHeightDp
-                    CoverArtwork(
+                    if (online == null) EditableListCover(playlist.id, playlist.artwork, shownCover, headCover)
+                    else CoverArtwork(
                         artwork = playlist.artwork,
                         size = headCover,
                         // 在线歌手是圆头像（网页 .list-art.is-artist）
@@ -1157,6 +1161,12 @@ internal fun NeteasePlaylistDetailScreen(
                                 },
                             )
                         }
+                        if (shuffling && playCount > 0 && playableTracks.isNotEmpty()) PwaButton(
+                            text = if (online?.kind == "artist") "按热度" else "按顺序",
+                            kind = PwaBtnKind.Quiet,
+                            small = true,
+                            onClick = { app?.playbackController?.playInOrder(playableTracks, playlist.id) },
+                        )
                         if (effectiveSummary.library > 0 && effectiveSummary.library < effectiveSummary.library + effectiveSummary.online) {
                             PwaButton(
                                 text = if (onlyLibrary) "看全部" else "只看曲库有的",
@@ -2198,12 +2208,19 @@ internal fun PlaylistDetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp),
                 ) {
-                    CoverArtwork(
-                        artwork = playlist.artwork,
-                        size = DesignTokens.Layout.playerCoverDp + DesignTokens.Layout.dockHeightDp,
-                        cornerRadius = DesignTokens.Layout.dockBottomMarginDp,
-                        coverUrl = playlist.coverUrl ?: effectiveTracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl,
-                    )
+                    val headCover = DesignTokens.Layout.playerCoverDp + DesignTokens.Layout.dockHeightDp
+                    val ownCover = playlist.coverUrl ?: effectiveTracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
+                    // 能管理的才摆“自定义封面”，其他人只看，同网页
+                    if (canManage) EditableListCover(listGuid, playlist.artwork, ownCover, headCover)
+                    else {
+                        RefreshListCovers(app)
+                        CoverArtwork(
+                            artwork = playlist.artwork,
+                            size = headCover,
+                            cornerRadius = DesignTokens.Layout.dockBottomMarginDp,
+                            coverUrl = rememberListCover(app, listGuid) ?: ownCover,
+                        )
+                    }
                     Text(
                         text = if (playlist.isLocal) "TrackFerry 本地歌单" else playlist.fromLabel.ifBlank { "曲库歌单" },
                         color = palette.ink3,

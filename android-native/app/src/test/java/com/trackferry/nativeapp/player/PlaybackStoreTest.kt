@@ -97,8 +97,8 @@ class PlaybackStoreTest {
         val store = PlaybackStore(initialQueue = sampleTracks())
         assertEquals(PlayMode.Sequential, store.state.value.playMode)
         assertEquals(PlayMode.Loop, store.cyclePlayMode())
-        assertEquals(PlayMode.Shuffle, store.cyclePlayMode())
         assertEquals(PlayMode.RepeatOne, store.cyclePlayMode())
+        assertEquals(PlayMode.Shuffle, store.cyclePlayMode())
         assertEquals(PlayMode.Sequential, store.cyclePlayMode())
     }
 

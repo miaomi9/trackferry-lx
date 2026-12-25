@@ -706,7 +706,28 @@ class ClientApiService(
         }
     }
 
-    data class FavoritePage(val tracks: List<Track>, val total: Int)
+    /** 收藏里的一首：[places] 是它收藏在哪几处的名字，[state] 是 library、online 或 missing，[linked] 表示对上了曲库里的歌。 */
+    data class FavoriteRow(
+        val track: Track,
+        val state: String,
+        val places: List<String>,
+        val byName: Boolean,
+        val why: String,
+        val linked: Boolean,
+    )
+
+    /** [rows] 和 [tracks] 一一对应；旧服务端没有这些信息时是空的。[sources] 是（标识，名字）。 */
+    data class FavoritePage(
+        val tracks: List<Track>,
+        val total: Int,
+        val rows: List<FavoriteRow> = emptyList(),
+        val sources: List<Pair<String, String>> = emptyList(),
+        val unavailable: List<String> = emptyList(),
+        val about: ListAbout? = null,
+    ) {
+        /** 有几个来源，或有不在曲库里的歌时，每行写明来源和状态（规则同网页收藏页）。 */
+        val mixed: Boolean get() = rows.isNotEmpty() && (sources.size > 1 || rows.any { !it.linked })
+    }
 
     suspend fun getFavorites(
         baseUrl: String,
@@ -723,11 +744,7 @@ class ClientApiService(
             baseClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error(extractErrorMessage(body, "获取收藏失败：HTTP ${resp.code}"))
-                val root = JSONObject(body)
-                check(root.optJSONArray("entries") != null || root.optJSONArray("tracks") != null) { "收藏清单无效" }
-                val rows = parsePlaylistEntriesJson(body, baseUrl, token, qualityKey)
-                    .map { it.first.copy(isFavorite = true) }
-                FavoritePage(rows, root.optInt("total", from + rows.size))
+                parseFavoritePage(body, baseUrl, token, qualityKey, from)
             }
         }
     }
@@ -1749,6 +1766,41 @@ class ClientApiService(
             )
         }
 
+        internal fun parseFavoritePage(
+            body: String,
+            baseUrl: String = "",
+            token: String = "",
+            qualityKey: String = "original",
+            from: Int = 0,
+        ): FavoritePage {
+            val root = JSONObject(body)
+            val entries = root.optJSONArray("entries")
+            check(entries != null || root.optJSONArray("tracks") != null) { "收藏清单无效" }
+            val tracks = parsePlaylistEntriesJson(body, baseUrl, token, qualityKey).map { it.first.copy(isFavorite = true) }
+            fun named(key: String) = root.optJSONArray(key).objects().map { it.optString("id") to it.optString("name") }
+            val rows = entries.objects().zip(tracks) { e, track ->
+                FavoriteRow(
+                    track = track,
+                    state = e.optString("state"),
+                    places = e.optJSONArray("locations").objects().map { it.optString("name") }.filter { it.isNotBlank() },
+                    byName = e.optBoolean("by_name"),
+                    why = e.optString("why"),
+                    linked = e.optJSONObject("track") != null,
+                )
+            }
+            return FavoritePage(
+                tracks = tracks,
+                total = root.optInt("total", from + tracks.size),
+                rows = rows,
+                sources = named("sources"),
+                unavailable = named("unavailable").map { it.second },
+                about = ListAbout.from(root),
+            )
+        }
+
+        private fun JSONArray?.objects(): List<JSONObject> =
+            if (this == null) emptyList() else (0 until length()).mapNotNull(::optJSONObject)
+
         /** 解析 `/api/library/playlists/{guid}` 的 `entries`（保留曲库曲、在线曲与失效曲及真实 `entry.ref`）。 */
         fun parsePlaylistEntriesJson(
             body: String,
@@ -2161,6 +2213,24 @@ class ClientApiService(
             )
         }
 
+        /** `/api/library/shelf` 里服务端挑出的常见歌手。 */
+        internal fun parseShelfArtists(obj: JSONObject, baseUrl: String): List<Artist> {
+            val arr = obj.optJSONArray("artists") ?: return emptyList()
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val a = arr.optJSONObject(i) ?: continue
+                    val name = a.optString("name").ifBlank { continue }
+                    add(
+                        Artist(
+                            id = "art-${abs(name.hashCode())}", name = name, bio = "",
+                            trackCount = a.optInt("tracks"), albumCount = a.optInt("albums"),
+                            artwork = paletteForSeed(name), coverUrl = resolveCoverUrl(baseUrl, a.optString("cover")),
+                        ),
+                    )
+                }
+            }
+        }
+
         private fun parsePlaylistObject(obj: JSONObject, baseUrl: String = ""): Playlist {
             val id = obj.optString("id").ifBlank { obj.optString("guid").ifBlank { "pl-${abs(obj.toString().hashCode())}" } }
             val guid = obj.optString("guid").ifBlank { id }
@@ -2235,8 +2305,8 @@ class ClientApiService(
             val updated = obj.optString("updated_label")
                 .ifBlank { obj.optString("updated_at") }
                 .ifBlank {
-                    val ms = obj.optLong("synced_ms", obj.optLong("synced_at_ms", 0L))
-                    if (ms > 0L) formatCommentTime(ms) else ""
+                    val ms = obj.optLong("synced_ms", obj.optLong("synced_at_ms", obj.optJSONObject("list")?.optLong("synced_ms") ?: 0L))
+                    if (ms > 0L) "${com.trackferry.nativeapp.core.agoText(ms, days = false)}更新" else ""
                 }
             val arr = obj.optJSONArray("entries")
                 ?: obj.optJSONArray("items")

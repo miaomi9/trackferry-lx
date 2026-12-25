@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -62,6 +61,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -141,6 +141,7 @@ fun SearchScreen(
     var onlineExtraAlbums by remember { mutableStateOf<List<Album>>(emptyList()) }
     var onlineSearching by remember { mutableStateOf(false) }
     val sourceCatalog by SourceCatalog.state.collectAsState()
+    val singers = rememberCommonSingers(app, library.artists)
     var onlineSearchError by remember { mutableStateOf<String?>(null) }
     val history = remember(app) {
         mutableStateListOf<String>().apply {
@@ -755,11 +756,11 @@ fun SearchScreen(
                 label = "SearchModeTransition",
             ) { isEmptyQuery ->
             if (isEmptyQuery) {
-                // 空态：搜索框底边 y=134 → 距「推荐歌手」标题 y=175.5 间隔 41.5dp
+                // 空态：搜索框底边 y=134，往下 32dp 是第一段的标题行（高 44，字垂直居中）
                 LazyColumn(
                     flingBehavior = fling,
-                    contentPadding = PaddingValues(top = 41.5.dp, bottom = bottomClearance),
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                    contentPadding = PaddingValues(top = DesignTokens.Layout.folderResumeHeightDp, bottom = bottomClearance),
+                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.deviceIconDp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     if (recent.isNotEmpty()) item {
@@ -780,46 +781,31 @@ fun SearchScreen(
                     if (history.isNotEmpty()) {
                         item {
                             Column {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "最近搜过",
-                                        color = palette.ink2,
-                                        fontSize = DesignTokens.TypeSize.caption,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                    Text(
-                                        text = "清空",
-                                        color = palette.ink3,
-                                        fontSize = DesignTokens.TypeSize.micro,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
-                                            .clickable {
-                                                history.clear()
-                                                app?.preferences?.saveSearchHistory(emptyList(), owner)
-                                            }
-                                            .padding(horizontal = 6.dp, vertical = 3.dp),
-                                    )
+                                SearchSectionHead("最近搜过", sectionTitleStyle) {
+                                    history.clear()
+                                    app?.preferences?.saveSearchHistory(emptyList(), owner)
                                 }
-                                Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                                    keyedItems(
-                                        items = history,
-                                        key = { it },
-                                        contentType = { "search_history" },
-                                    ) { item ->
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
+                                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
+                                ) {
+                                    history.forEach { item ->
                                         Box(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(DesignTokens.Layout.gutterDp))
-                                                .background(palette.elevated.copy(alpha = 0.65f))
-                                                .border(0.6.dp, palette.lineSoft, RoundedCornerShape(DesignTokens.Layout.gutterDp))
+                                                .heightIn(min = DesignTokens.Layout.nowBarCoverSizeDp)
+                                                .clip(CircleShape)
+                                                .background(palette.ink.copy(alpha = 0.13f))
                                                 .clickable { keyboard?.hide(); query = item }
-                                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                                                .padding(horizontal = DesignTokens.Layout.gutterDp),
+                                            contentAlignment = Alignment.Center,
                                         ) {
-                                            Text(item, color = palette.ink, fontSize = DesignTokens.TypeSize.caption)
+                                            Text(
+                                                item,
+                                                color = palette.ink,
+                                                fontSize = DesignTokens.TypeSize.body,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
                                     }
                                 }
@@ -830,36 +816,16 @@ fun SearchScreen(
                     if (recentSent.isNotEmpty()) {
                         item(key = "recent_sent") {
                             Column {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "最近送过",
-                                        color = palette.ink2,
-                                        fontSize = DesignTokens.TypeSize.caption,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                    Text(
-                                        text = "清空",
-                                        color = palette.ink3,
-                                        fontSize = DesignTokens.TypeSize.micro,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
-                                            .clickable {
-                                                recentSent.clear()
-                                                app?.preferences?.saveRecentSentTracks(emptyList())
-                                            }
-                                            .padding(horizontal = DesignTokens.Layout.trackCoverRadiusDp, vertical = DesignTokens.Layout.dockCapsulePaddingDp),
-                                    )
+                                SearchSectionHead("最近送过", sectionTitleStyle) {
+                                    recentSent.clear()
+                                    app?.preferences?.saveRecentSentTracks(emptyList())
                                 }
-                                Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                                recentSent.take(6).forEachIndexed { idx, sentTrack ->
+                                recentSent.forEachIndexed { idx, sentTrack ->
                                     val isPlaying = sentTrack.id == currentTrackId
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .heightIn(min = DesignTokens.Layout.trackRowMinHeightDp)
                                             .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
                                             .clickable {
                                                 recordSent(sentTrack)
@@ -870,23 +836,23 @@ fun SearchScreen(
                                     ) {
                                         CoverArtwork(
                                             artwork = sentTrack.artwork,
-                                            size = DesignTokens.Layout.nowBarCoverSizeDp,
+                                            size = DesignTokens.Layout.hitCoverDp,
                                             cornerRadius = DesignTokens.Layout.trackCoverRadiusDp,
                                             coverUrl = sentTrack.coverUrl,
                                         )
-                                        Spacer(Modifier.width(DesignTokens.Layout.playerCoverRadiusDp))
+                                        Spacer(Modifier.width(DesignTokens.Layout.space2xlDp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = sentTrack.title,
                                                 color = if (isPlaying) palette.stone else palette.inkBright,
-                                                fontSize = DesignTokens.TypeSize.body,
+                                                fontSize = DesignTokens.TypeSize.bodyLarge,
                                                 fontWeight = FontWeight.Medium,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             Text(
-                                                text = sentTrack.artist.ifBlank { "未知歌手" },
-                                                color = palette.ink2,
+                                                text = sentTrack.artist.ifBlank { "没有歌手信息" },
+                                                color = palette.ink3,
                                                 fontSize = DesignTokens.TypeSize.caption,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -904,7 +870,7 @@ fun SearchScreen(
                                             TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink2, size = DesignTokens.Layout.controlSecondaryIconDp)
                                         }
                                     }
-                                    if (idx < minOf(recentSent.size, 6) - 1) {
+                                    if (idx < recentSent.lastIndex) {
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -917,27 +883,27 @@ fun SearchScreen(
                         }
                     }
 
-                    if (library.artists.isNotEmpty()) {
-                        item {
+                    if (singers.isNotEmpty()) {
+                        item(key = "singers") {
                             Column {
                                 Box(
-                                    modifier = Modifier
-                                        .height(25.dp)
-                                        .spec(id = "search.sectionTitle", font = sectionTitleStyle),
+                                    modifier = Modifier.heightIn(min = DesignTokens.Layout.chipHeightDp),
                                     contentAlignment = Alignment.CenterStart,
                                 ) {
-                                    Text(
-                                        text = "推荐歌手",
-                                        color = palette.inkBright,
-                                        style = sectionTitleStyle,
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .heightIn(min = DesignTokens.Layout.controlIconDp)
+                                            .spec(id = "search.sectionTitle", font = sectionTitleStyle),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        Text(text = "歌手", color = palette.inkBright, style = sectionTitleStyle)
+                                    }
                                 }
-                                Spacer(Modifier.height(9.5.dp))
                                 val artistCols = adaptiveGridColumns(phone = 3, tablet = 5, largeTablet = 6)
-                                val artistRows = remember(library.artists, artistCols) {
-                                    library.artists.take(if (artistCols <= 3) 9 else artistCols * 2).chunked(artistCols)
+                                val artistRows = remember(singers, artistCols) {
+                                    singers.chunked(artistCols)
                                 }
-                                Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space3xlDp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.gutterDp)) {
                                     artistRows.forEachIndexed { rowIdx, row ->
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
@@ -949,7 +915,6 @@ fun SearchScreen(
                                                     horizontalAlignment = Alignment.CenterHorizontally,
                                                     modifier = Modifier
                                                         .weight(1f)
-                                                        .height(105.5.dp)
                                                         .then(if (isSecond) Modifier.spec(id = "search.singer") else Modifier)
                                                         .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
                                                         .clickable {
@@ -974,11 +939,12 @@ fun SearchScreen(
                                                             coverUrl = artist.coverUrl,
                                                         )
                                                     }
-                                                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                                                    Spacer(Modifier.height(DesignTokens.Layout.folderTagRadiusDp))
                                                     Text(
                                                         text = artist.name,
                                                         color = palette.inkBright,
-                                                        fontSize = DesignTokens.TypeSize.caption,
+                                                        fontSize = DesignTokens.TypeSize.folderNote,
+                                                        lineHeight = DesignTokens.TypeSize.folderNote * 1.6f,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
                                                         textAlign = TextAlign.Center,
@@ -992,12 +958,14 @@ fun SearchScreen(
                             }
                         }
                     }
-                    if (history.isEmpty()) {
+                    if (history.isEmpty() && recentSent.isEmpty()) {
                         item(key = "search_tip") {
                             Text(
                                 text = "搜到后点一下就放。",
                                 color = palette.ink3,
-                                fontSize = DesignTokens.TypeSize.caption,
+                                fontSize = DesignTokens.TypeSize.body,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth().padding(top = DesignTokens.Layout.deviceIconDp),
                             )
                         }
                     }
@@ -1692,4 +1660,47 @@ private fun summarizeOnlineSourceFailure(sources: org.json.JSONArray?): String? 
     if (enabledCount == 0) return "服务端尚未启用任何在线音源"
     if (errors.size == enabledCount) return errors.take(2).joinToString("；")
     return null
+}
+
+/** 空态每段的标题行，同网页 `.search-head`：20 号标题，右边「清空」。 */
+@Composable
+private fun SearchSectionHead(title: String, style: TextStyle, onClear: () -> Unit) {
+    val palette = LocalPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.Layout.chipHeightDp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, color = palette.inkBright, style = style)
+        Text(
+            "清空",
+            color = palette.ink2,
+            fontSize = DesignTokens.TypeSize.body,
+            modifier = Modifier
+                .clickable(onClick = onClear)
+                .padding(vertical = DesignTokens.Layout.spaceLgDp),
+        )
+    }
+}
+
+/** 和网页一样最多列 12 位。 */
+private const val COMMON_SINGERS = 12
+
+/**
+ * 没输入时列的歌手：取服务端 `/api/library/shelf`，歌多的更常出现，和网页同一个取法。
+ * 连不上时用本机曲库里歌最多的几位顶上，不按字母排。
+ */
+@Composable
+private fun rememberCommonSingers(app: TrackFerryApp?, local: List<Artist>): List<Artist> {
+    val live = AdminApiHelper.rememberIsLive(app)
+    val base = app?.activeBaseUrl().orEmpty()
+    var drawn by remember(base) { mutableStateOf<List<Artist>>(emptyList()) }
+    LaunchedEffect(app, live, base) {
+        if (app == null || !live || drawn.isNotEmpty()) return@LaunchedEffect
+        AdminApiHelper.requestJson(app, "GET", "/api/library/shelf").onSuccess { obj ->
+            drawn = ClientApiService.parseShelfArtists(obj, base).take(COMMON_SINGERS)
+        }
+    }
+    val fallback = remember(local) { local.sortedByDescending { it.trackCount }.take(COMMON_SINGERS) }
+    return drawn.ifEmpty { fallback }
 }

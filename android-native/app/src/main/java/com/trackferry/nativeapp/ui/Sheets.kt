@@ -62,6 +62,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.trackferry.nativeapp.TrackFerryApp
+import com.trackferry.nativeapp.core.clockText
+import com.trackferry.nativeapp.core.dayText
 import com.trackferry.nativeapp.core.ListRules
 import com.trackferry.nativeapp.core.SourceCatalog
 import com.trackferry.nativeapp.design.TfSwitch
@@ -112,9 +114,7 @@ import com.trackferry.nativeapp.model.QualityTier
 import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.player.EqState
 import com.trackferry.nativeapp.stage.CoverArtwork
-import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
 import java.util.Locale
 
 /**
@@ -194,19 +194,7 @@ internal fun formatTrackDurationText(ms: Long): String {
     return String.format(Locale.US, "%d:%02d", min, sec)
 }
 
-internal fun formatHistoryMoment(playedAtMs: Long): String {
-    val nowCal = Calendar.getInstance()
-    val cal = Calendar.getInstance().apply { timeInMillis = playedAtMs }
-    val sameYear = cal.get(Calendar.YEAR) == nowCal.get(Calendar.YEAR)
-    val dayDiff = nowCal.get(Calendar.DAY_OF_YEAR) - cal.get(Calendar.DAY_OF_YEAR)
-    val dayLabel = when {
-        sameYear && dayDiff == 0 -> "今天"
-        sameYear && dayDiff == 1 -> "昨天"
-        else -> SimpleDateFormat("M月d日", Locale.CHINA).format(Date(playedAtMs))
-    }
-    val clockLabel = SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(playedAtMs))
-    return "$dayLabel $clockLabel"
-}
+internal fun formatHistoryMoment(playedAtMs: Long): String = "${dayText(playedAtMs)} ${clockText(playedAtMs)}"
 
 /**
  * 统一弹窗选项行规范（1:1 对齐 `web/src/app.css:957-961` `.picks button`）：
@@ -2156,20 +2144,8 @@ internal fun HistorySheetContent(
     }
 
     val grouped = remember(filteredHistory) {
-        val nowCal = Calendar.getInstance()
-        val timeFmt = SimpleDateFormat("HH:mm", Locale.CHINA)
-        val dateFmt = SimpleDateFormat("M月d日", Locale.CHINA)
-        filteredHistory.groupBy { entry ->
-            val cal = Calendar.getInstance().apply { timeInMillis = entry.playedAtMs }
-            val sameYear = cal.get(Calendar.YEAR) == nowCal.get(Calendar.YEAR)
-            val dayDiff = nowCal.get(Calendar.DAY_OF_YEAR) - cal.get(Calendar.DAY_OF_YEAR)
-            when {
-                sameYear && dayDiff == 0 -> "今天"
-                sameYear && dayDiff == 1 -> "昨天"
-                else -> dateFmt.format(Date(entry.playedAtMs))
-            }
-        }.mapValues { (_, list) ->
-            list.map { it to timeFmt.format(Date(it.playedAtMs)) }
+        filteredHistory.groupBy { dayText(it.playedAtMs) }.mapValues { (_, list) ->
+            list.map { it to clockText(it.playedAtMs) }
         }
     }
     val pageSize = 20
@@ -2178,18 +2154,7 @@ internal fun HistorySheetContent(
     val safePage = page.coerceIn(0, totalPages - 1)
     val pagedGrouped = remember(filteredHistory, safePage) {
         val slice = filteredHistory.drop(safePage * pageSize).take(pageSize)
-        val nowCal = Calendar.getInstance()
-        val dateFmt = SimpleDateFormat("M月d日", Locale.CHINA)
-        slice.groupBy { entry ->
-            val cal = Calendar.getInstance().apply { timeInMillis = entry.playedAtMs }
-            val sameYear = cal.get(Calendar.YEAR) == nowCal.get(Calendar.YEAR)
-            val dayDiff = nowCal.get(Calendar.DAY_OF_YEAR) - cal.get(Calendar.DAY_OF_YEAR)
-            when {
-                sameYear && dayDiff == 0 -> "今天"
-                sameYear && dayDiff == 1 -> "昨天"
-                else -> dateFmt.format(Date(entry.playedAtMs))
-            }
-        }
+        slice.groupBy { dayText(it.playedAtMs) }
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -4511,7 +4476,7 @@ internal fun AddToPlaylistSheetContent(
         if (busy && batchTracks != null) Text("正在加入 ${batchTracks.size} 首…", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
         if (isOnlineTrack) {
             Text(
-                text = if (canRemoteAcquire) "选曲库服务器的歌单时，先自动转存再加入。" else "在线歌曲可加入 TrackFerry 本地歌单。",
+                text = if (canRemoteAcquire) "选曲库服务器的歌单时，先经${rememberServersSaid(app)}转存再加入。" else "在线歌曲可加入 TrackFerry 本地歌单。",
                 color = palette.ink2,
                 fontSize = DesignTokens.TypeSize.micro,
             )

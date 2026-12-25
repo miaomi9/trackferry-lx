@@ -53,6 +53,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -151,6 +152,7 @@ sealed interface LibraryRoute {
     data object PlaylistsCatalog : LibraryRoute
     data object AlbumsCatalog : LibraryRoute
     data object ArtistsCatalog : LibraryRoute
+    data object TracksCatalog : LibraryRoute
     data class Folders(val folderId: String? = null) : LibraryRoute
     data object Missing : LibraryRoute
 }
@@ -246,6 +248,7 @@ fun LibraryScreen(
                 onOpenPlaylistsCatalog = { route = LibraryRoute.PlaylistsCatalog },
                 onOpenAlbumsCatalog = { route = LibraryRoute.AlbumsCatalog },
                 onOpenArtistsCatalog = { route = LibraryRoute.ArtistsCatalog },
+                onOpenTracksCatalog = { route = LibraryRoute.TracksCatalog },
                 onOpenFolders = { route = LibraryRoute.Folders() },
                 onOpenMissing = { route = LibraryRoute.Missing },
                 onOpenCreatePlaylist = openCreate,
@@ -404,24 +407,37 @@ fun LibraryScreen(
             }
 
             LibraryRoute.Favorites -> {
-                var favs by remember(mirrorRepository) { mutableStateOf(library.tracks.filter { it.isFavorite }) }
+                var favs by remember(mirrorRepository) {
+                    mutableStateOf(library.tracks.filter { it.isFavorite }.let { ClientApiService.FavoritePage(it, it.size) })
+                }
+                var favoriteSource by rememberSaveable { mutableStateOf("") }
                 var favoriteStatus by remember { mutableStateOf<String?>(null) }
-                LaunchedEffect(library.tracks, library.catalogRevision, mirrorRepository) {
+                LaunchedEffect(library.tracks, library.catalogRevision, mirrorRepository, favoriteSource) {
                     if (mirrorRepository == null) {
-                        favs = library.tracks.filter { it.isFavorite }
+                        favs = library.tracks.filter { it.isFavorite }.let { ClientApiService.FavoritePage(it, it.size) }
                         return@LaunchedEffect
                     }
                     favoriteStatus = "正在读取收藏…"
-                    mirrorRepository.readFavorites().onSuccess {
-                        favs = it.tracks
+                    mirrorRepository.readFavorites(source = favoriteSource).onSuccess {
+                        favs = it
                         favoriteStatus = null
                     }.onFailure {
-                        favs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { mirrorRepository.favoriteTracks().orEmpty() }
+                        val local = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { mirrorRepository.favoriteTracks().orEmpty() }
+                        favs = ClientApiService.FavoritePage(local, local.size, sources = favs.sources)
                         favoriteStatus = "收藏读取失败，仅显示本地曲库中的收藏"
                     }
                 }
                 FavoritesDetailScreen(
-                    tracks = favs,
+                    page = favs,
+                    source = favoriteSource,
+                    onSource = { id ->
+                        if (id != favoriteSource) {
+                            favs = ClientApiService.FavoritePage(emptyList(), 0, sources = favs.sources)
+                            favoriteStatus = "正在读取收藏…"
+                            favoriteSource = id
+                        }
+                    },
+                    onOpenSearch = onOpenSearch,
                     status = favoriteStatus,
                     fallbackArtwork = library.tracks.firstOrNull()?.artwork
                         ?: ArtworkPalette(Color(0xFF3E2628), Color(0xFF1F1619), Color(0xFFEC6A5C)),
@@ -465,39 +481,41 @@ fun LibraryScreen(
                 )
             }
 
-            LibraryRoute.AlbumsCatalog -> LibraryCatalogScreen(
-                isArtists = false,
-                albums = library.albums,
-                artists = library.artists,
-                activeOutput = activeOutput,
-                onOpenOutputSheet = onOpenOutputSheet,
-                onSwitchKind = { toArtists ->
-                    route = if (toArtists) LibraryRoute.ArtistsCatalog else LibraryRoute.AlbumsCatalog
-                },
-                onBack = { route = LibraryRoute.Root },
-                onOpenAlbum = { route = LibraryRoute.AlbumDetail(it) },
-                onOpenArtist = { route = LibraryRoute.ArtistDetail(it) },
-                repository = mirrorRepository,
-                catalogRevision = library.catalogRevision,
-                total = library.albumCount,
-            )
-
-            LibraryRoute.ArtistsCatalog -> LibraryCatalogScreen(
-                isArtists = true,
-                albums = library.albums,
-                artists = library.artists,
-                activeOutput = activeOutput,
-                onOpenOutputSheet = onOpenOutputSheet,
-                onSwitchKind = { toArtists ->
-                    route = if (toArtists) LibraryRoute.ArtistsCatalog else LibraryRoute.AlbumsCatalog
-                },
-                onBack = { route = LibraryRoute.Root },
-                onOpenAlbum = { route = LibraryRoute.AlbumDetail(it) },
-                onOpenArtist = { route = LibraryRoute.ArtistDetail(it) },
-                repository = mirrorRepository,
-                catalogRevision = library.catalogRevision,
-                total = library.artistCount,
-            )
+            LibraryRoute.AlbumsCatalog, LibraryRoute.ArtistsCatalog, LibraryRoute.TracksCatalog -> {
+                val live = AdminApiHelper.rememberIsLive(application)
+                val serverArtists = rememberLibraryHead(application, live, library.catalogRevision, LocalListening.current)?.artists
+                val kind = when (r) {
+                    LibraryRoute.ArtistsCatalog -> CatalogKind.Artists
+                    LibraryRoute.TracksCatalog -> CatalogKind.Tracks
+                    else -> CatalogKind.Albums
+                }
+                LibraryCatalogScreen(
+                    kind = kind,
+                    albums = library.albums,
+                    artists = library.artists,
+                    activeOutput = activeOutput,
+                    onOpenOutputSheet = onOpenOutputSheet,
+                    onSwitchKind = { next ->
+                        route = when (next) {
+                            CatalogKind.Artists -> LibraryRoute.ArtistsCatalog
+                            CatalogKind.Albums -> LibraryRoute.AlbumsCatalog
+                            CatalogKind.Tracks -> LibraryRoute.TracksCatalog
+                        }
+                    },
+                    onBack = { route = LibraryRoute.Root },
+                    onOpenAlbum = { route = LibraryRoute.AlbumDetail(it) },
+                    onOpenArtist = { route = LibraryRoute.ArtistDetail(it) },
+                    repository = mirrorRepository,
+                    catalogRevision = library.catalogRevision,
+                    // 歌手数和曲库页同一口径，见 LibraryCounts
+                    total = if (kind == CatalogKind.Artists) serverArtists ?: library.artistCount else library.albumCount,
+                    library = library,
+                    currentTrackId = currentTrackId,
+                    onPlayQueue = onPlayQueue,
+                    onToggleFavorite = onToggleFavorite,
+                    onOpenTrackMenu = openMenu,
+                )
+            }
 
             is LibraryRoute.Folders -> FolderBrowseScreen(
                 repository = application?.networkRepository,
@@ -573,6 +591,7 @@ private fun LibraryHomeContent(
     onOpenPlaylistsCatalog: () -> Unit,
     onOpenAlbumsCatalog: () -> Unit,
     onOpenArtistsCatalog: () -> Unit,
+    onOpenTracksCatalog: () -> Unit,
     onOpenFolders: () -> Unit,
     onOpenMissing: () -> Unit,
     onOpenCreatePlaylist: () -> Unit,
@@ -910,7 +929,8 @@ private fun LibraryHomeContent(
                                 ?: ArtworkPalette(palette.waterTop, palette.waterBot, palette.teal),
                             size = DesignTokens.Layout.folderGlyphLargeDp,
                             cornerRadius = DesignTokens.Layout.trackCoverRadiusDp,
-                            coverUrl = favorites.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
+                            coverUrl = rememberListCover(app, "favorites")
+                                ?: favorites.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
                                 ?: library.tracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl,
                         )
                         Spacer(Modifier.width(DesignTokens.Layout.spaceLgDp))
@@ -1171,29 +1191,14 @@ private fun LibraryHomeContent(
             onRandom = {
                 if (!drawingSongs) allSongsScope.launch {
                     drawingSongs = true
-                    try {
-                        val songs = if (isLive && app != null) {
-                            app.apiService.getHereRandomList(
-                                app.activeBaseUrl(), app.serverConfig.value.deviceToken,
-                                app.playbackStore.state.value.qualityTier.key, libraryRandom = true,
-                            ).getOrNull()?.second.orEmpty()
-                        } else library.tracks.shuffled().take(ListRules.FOLLOW)
-                        if (songs.isNotEmpty()) {
-                            if (app != null) {
-                                app.haptics.mediumClick()
-                                app.playbackController.playQueue(songs, 0, shuffled = true)
-                            } else {
-                                onPlayQueue(songs, 0)
-                            }
-                        }
-                        else android.widget.Toast.makeText(context, "暂时没有可随机播放的歌曲", android.widget.Toast.LENGTH_SHORT).show()
-                    } finally { drawingSongs = false }
+                    try { playLibraryRandom(context, app, isLive, library, onPlayQueue) } finally { drawingSongs = false }
                 }
             },
             currentTrackId = currentTrackId,
             onPlayQueue = onPlayQueue,
             onToggleFavorite = onToggleFavorite,
             onOpenTrackMenu = onOpenTrackMenu,
+            onSeeAll = onOpenTracksCatalog,
             onTurnPage = { page ->
                 // 全部歌曲是最后一块：翻页时把标题行滚回顶部，再换这一页
                 val head = homeListState.layoutInfo.totalItemsCount - allSongs.items.size - 2
@@ -1204,11 +1209,35 @@ private fun LibraryHomeContent(
     }
 }
 
+/** 从整个曲库随机取一批来放；连不上服务器时从本机已同步的里取。 */
+internal suspend fun playLibraryRandom(
+    context: android.content.Context,
+    app: TrackFerryApp?,
+    live: Boolean,
+    library: LibrarySnapshot,
+    onPlayQueue: (List<Track>, Int) -> Unit,
+) {
+    val songs = if (live && app != null) {
+        app.apiService.getHereRandomList(
+            app.activeBaseUrl(), app.serverConfig.value.deviceToken,
+            app.playbackStore.state.value.qualityTier.key, libraryRandom = true,
+        ).getOrNull()?.second.orEmpty()
+    } else library.tracks.shuffled().take(ListRules.FOLLOW)
+    if (songs.isEmpty()) {
+        android.widget.Toast.makeText(context, "暂时没有可随机播放的歌曲", android.widget.Toast.LENGTH_SHORT).show()
+    } else if (app != null) {
+        app.haptics.mediumClick()
+        app.playbackController.playQueue(songs, 0, shuffled = true)
+    } else {
+        onPlayQueue(songs, 0)
+    }
+}
+
 /**
  * 曲库最下方「全部歌曲」：与网页同一份服务端分页，手机一页 20 首，翻页只换这一页。
  * 几万首的曲库也只有一页在内存里；连不上服务器时退回本地已同步的曲库。
  */
-internal class AllSongsState {
+internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
     var sort by mutableStateOf("added")
     var page by mutableStateOf(1)
     var pages by mutableStateOf(1)
@@ -1237,7 +1266,7 @@ internal class AllSongsState {
         val target = wanted
         val sortKey = sort
         if (live && app != null) {
-            val result = AdminApiHelper.requestJson(app, "GET", "/api/library/tracks?page=$target&size=$PAGE_SIZE&sort=$sortKey")
+            val result = AdminApiHelper.requestJson(app, "GET", "/api/library/tracks?page=$target&size=$pageSize&sort=$sortKey")
             val root = result.getOrNull()
             if (root != null && root.has("items")) {
                 val baseUrl = app.activeBaseUrl()
@@ -1251,7 +1280,7 @@ internal class AllSongsState {
         }
         if (mirror != null && library.trackCount != null) {
             // 本地镜像只有按收录时间的游标：记下每页起点，跳页从最近一个已知页往后走
-            val size = PAGE_SIZE
+            val size = pageSize
             val total = library.trackCount ?: 0
             val pageCount = ((total + size - 1) / size).coerceAtLeast(1)
             val goal = target.coerceIn(1, pageCount)
@@ -1274,7 +1303,7 @@ internal class AllSongsState {
             } else {
                 library.tracks
             }
-            val chunks = all.chunked(PAGE_SIZE)
+            val chunks = all.chunked(pageSize)
             val goal = target.coerceIn(1, chunks.size)
             show(chunks[goal - 1], goal, chunks.size, all.size)
             return
@@ -1322,6 +1351,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(
     onPlayQueue: (List<Track>, Int) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onOpenTrackMenu: (Track) -> Unit,
+    onSeeAll: () -> Unit,
     onTurnPage: (Int) -> Unit,
 ) {
     if (state.total == 0 && state.items.isEmpty() && state.error == null) return
@@ -1366,6 +1396,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(
             }
             Spacer(Modifier.height(DesignTokens.Layout.spaceLgDp))
             BatchTracks(state.items, paged = state.pages > 1)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             // 排序：分段选择，选中项墨色实底
             Row(
                 modifier = Modifier
@@ -1389,6 +1424,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(
                     )
                 }
             }
+            ShelfMoreLink("看全部", label = "看全部歌曲", arrow = true, onClick = onSeeAll)
+            }
             Spacer(Modifier.height(DesignTokens.Layout.spaceSmDp))
             state.error?.let {
                 Text(text = it, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption, modifier = Modifier.padding(vertical = DesignTokens.Layout.spaceLgDp))
@@ -1398,11 +1435,24 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(
             }
         }
     }
+    allSongsRows(state, DesignTokens.Layout.gutterDp, currentTrackId, onPlayQueue, onToggleFavorite, onOpenTrackMenu, onTurnPage)
+}
+
+/** 当前页的歌和下面的翻页条；曲库页最下方和「全部歌曲」目录页共用。 */
+internal fun androidx.compose.foundation.lazy.LazyListScope.allSongsRows(
+    state: AllSongsState,
+    side: androidx.compose.ui.unit.Dp,
+    currentTrackId: String?,
+    onPlayQueue: (List<Track>, Int) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onOpenTrackMenu: (Track) -> Unit,
+    onTurnPage: (Int) -> Unit,
+) {
     val rows = state.items
     keyedItemsIndexed(rows, key = { _, it -> "all_songs_" + it.id }) { idx, track ->
         Box(
             modifier = Modifier
-                .padding(horizontal = DesignTokens.Layout.gutterDp)
+                .padding(horizontal = side)
                 .graphicsLayer { alpha = if (state.loading) 0.55f else 1f },
         ) {
             LibraryPagedTrackRow(

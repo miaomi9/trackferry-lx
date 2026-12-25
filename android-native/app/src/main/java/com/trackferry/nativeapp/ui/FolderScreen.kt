@@ -66,6 +66,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -90,6 +93,7 @@ import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.network.FolderDetailPayload
 import com.trackferry.nativeapp.network.FolderListeningPayload
 import com.trackferry.nativeapp.core.ListRules
+import com.trackferry.nativeapp.core.grouped
 import com.trackferry.nativeapp.network.FolderNodePayload
 import com.trackferry.nativeapp.network.FolderTreePayload
 import com.trackferry.nativeapp.stage.CoverArtwork
@@ -538,6 +542,10 @@ fun FolderBrowseScreen(
     }
 
     val crumbs = detail?.breadcrumbs.orEmpty()
+    val screen = androidx.compose.ui.platform.LocalConfiguration.current
+    // 横放的手机本来就矮，不再空出网页那 76 的顶部
+    val shortScreen = screen.screenHeightDp < 480
+    val treeIconOnly = screen.screenWidthDp <= 430
     val backLabel = if (!detail?.folder?.parentId.isNullOrBlank()) {
         crumbs.getOrNull(crumbs.size - 2)?.name?.ifBlank { "上一级" } ?: "上一级"
     } else {
@@ -553,7 +561,11 @@ fun FolderBrowseScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.spaceSmDp),
+                    .padding(
+                        start = DesignTokens.Layout.gutterDp,
+                        end = DesignTokens.Layout.gutterDp,
+                        top = if (shortScreen) DesignTokens.Layout.spaceSmDp else DesignTokens.Layout.folderPageTopDp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -574,17 +586,19 @@ fun FolderBrowseScreen(
                             elevation = 0.dp,
                             modifier = Modifier
                                 .height(DesignTokens.Layout.folderToolbarHeightDp)
-                                .clickable { treeSheetOpen = true },
+                                .semantics { contentDescription = "目录树" }
+                                .clickable(role = Role.Button) { treeSheetOpen = true },
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxHeight()
-                                    .padding(horizontal = DesignTokens.Layout.spaceXlDp),
+                                    .padding(horizontal = if (treeIconOnly) DesignTokens.Layout.spaceXlDp else DesignTokens.Layout.folderGlyphSmallDp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
                             ) {
-                                FolderGlyphIcon(tint = palette.ink2, size = DesignTokens.Layout.folderGlyphDp, open = true)
-                                Text(
+                                FolderGlyphIcon(tint = palette.ink2, size = DesignTokens.Layout.space2xlDp, open = true)
+                                // 窄屏只留图标，把位置让给上一级的名字（同网页 430 以下）
+                                if (!treeIconOnly) Text(
                                     text = "目录树",
                                     color = palette.inkBright,
                                     fontSize = DesignTokens.TypeSize.caption,
@@ -607,9 +621,13 @@ fun FolderBrowseScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(crumbScroll)
-                        .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.space2xsDp),
+                        .padding(
+                            start = DesignTokens.Layout.gutterDp,
+                            end = DesignTokens.Layout.gutterDp,
+                            top = DesignTokens.Layout.spaceLgDp,
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXsDp),
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.folderBarDp),
                 ) {
                     crumbs.forEachIndexed { idx, crumb ->
                         if (idx > 0) {
@@ -619,13 +637,13 @@ fun FolderBrowseScreen(
                         Text(
                             text = crumb.name,
                             color = if (isLast) palette.inkBright else palette.ink2,
-                            fontSize = DesignTokens.TypeSize.caption,
+                            fontSize = DesignTokens.TypeSize.folderBody,
                             fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(DesignTokens.Layout.spaceMdDp))
                                 .clickable(enabled = !isLast) { navigateFolder(crumb.id) }
-                                .padding(horizontal = DesignTokens.Layout.folderChipPadDp, vertical = DesignTokens.Layout.spaceXsDp),
+                                .padding(horizontal = DesignTokens.Layout.spaceSmDp, vertical = DesignTokens.Layout.folderChipPadDp),
                         )
                     }
                 }
@@ -633,15 +651,17 @@ fun FolderBrowseScreen(
 
             val currentTree = tree
             if (currentTree != null && !currentTree.enabled) {
-                Box(Modifier.fillMaxSize().padding(DesignTokens.Layout.folderEmptyPadDp), contentAlignment = Alignment.Center) {
-                    Text("文件夹视图已在服务端设置中关闭。", color = palette.ink2, fontSize = DesignTokens.TypeSize.folderNote)
-                }
+                FolderNotice("文件夹视图已在设置中关闭", "管理员可以在「设置 → 曲库 → 文件夹视图」重新开启。")
                 return@Column
             }
             if (currentTree != null && !currentTree.available) {
-                Box(Modifier.fillMaxSize().padding(DesignTokens.Layout.folderEmptyPadDp), contentAlignment = Alignment.Center) {
-                    Text("当前曲库暂无可用于构建目录树的路径信息，请重新同步曲库后重试。", color = palette.ink2, fontSize = DesignTokens.TypeSize.folderNote)
-                }
+                FolderNotice(
+                    "当前曲库还没有可用于构建目录树的路径信息",
+                    if (currentTree.missingSources.isNotEmpty()) {
+                        "当前来源（${currentTree.missingSources.joinToString("、")}）尚未返回文件路径。如果刚升级服务端，请到设置里手动同步一次曲库；" +
+                            "若使用 Jellyfin / Emby 普通账号，部分版本会隐藏文件路径，可改用管理员账号或 API Key 连接。"
+                    } else "接入音乐文件夹或音乐服务器并完成同步后，即可按目录树浏览。",
+                ) { FolderActionButton(label = "重新检查", primary = false, onClick = { revision++ }) }
                 return@Column
             }
 
@@ -710,8 +730,8 @@ fun FolderBrowseScreen(
                                     if (d.randomExcluded) add("不参与随机")
                                     else if (d.inheritedFrom != null) add("继承排除：${d.inheritedFrom.name}")
                                     if (d.listening.ordered) add("顺序播一次")
-                                    if (d.listening.remember) add("记进度")
-                                    if (d.listening.byTitle) add("按名称集数")
+                                    if (d.listening.remember) add("跨设备记进度")
+                                    if (d.listening.byTitle) add("默认按歌名排序")
                                 }
                             }
                             val galleryCols = if (isWide) 4 else 2
@@ -722,22 +742,21 @@ fun FolderBrowseScreen(
                                 contentPadding = PaddingValues(
                                     start = DesignTokens.Layout.gutterDp,
                                     end = DesignTokens.Layout.gutterDp,
-                                    top = DesignTokens.Layout.spaceSmDp,
+                                    top = if (crumbs.size > 1) DesignTokens.Layout.spaceXlDp else DesignTokens.Layout.spaceLgDp,
                                     bottom = bottomPad,
                                 ),
-                                verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXlDp),
                             ) {
                                 // Hero 卡片（单层通透玻璃、一体化封套、左图右文零留白、去重无多余徽章）
                                 item(key = "hero_${folder.id}") {
                                     LiquidGlassSurface(
-                                        shape = RoundedCornerShape(DesignTokens.Layout.space4xlDp),
+                                        shape = RoundedCornerShape(DesignTokens.Layout.folderTreeToggleDp),
                                         elevation = 0.dp,
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().padding(bottom = DesignTokens.Layout.space2xlDp),
                                     ) {
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(DesignTokens.Layout.space3xlDp),
+                                                .padding(horizontal = DesignTokens.Layout.space3xlDp, vertical = DesignTokens.Layout.folderGlyphDp),
                                             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xlDp),
                                         ) {
                                             Row(
@@ -755,42 +774,52 @@ fun FolderBrowseScreen(
                                                     verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXsDp),
                                                 ) {
                                                     if (folder.sourceName.isNotBlank() && folder.sourceName != folder.name) {
-                                                        Text(
-                                                            text = folder.sourceName,
-                                                            color = palette.ink2,
-                                                            fontSize = DesignTokens.TypeSize.micro,
-                                                            fontWeight = FontWeight.Medium,
-                                                            maxLines = 1,
-                                                        )
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
+                                                        ) {
+                                                            SourceBadgeIcon(
+                                                                source = if (folder.source == "files") "folder" else folder.source,
+                                                                size = DesignTokens.Layout.space3xlDp,
+                                                            )
+                                                            Text(
+                                                                text = folder.sourceName,
+                                                                color = palette.ink2,
+                                                                fontSize = DesignTokens.TypeSize.folderSmall,
+                                                                fontWeight = FontWeight.Medium,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
                                                     }
                                                     Text(
                                                         text = folder.name,
                                                         color = palette.inkBright,
-                                                        fontSize = DesignTokens.TypeSize.folderHeading,
+                                                        fontSize = DesignTokens.TypeSize.versionNumber,
+                                                        lineHeight = DesignTokens.TypeSize.lyricActive,
                                                         fontWeight = FontWeight.SemiBold,
                                                         maxLines = 2,
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
-                                                    val meta = buildList {
-                                                        if (folder.childCount > 0) add("${folder.childCount} 个子目录")
-                                                        if (folder.directTracks > 0) add("${folder.directTracks} 首本层歌曲")
-                                                        if (folder.totalTracks > folder.directTracks) add("共 ${folder.totalTracks} 首")
-                                                    }.joinToString(" · ")
-                                                    if (meta.isNotBlank()) {
-                                                        Text(meta, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption, maxLines = 1)
+                                                    val duration = remember(d.tracks) { totalDurationText(d.tracks.sumOf { it.durationMs }) }
+                                                    FlowRow(
+                                                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceLgDp),
+                                                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.folderBarDp),
+                                                    ) {
+                                                        if (folder.childCount > 0) FolderMeta("", folder.childCount, " 个子目录")
+                                                        if (folder.directTracks > 0) FolderMeta("", folder.directTracks, " 首本层歌曲")
+                                                        if (folder.totalTracks > folder.directTracks) FolderMeta("共 ", folder.totalTracks, " 首")
+                                                        if (duration.isNotEmpty()) FolderMeta(duration)
+                                                        if (d.randomExcluded || d.inheritedFrom != null) {
+                                                            FolderMeta(
+                                                                if (d.randomExcluded) "不参与随机" else "继承排除：${d.inheritedFrom?.name}",
+                                                                color = palette.stone,
+                                                            )
+                                                        }
                                                     }
-                                                    if (d.randomExcluded || d.inheritedFrom != null) {
-                                                        Text(
-                                                            text = if (d.randomExcluded) "不参与随机" else "继承排除：${d.inheritedFrom?.name}",
-                                                            color = palette.stone,
-                                                            fontSize = DesignTokens.TypeSize.micro,
-                                                            fontWeight = FontWeight.Medium,
-                                                            maxLines = 1,
-                                                        )
-                                                    }
+                                                    ListAboutBlock(d.about, Modifier.padding(top = DesignTokens.Layout.spaceSmDp))
                                                 }
                                             }
-                                            ListAboutBlock(d.about)
 
                                             FlowRow(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -799,21 +828,21 @@ fun FolderBrowseScreen(
                                             ) {
                                                 if (isPureCategory) {
                                                     FolderActionButton(
-                                                        label = "播放全部（${folder.totalTracks} 首）",
+                                                        label = "播放全部（${grouped(folder.totalTracks)} 首）",
                                                         primary = true,
                                                         withPlayIcon = true,
                                                         onClick = { playFolder(folder.id, true) },
                                                     )
                                                 } else if (folder.directTracks > 0) {
                                                     FolderActionButton(
-                                                        label = if (isMixed) "播放当前（${folder.directTracks} 首）" else "播放文件夹",
+                                                        label = if (isMixed) "播放当前（${grouped(folder.directTracks)} 首）" else "播放文件夹",
                                                         primary = true,
                                                         withPlayIcon = true,
                                                         onClick = { playFolder(folder.id, false) },
                                                     )
                                                     if (isMixed) {
                                                         FolderActionButton(
-                                                            label = "含子目录（${folder.totalTracks} 首）",
+                                                            label = "含子目录（${grouped(folder.totalTracks)} 首）",
                                                             primary = false,
                                                             onClick = { playFolder(folder.id, true) },
                                                         )
@@ -826,14 +855,14 @@ fun FolderBrowseScreen(
                                                         onClick = { playFolder(folder.id, isPureCategory || d.resume.recursive, restart = true) },
                                                     )
                                                 }
+                                                if (folder.totalTracks > 0) {
+                                                    BatchTracks(d.tracks, folderId = folder.id, count = folder.totalTracks)
+                                                }
                                             }
                                         }
                                     }
                                 }
 
-                                if (folder.totalTracks > 0) item(key = "folder_batch") {
-                                    BatchTracks(d.tracks, folderId = folder.id, count = folder.totalTracks)
-                                }
                                 val resume = d.resume
                                 if (d.listening.remember && resume != null && folder.totalTracks > 0) {
                                     item(key = "resume_${folder.id}") {
@@ -847,6 +876,7 @@ fun FolderBrowseScreen(
                                             elevation = 0.dp,
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .padding(bottom = DesignTokens.Layout.spaceXlDp)
                                                 .clickable {
                                                     playFolder(folder.id, isPureCategory || resume.recursive, resume)
                                                 },
@@ -854,7 +884,7 @@ fun FolderBrowseScreen(
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = DesignTokens.Layout.space2xlDp, vertical = DesignTokens.Layout.spaceXlDp),
+                                                    .padding(horizontal = DesignTokens.Layout.space3xlDp, vertical = DesignTokens.Layout.folderGlyphSmallDp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceLgDp),
                                             ) {
@@ -875,7 +905,8 @@ fun FolderBrowseScreen(
                                                     )
                                                     Text(
                                                         "进度 ${formatDuration(resume.positionMs)}" +
-                                                            (if (resumeDurationMs > 0L) " / ${formatDuration(resumeDurationMs)}" else ""),
+                                                            (if (resumeDurationMs > 0L) " / ${formatDuration(resumeDurationMs)}" else "") +
+                                                            (if (resume.recursive && isMixed) " · 含子目录" else "") + " · 跨设备同步续播",
                                                         color = palette.ink2,
                                                         fontSize = DesignTokens.TypeSize.micro,
                                                     )
@@ -918,7 +949,7 @@ fun FolderBrowseScreen(
                                     LiquidGlassSurface(
                                         shape = RoundedCornerShape(DesignTokens.Layout.space3xlDp),
                                         elevation = 0.dp,
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().padding(bottom = DesignTokens.Layout.spaceXsDp),
                                     ) {
                                         Column(modifier = Modifier.fillMaxWidth()) {
                                             Row(
@@ -994,13 +1025,13 @@ fun FolderBrowseScreen(
                                                             horizontalArrangement = Arrangement.SpaceBetween,
                                                         ) {
                                                             Text(
-                                                                "上级「${inherited.name}」已排除随机，关闭本层开关也不会恢复。",
+                                                                "上级目录「${inherited.name}」已排除随机播放。关闭本层开关也不会恢复随机播放。",
                                                                 color = palette.ink,
                                                                 fontSize = DesignTokens.TypeSize.folderSmall,
                                                                 modifier = Modifier.weight(1f),
                                                             )
                                                             Text(
-                                                                "前往上级",
+                                                                "前往上级目录",
                                                                 color = palette.stone,
                                                                 fontSize = DesignTokens.TypeSize.folderSmall,
                                                                 fontWeight = FontWeight.SemiBold,
@@ -1010,7 +1041,7 @@ fun FolderBrowseScreen(
                                                     }
                                                     FolderRuleSwitchRow(
                                                         title = "此目录及子目录不参与音乐随机",
-                                                        subtitle = "开启后自动向下继承到所有子文件夹",
+                                                        subtitle = "适合有声书、相声、故事等目录，开启后自动向下继承到所有子文件夹；主动播放照常。",
                                                         checked = d.randomExcluded,
                                                         enabled = !policyBusy && !loading,
                                                         onToggle = { next ->
@@ -1026,25 +1057,35 @@ fun FolderBrowseScreen(
                                                     )
                                                     FolderRuleSwitchRow(
                                                         title = "按顺序播放一次",
-                                                        subtitle = "仅作用于当前目录，播完最后一首即停",
+                                                        subtitle = "仅作用于当前文件夹：播放到最后一首即停止。",
                                                         checked = d.listening.ordered,
                                                         enabled = !policyBusy && !loading,
                                                         onToggle = { next -> updateListening { it.copy(ordered = next) } },
                                                     )
                                                     FolderRuleSwitchRow(
                                                         title = "跨设备记住播放进度",
-                                                        subtitle = "仅作用于当前目录，记录曲目与断点",
+                                                        subtitle = "仅作用于当前文件夹：记住上次听到哪一首和位置，听完自动续下一首。",
                                                         checked = d.listening.remember,
                                                         enabled = !policyBusy && !loading,
                                                         onToggle = { next -> updateListening { it.copy(remember = next) } },
                                                     )
-                                                    FolderRuleSwitchRow(
-                                                        title = "默认按歌名排序",
-                                                        subtitle = "关闭时按目录原序（专辑曲序或文件名自然序）",
-                                                        checked = d.listening.byTitle,
-                                                        enabled = !policyBusy && !loading,
-                                                        onToggle = { next -> updateListening { it.copy(byTitle = next) } },
-                                                    )
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXlDp),
+                                                    ) {
+                                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xsDp)) {
+                                                            Text("默认曲目排序", color = palette.inkBright, fontSize = DesignTokens.TypeSize.folderBody, fontWeight = FontWeight.Medium)
+                                                            Text("按歌名排序时，第 2 集排在第 10 集前。", color = palette.ink3, fontSize = DesignTokens.TypeSize.folderTiny)
+                                                        }
+                                                        SettingPickIndexButton(
+                                                            options = listOf("目录原序", "按歌名排序"),
+                                                            selectedIndex = if (d.listening.byTitle) 1 else 0,
+                                                            enabled = !policyBusy && !loading,
+                                                            modifier = Modifier.width(DesignTokens.Layout.folderSortWidthDp),
+                                                            onSelectIndex = { i -> if ((i == 1) != d.listening.byTitle) updateListening { it.copy(byTitle = i == 1) } },
+                                                        )
+                                                    }
                                                     if (!policyError.isNullOrBlank()) {
                                                         Text(policyError!!, color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
                                                     }
@@ -1056,54 +1097,16 @@ fun FolderBrowseScreen(
 
                                 if (d.children.isNotEmpty()) {
                                     item(key = "sub_head") {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().padding(top = DesignTokens.Layout.spaceSmDp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.Bottom,
-                                                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
-                                            ) {
-                                                Text(
-                                                    text = "子文件夹",
-                                                    color = palette.inkBright,
-                                                    fontSize = DesignTokens.TypeSize.bodyLarge,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                                Text(
-                                                    text = d.children.size.toString(),
-                                                    color = palette.ink3,
-                                                    fontSize = DesignTokens.TypeSize.caption,
-                                                )
-                                            }
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
-                                            ) {
+                                        FolderSectionHead("子文件夹", d.children.size) {
                                                 if (folder.id != "fld:all") {
-                                                    listOf("name" to "名称", "added" to "最新", "tracks" to "曲目数").forEach { (key, label) ->
-                                                        val selected = childSort == key
-                                                        Text(
-                                                            text = label,
-                                                            color = if (selected) palette.inkBright else palette.ink2,
-                                                            fontSize = DesignTokens.TypeSize.micro,
-                                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                            modifier = Modifier
-                                                                .clip(RoundedCornerShape(DesignTokens.Layout.spaceMdDp))
-                                                                .background(if (selected) palette.ink.copy(alpha = 0.12f) else Color.Transparent)
-                                                                .clickable { childSort = key }
-                                                                .padding(horizontal = DesignTokens.Layout.spaceMdDp, vertical = DesignTokens.Layout.spaceXsDp),
-                                                        )
-                                                    }
+                                                    FolderSortPick(childSorts, childSort) { childSort = it }
                                                 }
                                                 // 画廊 / 列表视图切换
                                                 Row(
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(DesignTokens.Layout.folderIndentDp))
                                                         .background(palette.ink.copy(alpha = 0.08f))
-                                                        .padding(DesignTokens.Layout.space2xsDp),
-                                                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xsDp),
+                                                        .padding(DesignTokens.Layout.folderBarDp),
                                                 ) {
                                                     LayoutToggleIcon(
                                                         selected = childGallery,
@@ -1116,7 +1119,6 @@ fun FolderBrowseScreen(
                                                         onClick = { childGallery = false },
                                                     )
                                                 }
-                                            }
                                         }
                                     }
 
@@ -1124,7 +1126,7 @@ fun FolderBrowseScreen(
                                         val chunked = d.children.chunked(galleryCols)
                                         keyedItemsIndexed(chunked, key = { idx, row -> "row_${idx}_${row.first().id}" }) { _, rowItems ->
                                             Row(
-                                                modifier = Modifier.fillMaxWidth(),
+                                                modifier = Modifier.fillMaxWidth().padding(bottom = DesignTokens.Layout.space2xlDp),
                                                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXlDp),
                                             ) {
                                                 rowItems.forEach { child ->
@@ -1147,6 +1149,7 @@ fun FolderBrowseScreen(
                                                 elevation = 0.dp,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .padding(bottom = DesignTokens.Layout.spaceXlDp)
                                                     .clickable { navigateFolder(child.id) },
                                             ) {
                                                 Row(
@@ -1172,8 +1175,8 @@ fun FolderBrowseScreen(
                                                             overflow = TextOverflow.Ellipsis,
                                                         )
                                                         val sub = buildString {
-                                                            if (child.childCount > 0) append("${child.childCount} 个目录 · ")
-                                                            append("${child.totalTracks} 首")
+                                                            if (child.childCount > 0) append("${grouped(child.childCount)} 个目录 · ")
+                                                            append("${grouped(child.totalTracks)} 首")
                                                             if (child.randomExcluded || child.inheritedExcluded) append(" · 不参与随机")
                                                         }
                                                         Text(sub, color = palette.ink2, fontSize = DesignTokens.TypeSize.micro, maxLines = 1)
@@ -1192,47 +1195,24 @@ fun FolderBrowseScreen(
                                 }
 
                                 // 本层歌曲列表
+                                if (d.children.isEmpty() && d.tracks.isEmpty()) {
+                                    item(key = "folder_empty") {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = DesignTokens.Layout.space6xlDp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXlDp),
+                                        ) {
+                                            FolderGlyphIcon(tint = palette.ink2, size = DesignTokens.Layout.folderRowIconDp, open = true)
+                                            Text("这个目录里暂时没有可播放的曲目。", color = palette.ink2, fontSize = DesignTokens.TypeSize.body)
+                                        }
+                                    }
+                                }
                                 if (d.tracks.isNotEmpty()) {
-                                    item(key = "tracks_batch") { BatchTracks(filteredTracks) }
                                     item(key = "tracks_head") {
-                                        Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp)) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth().padding(top = DesignTokens.Layout.spaceMdDp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                            ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.Bottom,
-                                                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
-                                                ) {
-                                                    Text(
-                                                        text = "本层歌曲",
-                                                        color = palette.inkBright,
-                                                        fontSize = DesignTokens.TypeSize.bodyLarge,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                    )
-                                                    Text(
-                                                        text = filteredTracks.size.toString(),
-                                                        color = palette.ink3,
-                                                        fontSize = DesignTokens.TypeSize.caption,
-                                                    )
-                                                }
-                                                Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXsDp)) {
-                                                    listOf("source" to "原序", "title" to "名称", "added" to "最新").forEach { (key, label) ->
-                                                        val selected = effSort == key
-                                                        Text(
-                                                            text = label,
-                                                            color = if (selected) palette.inkBright else palette.ink2,
-                                                            fontSize = DesignTokens.TypeSize.micro,
-                                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                            modifier = Modifier
-                                                                .clip(RoundedCornerShape(DesignTokens.Layout.spaceMdDp))
-                                                                .background(if (selected) palette.ink.copy(alpha = 0.12f) else Color.Transparent)
-                                                                .clickable { trackSort = key }
-                                                                .padding(horizontal = DesignTokens.Layout.spaceMdDp, vertical = DesignTokens.Layout.spaceXsDp),
-                                                        )
-                                                    }
-                                                }
+                                        Column(Modifier.padding(bottom = DesignTokens.Layout.spaceSmDp)) {
+                                            FolderSectionHead("本层歌曲", filteredTracks.size) {
+                                                FolderSortPick(trackSorts, effSort) { trackSort = it }
+                                                BatchTracks(filteredTracks)
                                             }
                                             if (d.tracks.size > 8) {
                                                 LiquidGlassSurface(
@@ -1264,6 +1244,9 @@ fun FolderBrowseScreen(
                                                 }
                                             }
                                         }
+                                    }
+                                    if (filteredTracks.isEmpty()) item(key = "tracks_none") {
+                                        Text("当前目录下没有匹配的歌曲。", color = palette.ink2, fontSize = DesignTokens.TypeSize.body)
                                     }
                                     keyedItemsIndexed(filteredTracks, key = { _, t -> "tr_${t.id}" }) { idx, track ->
                                         val active = track.id == currentTrackId
@@ -1418,7 +1401,7 @@ private fun FolderGalleryCard(
         modifier = modifier
             .clip(RoundedCornerShape(DesignTokens.Layout.space2xlDp))
             .clickable(onClick = onOpen),
-        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.folderTagRadiusDp),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             FolderSleeveArtwork(
@@ -1428,12 +1411,12 @@ private fun FolderGalleryCard(
             )
             if (child.totalTracks > 0) {
                 FluidPlayCircleButton(
-                    size = DesignTokens.Layout.folderRowIconDp,
+                    size = DesignTokens.Layout.folderGlyphLargeDp,
                     darkGlass = true,
                     onClick = onPlay,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(DesignTokens.Layout.spaceMdDp),
+                        .padding(end = DesignTokens.Layout.spaceLgDp, bottom = DesignTokens.Layout.spaceXsDp),
                 )
             }
         }
@@ -1445,23 +1428,116 @@ private fun FolderGalleryCard(
                 text = child.name,
                 color = palette.inkBright,
                 fontSize = DesignTokens.TypeSize.folderNote,
+                lineHeight = DesignTokens.TypeSize.captionLineHeight,
                 fontWeight = FontWeight(560),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             val sub = buildString {
-                if (child.childCount > 0) append("${child.childCount} 个目录 · ")
-                append("${child.totalTracks} 首")
-                if (child.randomExcluded || child.inheritedExcluded) append(" · 排除随机")
+                if (child.childCount > 0) append("${grouped(child.childCount)} 个目录 · ")
+                append("${grouped(child.totalTracks)} 首")
+                if (child.randomExcluded || child.inheritedExcluded) append(" · 不参与随机")
             }
             Text(
                 text = sub,
                 color = palette.ink2,
-                fontSize = DesignTokens.TypeSize.folderTiny,
+                fontSize = DesignTokens.TypeSize.micro,
+                lineHeight = DesignTokens.TypeSize.microLineHeight,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+private val childSorts = listOf("name" to "名称顺序", "added" to "最近收录", "tracks" to "曲目数最多")
+private val trackSorts = listOf("source" to "目录原序", "title" to "按歌名排序", "added" to "最近收录")
+
+/** 一批歌的总时长，写法同网页 `formatTotalDuration`；没有时长时留空。 */
+internal fun totalDurationText(ms: Long): String {
+    val minutes = Math.round(ms / 60_000.0)
+    return when {
+        ms <= 0L -> ""
+        minutes < 60 -> "${minutes.coerceAtLeast(1)} 分钟"
+        minutes % 60 == 0L -> "${minutes / 60} 小时"
+        else -> "${minutes / 60} 小时 ${minutes % 60} 分钟"
+    }
+}
+
+/** 封面右边的一小段信息：数字加粗，段与段之间只留空。 */
+@Composable
+private fun FolderMeta(before: String, count: Int? = null, after: String = "", color: Color = LocalPalette.current.ink2) {
+    val bright = LocalPalette.current.ink
+    Text(
+        text = buildAnnotatedString {
+            append(before)
+            if (count != null) withStyle(SpanStyle(color = bright, fontWeight = FontWeight.SemiBold)) { append(grouped(count)) }
+            append(after)
+        },
+        color = color,
+        fontSize = DesignTokens.TypeSize.folderSmall,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/** 「子文件夹」「本层歌曲」的标题行；放不下时右边的工具换到下一行。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FolderSectionHead(title: String, count: Int, tools: @Composable () -> Unit) {
+    val palette = LocalPalette.current
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = DesignTokens.Layout.space4xlDp, bottom = DesignTokens.Layout.spaceXlDp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
+    ) {
+        Row(
+            modifier = Modifier.align(Alignment.CenterVertically),
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.folderTagRadiusDp),
+        ) {
+            Text(
+                text = title,
+                color = palette.inkBright,
+                fontSize = DesignTokens.TypeSize.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.alignByBaseline(),
+            )
+            Text(
+                text = grouped(count),
+                color = palette.ink3,
+                fontSize = DesignTokens.TypeSize.caption,
+                modifier = Modifier.alignByBaseline(),
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
+        ) { tools() }
+    }
+}
+
+@Composable
+private fun FolderSortPick(choices: List<Pair<String, String>>, value: String, onPick: (String) -> Unit) {
+    SettingPickIndexButton(
+        options = choices.map { it.second },
+        selectedIndex = choices.indexOfFirst { it.first == value }.coerceAtLeast(0),
+        onSelectIndex = { onPick(choices[it].first) },
+        modifier = Modifier.width(DesignTokens.Layout.folderSortWidthDp),
+    )
+}
+
+@Composable
+private fun FolderNotice(title: String, body: String, action: @Composable () -> Unit = {}) {
+    val palette = LocalPalette.current
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(DesignTokens.Layout.gutterDp),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
+    ) {
+        Text(title, color = palette.inkBright, fontSize = DesignTokens.TypeSize.body, fontWeight = FontWeight.SemiBold)
+        Text(body, color = palette.ink2, fontSize = DesignTokens.TypeSize.folderNote)
+        action()
     }
 }
 
@@ -1474,8 +1550,8 @@ private fun LayoutToggleIcon(
     val palette = LocalPalette.current
     Box(
         modifier = Modifier
-            .size(DesignTokens.Layout.space5xlDp)
-            .clip(RoundedCornerShape(DesignTokens.Layout.folderTagRadiusDp))
+            .size(width = DesignTokens.Layout.space6xlDp, height = DesignTokens.Layout.space5xlDp)
+            .clip(RoundedCornerShape(DesignTokens.Layout.spaceSmDp))
             .background(if (selected) palette.ink.copy(alpha = 0.14f) else Color.Transparent)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -1513,7 +1589,7 @@ private fun FolderActionButton(
             .clip(RoundedCornerShape(DesignTokens.Layout.folderToolbarRadiusDp))
             .background(if (primary) palette.stone else palette.ink.copy(alpha = 0.10f))
             .clickable(onClick = onClick)
-            .padding(horizontal = DesignTokens.Layout.space3xlDp),
+            .padding(horizontal = if (primary) DesignTokens.Layout.gutterDp else DesignTokens.Layout.folderGlyphDp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
     ) {

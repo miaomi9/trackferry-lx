@@ -5,6 +5,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -48,6 +52,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import com.trackferry.nativeapp.core.dayText
 import com.trackferry.nativeapp.TrackFerryApp
 import com.trackferry.nativeapp.design.DesignTokens
 import com.trackferry.nativeapp.design.LiquidGlassSurface
@@ -67,9 +72,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 data class MissingTrackItem(
@@ -152,12 +154,7 @@ private suspend fun postMissingJson(app: TrackFerryApp?, path: String, payload: 
     return AdminApiHelper.requestJson(app, "POST", path, payload)
 }
 
-private fun formatMissingDay(ms: Long): String {
-    if (ms <= 0L) return ""
-    return runCatching {
-        SimpleDateFormat("yyyy.MM.dd", Locale.CHINA).format(Date(ms))
-    }.getOrDefault("")
-}
+private fun formatMissingDay(ms: Long): String = if (ms > 0L) dayText(ms) else ""
 
 private fun missingArtworkFor(seed: Int): ArtworkPalette {
     val h = (Math.floorMod(seed * 67, 360)).toFloat()
@@ -449,6 +446,7 @@ fun MissingTracksScreen(
         toastMsg = true to "已复制缺歌表格（CSV）到剪贴板"
     }
 
+    val serversSaid = rememberServersSaid(app)
     val sortedSongs = remember(songs) {
         songs.orEmpty().sortedWith(compareByDescending<MissingTrackItem> { it.plays }.thenByDescending { it.lastMs })
     }
@@ -459,38 +457,40 @@ fun MissingTracksScreen(
             contentPadding = PaddingValues(
                 start = DesignTokens.Layout.gutterDp,
                 end = DesignTokens.Layout.gutterDp,
-                top = DesignTokens.Layout.dockBottomMarginDp,
+                top = DesignTokens.Layout.folderEmptyPadDp,
                 bottom = bottomClearance,
             ),
-            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
         ) {
             item(key = "missing_head") {
-                Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
+                Column(Modifier.padding(bottom = DesignTokens.Layout.space7xlDp)) {
                     LibraryBackLink(label = "曲库", onClick = onBack)
+                    Spacer(Modifier.height(DesignTokens.Layout.gutterDp))
                     Text(
                         text = "缺歌清单",
                         color = palette.inkBright,
                         fontSize = DesignTokens.TypeSize.displayLarge,
-                        fontWeight = FontWeight.Bold,
+                        lineHeight = DesignTokens.TypeSize.displayLargeLineHeight,
+                        fontWeight = FontWeight.SemiBold,
                     )
                     Text(
                         text = "最近在线放过、曲库还没有的歌。补进曲库后自动消失。",
                         color = palette.ink2,
-                        fontSize = DesignTokens.TypeSize.caption,
-                        lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
+                        fontSize = DesignTokens.TypeSize.body,
+                        lineHeight = DesignTokens.TypeSize.bodyLargeLineHeight,
+                        modifier = Modifier.padding(top = DesignTokens.Layout.spaceSmDp),
                     )
                     if (sortedSongs.isNotEmpty()) {
-                        Row(
+                        FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(top = DesignTokens.Layout.dockCapsulePaddingDp),
+                            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp),
+                            modifier = Modifier.padding(top = DesignTokens.Layout.gutterDp),
                         ) {
                             if (acquireReady) {
                                 PwaButton(
-                                    text = if (batchBusy) "正在排队…" else "经曲库服务器全部补齐",
+                                    text = if (batchBusy) "正在排队" else "经${serversSaid}全部补齐",
                                     kind = PwaBtnKind.Primary,
                                     enabled = !batchBusy,
                                     onClick = ::fillAll,
@@ -506,6 +506,7 @@ fun MissingTracksScreen(
                     if (acquireTasks.isNotEmpty()) {
                         Box(
                             modifier = Modifier
+                                .padding(top = DesignTokens.Layout.gutterDp)
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
                                 .background(palette.elevated.copy(alpha = 0.48f))
@@ -535,7 +536,7 @@ fun MissingTracksScreen(
                         }
                     }
                     if (!error.isNullOrBlank()) {
-                        Text(error.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
+                        Text(error.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.caption, modifier = Modifier.padding(top = DesignTokens.Layout.spaceLgDp))
                     }
                 }
             }
@@ -565,29 +566,31 @@ fun MissingTracksScreen(
                     if (s.lists.isNotEmpty()) add("在网易云歌单${s.lists.joinToString("") { "“$it”" }}里")
                 }.joinToString("　")
 
+                val line = palette.ink.copy(alpha = 0.08f)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
+                        .drawBehind {
+                            drawLine(line, Offset(0f, size.height), Offset(size.width, size.height), DesignTokens.Layout.hairlineDp.toPx())
+                        }
+                        .heightIn(min = DesignTokens.Layout.trackRowMinHeightDp)
                         .clickable { onSearchTrack("${s.title} ${s.artist}".trim()) }
                         .padding(vertical = DesignTokens.Layout.trackCoverRadiusDp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
                 ) {
                     CoverArtwork(
                         artwork = missingArtworkFor(s.title.hashCode()),
-                        size = DesignTokens.Layout.trackCoverSizeDp,
+                        size = DesignTokens.Layout.hitCoverDp,
                         cornerRadius = DesignTokens.Layout.trackCoverRadiusDp,
                         hideArtwork = false,
                     )
                     Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp / 2),
+                        modifier = Modifier.weight(1f).padding(start = DesignTokens.Layout.space2xlDp),
                     ) {
                         Text(
                             text = s.title,
                             color = palette.inkBright,
-                            fontSize = DesignTokens.TypeSize.body,
+                            fontSize = DesignTokens.TypeSize.bodyLarge,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -595,8 +598,8 @@ fun MissingTracksScreen(
                         Text(
                             text = metaParts,
                             color = palette.ink3,
-                            fontSize = DesignTokens.TypeSize.micro,
-                            maxLines = 2,
+                            fontSize = DesignTokens.TypeSize.caption,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -604,7 +607,7 @@ fun MissingTracksScreen(
                     if (acquireReady) {
                         Box(
                             modifier = Modifier
-                                .size(DesignTokens.Layout.controlSecondaryIconDp + DesignTokens.Layout.dockBottomMarginDp)
+                                .size(width = DesignTokens.Layout.sheetHandleWidthDp, height = DesignTokens.Layout.chipHeightDp)
                                 .clip(CircleShape)
                                 .clickable(enabled = busyKey.isEmpty()) { fillOne(s) },
                             contentAlignment = Alignment.Center,
@@ -619,7 +622,8 @@ fun MissingTracksScreen(
                     // 移除
                     Box(
                         modifier = Modifier
-                            .size(DesignTokens.Layout.controlSecondaryIconDp + DesignTokens.Layout.dockBottomMarginDp)
+                            .offset(x = DesignTokens.Layout.spaceLgDp)
+                            .size(DesignTokens.Layout.chipHeightDp)
                             .clip(CircleShape)
                             .clickable { dismissOrRestore(s, restore = false) },
                         contentAlignment = Alignment.Center,

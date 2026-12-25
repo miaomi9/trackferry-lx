@@ -64,9 +64,25 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
+import com.trackferry.nativeapp.core.agoText
+import java.net.URLEncoder
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.trackferry.nativeapp.R
 import com.trackferry.nativeapp.TrackFerryApp
 import com.trackferry.nativeapp.design.DesignTokens
@@ -106,7 +122,8 @@ fun ChartsScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
-    val app = LocalContext.current.applicationContext as? TrackFerryApp
+    val context = LocalContext.current
+    val app = context.applicationContext as? TrackFerryApp
     val libraryState = app?.repository?.library?.collectAsState()
     val libraryTrackIds = remember(libraryState?.value?.tracks) {
         libraryState?.value?.tracks?.map { it.id }?.toSet().orEmpty()
@@ -125,6 +142,7 @@ fun ChartsScreen(
     var selectedBoardIdx by remember { mutableIntStateOf(0) }
     var onlyLibrary by remember { mutableStateOf(false) }
     var savedNotice by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
     var loadingBoard by remember { mutableStateOf(false) }
     var boardError by remember { mutableStateOf<String?>(null) }
     var retryTick by remember { mutableIntStateOf(0) }
@@ -161,12 +179,7 @@ fun ChartsScreen(
                                     )
                                 }
                                 val syncedMs = c.optLong("synced_ms", 0L)
-                                val updatedLbl = if (syncedMs > 0L) {
-                                    val zdt = runCatching {
-                                        java.time.Instant.ofEpochMilli(syncedMs).atZone(java.time.ZoneId.systemDefault())
-                                    }.getOrNull()
-                                    if (zdt != null) "%02d-%02d %02d:%02d".format(zdt.monthValue, zdt.dayOfMonth, zdt.hour, zdt.minute) else ""
-                                } else ""
+                                val updatedLbl = updatedText(syncedMs)
                                 if (cKey.isNotBlank()) {
                                     add(
                                         ChartBoard(
@@ -225,6 +238,7 @@ fun ChartsScreen(
                     platform = activePlatform.name,
                     boardName = activeBoard?.boardName?.ifBlank { detail.boardName } ?: detail.boardName,
                     key = key,
+                    updatedLabel = detail.updatedLabel.ifBlank { activeBoard?.updatedLabel.orEmpty() },
                 )
             }
         }.onFailure { err ->
@@ -378,97 +392,32 @@ fun ChartsScreen(
                 }
             }
 
-            Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+            Spacer(Modifier.height(DesignTokens.Layout.spaceXlDp))
 
-            // 2. 榜单 Tab `.bd-charts`（严格对齐 web/src/fit.ts：整行完整放下不溢出不截断，按榜单数量自适应字号）
-            val boardTabFontSize = when {
-                boards.size <= 2 -> 19.sp
-                boards.size == 3 -> 17.sp
-                boards.size == 4 -> 15.sp
-                else -> 13.5.sp
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                boards.forEachIndexed { idx, board ->
-                    val selected = idx == selectedBoardIdx
-                    val hitCount = remember(board, libraryTrackIds) {
-                        board.summary?.library
-                            ?: board.items.count { it.state != "missing" && (it.state == "library" || it.track.id in libraryTrackIds || it.track.sourceKey == "library") }
-                    }
-                    val tabColor by animateColorAsState(
-                        targetValue = if (selected) palette.inkBright else palette.ink.copy(alpha = 0.42f),
-                        animationSpec = tween(200),
-                        label = "ChartTabColor",
-                    )
-                    Column(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
-                            .clickable {
-                                if (selected && boardError != null) retryTick++
-                                selectedBoardIdx = idx
-                                onlyLibrary = false
-                                savedNotice = null
-                                boardError = null
-                            }
-                            .padding(horizontal = DesignTokens.Layout.dockCapsulePaddingDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = board.boardName,
-                                color = tabColor,
-                                fontSize = boardTabFontSize,
-                                fontWeight = FontWeight(650),
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                            if (hitCount > 0) {
-                                Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp))
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (selected) palette.stone.copy(alpha = 0.18f)
-                                            else palette.ink.copy(alpha = 0.10f),
-                                        )
-                                        .padding(horizontal = DesignTokens.Layout.sheetHandleHeightDp, vertical = 1.dp),
-                                ) {
-                                    Text(
-                                        text = hitCount.toString(),
-                                        color = if (selected) palette.stone else palette.ink2,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight(520),
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
-                        val lineWidth by animateDpAsState(
-                            targetValue = if (selected) DesignTokens.Layout.nowBarCoverSizeDp else DesignTokens.Layout.dockCapsulePaddingDp * 0,
-                            animationSpec = spring(dampingRatio = 0.80f, stiffness = 440f),
-                            label = "ChartTabUnderline",
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(lineWidth)
-                                .height(3.dp)
-                                .clip(CircleShape)
-                                .background(palette.stone),
-                        )
-                    }
-                }
-            }
+            // 2. 榜单 Tab `.bd-charts`
+            ChartTabs(
+                boards = boards,
+                hits = boards.map { board ->
+                    board.summary?.library
+                        ?: board.items.count { it.state != "missing" && (it.state == "library" || it.track.id in libraryTrackIds || it.track.sourceKey == "library") }
+                },
+                selectedIdx = selectedBoardIdx,
+                onSelect = { idx ->
+                    if (selectedBoardIdx == idx && boardError != null) retryTick++
+                    selectedBoardIdx = idx
+                    onlyLibrary = false
+                    savedNotice = null
+                    boardError = null
+                },
+            )
 
             if (activeBoard != null) {
-                Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+                Spacer(Modifier.height(DesignTokens.Layout.space2xlDp))
 
-                // 3. 统计数字行 `.bd-stats`（大数字 20sp 在上，标签 12sp 在下）
+                // 3. 统计数字行 `.bd-stats`（大数字在上，标签在下）
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.chipRadiusDp),
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space4xlDp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     BoardStatItem(label = "在榜", value = totalCount.toString(), valueColor = palette.ink2)
@@ -484,44 +433,58 @@ fun ChartsScreen(
                     }
                 }
 
-                Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+                Spacer(Modifier.height(DesignTokens.Layout.spaceXlDp))
 
                 // 4. 主操作按钮行 `.bd-acts`（严格对齐 app.css .btn border-radius: 6px 圆角方块）
                 val btnShape = RoundedCornerShape(6.dp)
                 val playableVisible = remember(visibleItems) {
                     visibleItems.filterNot { it.state == "missing" || it.track.sourceKey == "missing" }
                 }
-                Row(
+                val deadCount = remember(activeBoard) { activeBoard.items.count { !it.why.isNullOrBlank() } }
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
+                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
                 ) {
-                    val playLabel = if (onlyLibrary) "播放这 ${playableVisible.size} 首" else "播放全榜 ${playableVisible.size} 首"
-                    Row(
+                    val playLabel = when {
+                        onlyLibrary -> "播放这 ${playableVisible.size} 首"
+                        playableVisible.size < totalCount -> "播放 ${playableVisible.size} 首"
+                        else -> "播放全榜 ${playableVisible.size} 首"
+                    }
+                    // 一首能放的都没有时不摆播放键，同网页
+                    if (playableVisible.isNotEmpty()) Row(
                         modifier = Modifier
                             .heightIn(min = DesignTokens.Layout.nowBarCoverSizeDp)
                             .clip(btnShape)
                             .background(palette.ink)
-                            .clickable(enabled = playableVisible.isNotEmpty()) {
+                            .clickable {
                                 val tracks = playableVisible.map { it.track }
                                 if (tracks.isNotEmpty()) {
                                     app?.playbackController?.playQueue(tracks, 0) ?: onPlayTrack(tracks.first())
                                 }
                             }
-                            .padding(horizontal = DesignTokens.Layout.gutterDp),
+                            .padding(horizontal = DesignTokens.Layout.space3xlDp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TfVectorIcon(
                             icon = TfIcon.Play,
                             tint = palette.bg,
-                            size = DesignTokens.Layout.dockBottomMarginDp,
+                            size = DesignTokens.Layout.folderGlyphDp,
                         )
-                        Spacer(Modifier.width(DesignTokens.Layout.sheetHandleHeightDp))
+                        Spacer(Modifier.width(DesignTokens.Layout.spaceLgDp))
                         Text(
                             text = playLabel,
                             color = palette.bg,
-                            fontSize = DesignTokens.TypeSize.caption,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = DesignTokens.TypeSize.folderNote,
+                            fontWeight = FontWeight(520),
+                            maxLines = 1,
+                        )
+                    }
+
+                    if (!onlyLibrary) {
+                        AcquireAll(
+                            playableVisible.filter { it.state == "online" && it.why.isNullOrBlank() }.map { it.track },
+                            minHeight = DesignTokens.Layout.nowBarCoverSizeDp,
                         )
                     }
 
@@ -530,9 +493,11 @@ fun ChartsScreen(
                             .heightIn(min = DesignTokens.Layout.nowBarCoverSizeDp)
                             .clip(btnShape)
                             .border(DesignTokens.Glass.borderWidth, palette.ink.copy(alpha = 0.22f), btnShape)
-                            .clickable {
+                            .alpha(if (saving) 0.42f else 1f)
+                            .clickable(enabled = !saving) {
                                 if (isLive && app != null && activeBoard.key.isNotBlank()) {
-                                    savedNotice = "正在保存为歌单…"
+                                    savedNotice = null
+                                    saving = true
                                     scope.launch {
                                         AdminApiHelper.requestJson(app, "POST", "/api/charts/$selectedPlatformKey/${activeBoard.key}/save")
                                             .onSuccess { res ->
@@ -545,6 +510,7 @@ fun ChartsScreen(
                                             .onFailure { err ->
                                                 savedNotice = err.message ?: "保存歌单失败"
                                             }
+                                        saving = false
                                     }
                                 } else {
                                     val repo = app?.repository
@@ -558,38 +524,51 @@ fun ChartsScreen(
                                     } else savedNotice = "未能连接榜单，无法保存"
                                 }
                             }
-                            .padding(horizontal = DesignTokens.Layout.gutterDp),
+                            .padding(horizontal = DesignTokens.Layout.space3xlDp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "存成歌单",
+                            text = if (saving) "正在存…" else "存成歌单",
                             color = palette.ink2,
-                            fontSize = DesignTokens.TypeSize.caption,
-                            fontWeight = FontWeight.Medium,
+                            fontSize = DesignTokens.TypeSize.folderNote,
+                            fontWeight = FontWeight(520),
+                            maxLines = 1,
                         )
                     }
                 }
 
-                Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-
-                if (!onlyLibrary) AcquireAll(playableVisible.filter { it.state == "online" && it.why.isNullOrBlank() }.map { it.track })
                 // 5. 更新时间与平台说明 `.bd-when`
-                Text(
-                    text = "${activeBoard.platform} · ${activeBoard.updatedLabel}",
-                    color = palette.ink3,
-                    fontSize = DesignTokens.TypeSize.micro,
+                val canExport = isLive && app != null && !LocalListening.current &&
+                    activeBoard.key.isNotBlank() && libraryHitCount < totalCount
+                ChartWhen(
+                    text = listOf(activeBoard.platform, activeBoard.updatedLabel).filter { it.isNotBlank() }.joinToString(" · "),
+                    link = if (canExport) "导出曲库没有的" else null,
+                    onLink = {
+                        scope.launch {
+                            val id = URLEncoder.encode("chart:$selectedPlatformKey:${activeBoard.key}", "UTF-8").replace("+", "%20")
+                            AdminApiHelper.requestBytes(app!!, "GET", "/api/lists/$id/missing.csv")
+                                .onSuccess { bytes ->
+                                    runCatching { java.io.File(context.cacheDir, "trackferry-chart-missing.csv").writeBytes(bytes) }
+                                    val board = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    board?.setPrimaryClip(android.content.ClipData.newPlainText("${activeBoard.boardName} 缺歌清单", bytes.decodeToString()))
+                                    savedNotice = "已导出缺失曲目 CSV（已保存到缓存并复制到剪贴板）"
+                                }
+                                .onFailure { savedNotice = it.message ?: "导出缺失曲目失败" }
+                        }
+                    },
                 )
                 activeBoard.about?.let {
-                    Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                    Spacer(Modifier.height(DesignTokens.Layout.spaceSmDp))
                     ListAboutBlock(it)
                 }
                 if (!activePlatform.playsDirectly) {
-                    Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                    Text(
-                        text = "QQ 音乐的歌这里放不了：曲库没有的，按歌名到开着的平台上找。",
-                        color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.micro,
-                    )
+                    ChartWhen("QQ 音乐的歌这里放不了：曲库没有的，按歌名到开着的平台上找。")
+                }
+                if (deadCount > 0) {
+                    ChartWhen("$deadCount 首刚试过放不了（多是会员歌，别家也没有），放的时候自动跳过，半天后再试；点一下去搜别的版本。")
+                }
+                if (missingCount > deadCount) {
+                    ChartWhen("${missingCount - deadCount} 首在开着的音源上都没找到，放的时候跳过；点一下去搜。")
                 }
 
                 if (loadingBoard && activeBoard.items.isEmpty() && boardError.isNullOrBlank()) {
@@ -645,12 +624,12 @@ fun ChartsScreen(
                     }
                 }
 
-                Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
+                Spacer(Modifier.height(DesignTokens.Layout.spaceLgDp))
 
                 // 6. 纯文字底划线过滤 Tab `.bd-filter`（「全榜」/「只看曲库有的」）
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.chipRadiusDp),
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space4xlDp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     ChartUnderlineFilterTab(
@@ -665,7 +644,7 @@ fun ChartsScreen(
                     )
                 }
 
-                Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                Spacer(Modifier.height(DesignTokens.Layout.space2xlDp))
 
                 // `.bd-list` 顶部分割线
                 Box(
@@ -757,16 +736,18 @@ fun ChartsScreen(
                                 val isMissing = item.state == "missing" || item.track.sourceKey == "missing"
                                 val inLibrary = !isMissing && (item.state == "library" || item.track.id in libraryTrackIds || item.track.sourceKey == "library")
                                 val rankText = item.rank.toString().padStart(2, '0')
+                                val isFailed = !item.why.isNullOrBlank()
+                                val faded = if (isMissing || isFailed) 0.4f else 1f
+                                val searchText = listOf(item.track.title, item.track.artist).filter { it.isNotBlank() }.joinToString(" ")
                                 val rankColor = when {
-                                    isMissing -> palette.ink3.copy(alpha = 0.55f)
                                     inLibrary -> palette.stone
                                     item.rank <= 3 -> palette.inkBright
                                     else -> palette.ink3
                                 }
                                 val titleSize = when (item.rank) {
-                                    1 -> 19.sp
-                                    2, 3 -> 17.sp
-                                    else -> 16.sp
+                                    1 -> DesignTokens.TypeSize.sheetTitle
+                                    2, 3 -> DesignTokens.TypeSize.bodyLarge
+                                    else -> DesignTokens.TypeSize.pickTitle
                                 }
                                 val titleWeight = when (item.rank) {
                                     1 -> FontWeight(700)
@@ -775,29 +756,34 @@ fun ChartsScreen(
                                     else -> FontWeight(560)
                                 }
 
-                                Column(modifier = Modifier.fillMaxWidth().alpha(if (isMissing) 0.50f else 1f)) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable(enabled = !isMissing) {
+                                            .clickable(enabled = !isMissing || (onSearchTrack != null && searchText.isNotBlank())) {
+                                                if (isMissing) {
+                                                    onSearchTrack?.invoke(searchText)
+                                                    return@clickable
+                                                }
                                                 val playable = visibleItems.filterNot { it.state == "missing" || it.track.sourceKey == "missing" }.map { it.track }
                                                 val targetIdx = playable.indexOfFirst { it.id == item.track.id }.coerceAtLeast(0)
                                                 if (playable.isNotEmpty()) {
                                                     app?.playbackController?.playQueue(playable, targetIdx) ?: onPlayTrack(item.track)
                                                 }
                                             }
-                                            .padding(vertical = 9.dp),
+                                            .padding(vertical = DesignTokens.Layout.folderIndentDp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
                                             text = rankText,
                                             color = rankColor,
                                             fontSize = DesignTokens.TypeSize.caption,
-                                            fontWeight = if (item.rank <= 3 || inLibrary) FontWeight.SemiBold else FontWeight.Normal,
-                                            modifier = Modifier.width(26.dp),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.widthIn(min = DesignTokens.Layout.space5xlDp),
                                         )
-                                        Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-                                        Box(contentAlignment = Alignment.Center) {
+                                        Spacer(Modifier.width(DesignTokens.Layout.spaceLgDp))
+                                        Box(Modifier.alpha(faded), contentAlignment = Alignment.Center) {
                                             CoverArtwork(
                                                 artwork = item.track.artwork,
                                                 size = DesignTokens.Layout.chipHeightDp,
@@ -816,52 +802,42 @@ fun ChartsScreen(
                                                 }
                                             }
                                         }
-                                        Spacer(Modifier.width(10.dp))
+                                        Spacer(Modifier.width(DesignTokens.Layout.spaceLgDp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = item.track.title,
                                                 color = if (isPlaying) palette.stone else palette.inkBright,
                                                 fontSize = titleSize,
+                                                lineHeight = titleSize * 1.4f,
                                                 fontWeight = titleWeight,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.alpha(faded),
                                             )
-                                            Spacer(Modifier.height(2.dp))
                                             Text(
                                                 text = item.track.artist.ifBlank { "没有歌手信息" },
                                                 color = palette.ink3,
-                                                fontSize = DesignTokens.TypeSize.caption,
+                                                fontSize = DesignTokens.TypeSize.folderBody,
+                                                lineHeight = DesignTokens.TypeSize.folderBody * 1.6f,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
-                                        Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-                                        // 移动端来源状态：曲库琥珀金胶囊、缺歌展示「去搜」/「放不了」、在线歌留平台小图标
-                                        if (isMissing) {
-                                            val searchText = listOf(item.track.title, item.track.artist).filter { it.isNotBlank() }.joinToString(" ")
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .background(palette.ink.copy(alpha = 0.08f))
-                                                    .then(
-                                                        if (onSearchTrack != null && searchText.isNotBlank()) {
-                                                            Modifier.clickable { onSearchTrack(searchText) }
-                                                        } else Modifier,
-                                                    )
-                                                    .padding(horizontal = DesignTokens.Layout.trackCoverRadiusDp, vertical = DesignTokens.Layout.dockCapsulePaddingDp / 2),
-                                            ) {
-                                                Text(
-                                                    text = if (onSearchTrack != null) "去搜" else (item.why?.take(8) ?: "放不了"),
-                                                    color = palette.ink2,
-                                                    fontSize = DesignTokens.TypeSize.micro,
-                                                )
-                                            }
+                                        Spacer(Modifier.width(DesignTokens.Layout.spaceLgDp))
+                                        // 移动端来源状态：曲库琥珀金胶囊、「没找到」/「放不了」、在线歌留平台小图标
+                                        if (isMissing || isFailed) {
+                                            Text(
+                                                text = if (isFailed) "放不了" else "没找到",
+                                                color = palette.ink.copy(alpha = 0.4f),
+                                                fontSize = DesignTokens.TypeSize.micro,
+                                                maxLines = 1,
+                                            )
                                         } else if (inLibrary) {
                                             Box(
                                                 modifier = Modifier
                                                     .clip(CircleShape)
                                                     .background(palette.stone.copy(alpha = 0.12f))
-                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                                    .padding(horizontal = DesignTokens.Layout.folderTagRadiusDp, vertical = DesignTokens.Layout.hairlineDp),
                                             ) {
                                                 Text(
                                                     text = "曲库",
@@ -876,13 +852,14 @@ fun ChartsScreen(
                                             PlatformDrawableIcon(
                                                 platformKeyOrName = item.track.sourceKey.ifBlank { activeBoard.platform },
                                                 origin = item.track.origin.ifBlank { null },
-                                                size = 16.dp,
+                                                size = DesignTokens.Layout.space3xlDp,
                                             )
                                         }
-                                        Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp))
+                                        Spacer(Modifier.width(DesignTokens.Layout.spaceLgDp))
                                         Box(
                                             modifier = Modifier
-                                                .size(36.dp)
+                                                .offset(x = DesignTokens.Layout.spaceSmDp)
+                                                .size(DesignTokens.Layout.sheetCloseDp)
                                                 .clip(CircleShape)
                                                 .clickable(enabled = !isMissing) {
                                                     actions?.openTrackMenu(item.track) ?: onEnqueueNext(item.track)
@@ -898,7 +875,7 @@ fun ChartsScreen(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .height(0.5.dp)
+                                                .height(DesignTokens.Layout.hairlineDp)
                                                 .background(palette.ink.copy(alpha = 0.07f)),
                                         )
                                     }
@@ -917,17 +894,19 @@ private fun BoardStatItem(
     valueColor: Color,
 ) {
     val palette = LocalPalette.current
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xsDp)) {
         Text(
             text = value,
             color = valueColor,
-            fontSize = 20.sp,
+            fontSize = DesignTokens.TypeSize.versionNumber,
+            lineHeight = DesignTokens.TypeSize.versionNumber * 1.1f,
             fontWeight = FontWeight(650),
         )
         Text(
             text = label,
             color = palette.ink3,
-            fontSize = DesignTokens.TypeSize.micro,
+            fontSize = DesignTokens.TypeSize.folderSmall,
+            lineHeight = DesignTokens.TypeSize.folderSmall * 1.6f,
         )
     }
 }
@@ -944,30 +923,148 @@ private fun ChartUnderlineFilterTab(
         animationSpec = tween(180),
         label = "BoardFilterText",
     )
-    val underlineWidth by animateDpAsState(
-        targetValue = if (selected) 28.dp else 0.dp,
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
-        label = "BoardFilterLine",
-    )
-    Column(
+    val line = palette.stone
+    Text(
+        text = label,
+        color = textColor,
+        fontSize = DesignTokens.TypeSize.folderNote,
+        lineHeight = DesignTokens.TypeSize.folderNote * 1.6f,
         modifier = Modifier
             .clickable(onClick = onClick)
-            .padding(vertical = 2.dp),
-        horizontalAlignment = Alignment.Start,
+            .drawBehind {
+                if (!selected) return@drawBehind
+                val h = DesignTokens.Layout.space2xsDp.toPx()
+                drawRect(line, topLeft = Offset(0f, size.height), size = Size(size.width, h))
+            }
+            .padding(vertical = DesignTokens.Layout.space2xsDp),
+    )
+}
+
+/** 榜单说明的一行小字；[link] 是接在后面、带下划线的可点文字。 */
+@Composable
+private fun ChartWhen(text: String, link: String? = null, onLink: () -> Unit = {}) {
+    val palette = LocalPalette.current
+    Text(
+        text = buildAnnotatedString {
+            append(text)
+            if (link != null) {
+                append(" · ")
+                withStyle(SpanStyle(textDecoration = TextDecoration.Underline)) { append(link) }
+            }
+        },
+        color = palette.ink3,
+        fontSize = DesignTokens.TypeSize.micro,
+        lineHeight = DesignTokens.TypeSize.micro * 1.6f,
+        modifier = Modifier
+            .padding(top = DesignTokens.Layout.spaceMdDp)
+            .then(if (link != null) Modifier.clickable(onClickLabel = link, onClick = onLink) else Modifier),
+    )
+}
+
+private fun updatedText(ms: Long): String = agoText(ms, days = false).let { if (it.isBlank()) "" else "${it}更新" }
+
+/** 网页 `fit.ts` 的下限：再小就不缩了，改成左右滑。 */
+private const val TAB_MIN_SCALE = 0.72f
+
+/** 榜单标签：靠左依次排开，一行放不下时整行按比例缩小，同网页 `.bd-charts` 和 `fit.ts`。 */
+@Composable
+private fun ChartTabs(boards: List<ChartBoard>, hits: List<Int>, selectedIdx: Int, onSelect: (Int) -> Unit) {
+    if (boards.isEmpty()) return
+    val palette = LocalPalette.current
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val out = DesignTokens.Layout.spaceMdDp
+    val gap = DesignTokens.Layout.space2xsDp
+    val base = DesignTokens.TypeSize.sheetTitle
+    val badgeStyle = TextStyle(
+        fontSize = DesignTokens.TypeSize.folderMicro,
+        lineHeight = DesignTokens.TypeSize.folderMicro * 1.6f,
+        fontWeight = FontWeight(520),
+    )
+    fun tabStyle(scale: Float) = TextStyle(
+        fontSize = base * scale,
+        lineHeight = base * scale * 1.2f,
+        fontWeight = FontWeight(650),
+        letterSpacing = base * scale * -0.02f,
+    )
+    // 左右各探出 8，首个标签的字才和正文左边对齐
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().layout { measurable, constraints ->
+            val extra = out.roundToPx() * 2
+            val placed = measurable.measure(constraints.copy(minWidth = constraints.maxWidth + extra, maxWidth = constraints.maxWidth + extra))
+            layout(constraints.maxWidth, placed.height) { placed.place(-extra / 2, 0) }
+        },
     ) {
-        Text(
-            text = label,
-            color = textColor,
-            fontSize = DesignTokens.TypeSize.body,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-        )
-        Spacer(Modifier.height(4.dp))
-        Box(
-            modifier = Modifier
-                .width(underlineWidth)
-                .height(2.dp)
-                .clip(CircleShape)
-                .background(palette.stone),
-        )
+        val room = constraints.maxWidth
+        val names = boards.map { it.boardName }
+        val scale = remember(names, hits, room, density) {
+            with(density) {
+                // 徽章和间距不跟着缩，只有字和按字号算的边距会缩
+                val fixed = hits.filter { it > 0 }.sumOf {
+                    (measurer.measure(it.toString(), badgeStyle).size.width + DesignTokens.Layout.spaceMdDp.toPx() + DesignTokens.Layout.spaceXlDp.toPx()).toDouble()
+                } + gap.toPx() * (boards.size - 1) + boards.size
+                val flexible = names.sumOf { (measurer.measure(it, tabStyle(1f), maxLines = 1).size.width + base.toPx() * 0.84f).toDouble() }
+                ((room - fixed) / flexible).toFloat().coerceIn(TAB_MIN_SCALE, 1f)
+            }
+        }
+        val style = tabStyle(scale)
+        val sidePad = with(density) { (base * scale * 0.42f).toDp() }
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            boards.forEachIndexed { idx, board ->
+                val selected = idx == selectedIdx
+                val tabColor by animateColorAsState(
+                    targetValue = if (selected) palette.inkBright else palette.ink.copy(alpha = 0.42f),
+                    animationSpec = tween(200),
+                    label = "ChartTabColor",
+                )
+                val shown = animateFloatAsState(
+                    targetValue = if (selected) 1f else 0f,
+                    animationSpec = spring(dampingRatio = 1f, stiffness = 440f),
+                    label = "ChartTabLine",
+                )
+                val line = palette.stone
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(DesignTokens.Layout.spaceXlDp))
+                        .clickable { onSelect(idx) }
+                        .drawBehind {
+                            if (shown.value <= 0f) return@drawBehind
+                            val inset = DesignTokens.Layout.spaceMdDp.toPx()
+                            val h = DesignTokens.Layout.folderBarDp.toPx()
+                            drawRoundRect(
+                                color = line,
+                                topLeft = Offset(inset, size.height - DesignTokens.Layout.spaceXsDp.toPx() - h),
+                                size = Size((size.width - inset * 2).coerceAtLeast(0f) * shown.value, h),
+                                cornerRadius = CornerRadius(h / 2),
+                            )
+                        }
+                        .padding(
+                            start = sidePad,
+                            end = sidePad,
+                            top = DesignTokens.Layout.folderChipPadDp,
+                            bottom = DesignTokens.Layout.folderPillRadiusDp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
+                ) {
+                    Text(board.boardName, color = tabColor, style = style, maxLines = 1, softWrap = false)
+                    val hit = hits.getOrElse(idx) { 0 }
+                    if (hit > 0) {
+                        Text(
+                            text = hit.toString(),
+                            color = if (selected) palette.stone else palette.ink2,
+                            style = badgeStyle,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (selected) palette.stone.copy(alpha = 0.18f) else palette.ink.copy(alpha = 0.10f))
+                                .padding(horizontal = DesignTokens.Layout.spaceSmDp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }

@@ -984,7 +984,7 @@ public sealed partial class LibraryPage
     {
         if (FolderTracksList.SelectionMode != ListViewSelectionMode.None) return;
         if ((args.OriginalSource as FrameworkElement)?.DataContext is not TrackItem track) return;
-        if (!MvMark.WantsMenu(track, _services)) return;
+        if (!MvAdmin.WantsMenu(track, _services)) return;
         args.Handled = true;
         var menu = new MenuFlyout();
         MvMark.AddMenuItems(menu, track, _services, FolderTracksList.XamlRoot);

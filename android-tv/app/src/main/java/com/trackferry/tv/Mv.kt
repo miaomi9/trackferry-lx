@@ -403,7 +403,7 @@ internal fun mvKey(code: Int, mode: MvMode, down: Boolean, repeat: Int = 0): MvD
     if (mode == MvMode.Notice) return when (code) {
         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> once(MvDo.SongToggle)
         KeyEvent.KEYCODE_MEDIA_PLAY -> once(MvDo.SongPlay)
-        KeyEvent.KEYCODE_MEDIA_PAUSE -> once(MvDo.SongPause)
+        KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> once(MvDo.SongPause)
         else -> MvDo.Pass
     }
     fun lift(act: MvDo) = if (down) MvDo.None else act

@@ -10,6 +10,7 @@ public sealed partial class AppServices
 
     private MvPlayer? _mvPlayer;
     private MvAbility _mvAbility = (_, _) => null;
+    private bool _mvAbilityAsked;
     private DateTimeOffset _mvFarAsked;
     private bool _windowShown = true;
     private bool _sessionLocked;
@@ -25,7 +26,9 @@ public sealed partial class AppServices
     private (MvIndex, MvController) BuildMv()
     {
         var tracks = new MvIndex(async tag =>
-            !IsSandboxMode && LiveApiClient is { } client && IsCurrent(client) ? await client.GetMvListAsync(tag) : new MvListAnswer("", []));
+            !IsSandboxMode && LiveApiClient is { } client && IsCurrent(client)
+                ? await client.GetMvListAsync(tag, canAdmin: CanSettings)
+                : new MvListAnswer("", [], false, false));
         var mv = new MvController(new MvHost(this));
         mv.Changed += () =>
         {
@@ -99,6 +102,16 @@ public sealed partial class AppServices
     /// <summary>这个视频在这台电脑上能不能放。</summary>
     internal MvVerdict MvVerdictOf(MvItem item) => MvRules.Verdict(item, _mvAbility);
 
+    /// <summary>没播过 MV 时先查一次系统解码能力，避免更换窗口标不出「这台电脑放不了」。</summary>
+    internal async Task<MvAbility> EnsureMvAbilityAsync()
+    {
+        if (_mvAbilityAsked) return _mvAbility;
+        var ability = await MvCodecs.AskAsync();
+        _mvAbility = ability;
+        _mvAbilityAsked = true;
+        return ability;
+    }
+
     // 播放键、媒体键、全局快捷键、托盘和小窗口都走下面几个：看 MV 时管 MV，其余时候和原来一样管歌。
 
     /// <summary>按键现在归 MV 时，到界面线程上去做。</summary>
@@ -169,7 +182,13 @@ public sealed partial class AppServices
                 ? app.MvTracks.ItemsAsync(track, id => client.GetMvItemsAsync(id))
                 : throw new MvException(MvTrouble.Offline);
 
-        public async Task<MvAbility> AbilityAsync() => app._mvAbility = await MvCodecs.AskAsync();
+        public async Task<MvAbility> AbilityAsync()
+        {
+            var ability = await MvCodecs.AskAsync();
+            app._mvAbility = ability;
+            app._mvAbilityAsked = true;
+            return ability;
+        }
 
         /// <summary>纯听模式和本机都没有远处的设备可停。</summary>
         public Task<IMvFar?> FarOfAsync(string track)

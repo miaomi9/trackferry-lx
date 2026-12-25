@@ -10,23 +10,54 @@ namespace TrackFerry.CoreBridge.Data;
 // 歌曲的 MV
 public sealed partial class HttpTrackFerryApiClient
 {
+    private bool? _mvAdminSupported;
+
+    /// <summary>当前服务端是否支持 MV 管理接口；null 表示还没问过。</summary>
+    public bool? MvAdminSupported => _mvAdminSupported;
+
+    private static bool IsZeroMvTag(string tag) => tag is "0" or "\"0\"" or "W/\"0\"";
+
     /// <summary>哪些歌有 MV。旧服务端没有这个接口，当作一首都没有。</summary>
-    public async Task<MvListAnswer> GetMvListAsync(string tag, CancellationToken ct = default)
+    public async Task<MvListAnswer> GetMvListAsync(string tag, CancellationToken ct = default, bool canAdmin = false)
     {
         var (request, sent) = CreateRequest(HttpMethod.Get, Url("/api/client/v1/mv"));
         using (request)
         {
-            if (tag.Length > 0) request.Headers.TryAddWithoutValidation("If-None-Match", tag);
+            if (tag.Length > 0 && !(canAdmin && _mvAdminSupported is null && !IsZeroMvTag(tag)))
+                request.Headers.TryAddWithoutValidation("If-None-Match", tag);
             using var response = await _http.SendAsync(request, ct);
             CheckTokenRejection(response, sent);
-            if (response.StatusCode == HttpStatusCode.NotFound) return new("", [], false);
-            if (response.StatusCode != HttpStatusCode.OK) return new(tag, null);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                _mvAdminSupported = false;
+                return new("", [], false, false);
+            }
+            if (response.StatusCode != HttpStatusCode.OK) return new(tag, null, AdminSupported: _mvAdminSupported);
             using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
             if (document.RootElement.ValueKind != JsonValueKind.Object ||
                 !document.RootElement.TryGetProperty("tracks", out var tracks) || tracks.ValueKind != JsonValueKind.Array) return new(tag, null);
+            var ids = tracks.EnumerateArray().Select(x => x.ToString()).ToHashSet(StringComparer.Ordinal);
             var rev = GetString(document.RootElement, "rev");
-            var hasVideos = tracks.GetArrayLength() > 0 || !string.IsNullOrEmpty(rev) && rev != "0";
-            return new(response.Headers.ETag?.ToString() ?? "", tracks.EnumerateArray().Select(x => x.ToString()).ToHashSet(StringComparer.Ordinal), hasVideos);
+            var nextTag = response.Headers.ETag?.ToString() ?? "";
+            var hasRev = !string.IsNullOrEmpty(rev) && rev != "0";
+            var hasVideos = ids.Count > 0;
+            if (canAdmin && _mvAdminSupported != false && (ids.Count == 0 && hasRev || ids.Count > 0 && _mvAdminSupported is null))
+            {
+                var (poolStatus, poolDoc, _) = await SendMvAdminAsync(HttpMethod.Get, "/api/client/v1/mv/pool", null, ct);
+                using (poolDoc)
+                {
+                    if (poolStatus == HttpStatusCode.NotFound)
+                        _mvAdminSupported = false;
+                    else if (poolStatus == HttpStatusCode.OK && poolDoc is not null)
+                    {
+                        _mvAdminSupported = true;
+                        if (ids.Count == 0) hasVideos = GetInt(poolDoc.RootElement, "total") > 0;
+                    }
+                    else if (ids.Count == 0)
+                        nextTag = "";
+                }
+            }
+            return new(nextTag, ids, hasVideos, _mvAdminSupported);
         }
     }
 
@@ -74,8 +105,13 @@ public sealed partial class HttpTrackFerryApiClient
         var (status, doc, error) = await SendMvAdminAsync(HttpMethod.Get, "/api/client/v1/mv/folders", null, ct);
         using (doc)
         {
-            if (status == HttpStatusCode.NotFound) return MvFoldersAnswer.Unsupported;
+            if (status == HttpStatusCode.NotFound)
+            {
+                _mvAdminSupported = false;
+                return MvFoldersAnswer.Unsupported;
+            }
             if (doc is null) return new(null, true, error);
+            _mvAdminSupported = true;
             return new(ReadMvFolders(doc.RootElement), true, "");
         }
     }
@@ -86,6 +122,7 @@ public sealed partial class HttpTrackFerryApiClient
         using (doc)
         {
             if (doc is null || status != HttpStatusCode.OK) return (false, null, error);
+            _mvAdminSupported = true;
             return (true, ReadMvFolders(doc.RootElement), "");
         }
     }
@@ -96,7 +133,9 @@ public sealed partial class HttpTrackFerryApiClient
         var (status, doc, error) = await SendMvAdminAsync(HttpMethod.Get, "/api/client/v1/mv/pool" + query, null, ct);
         using (doc)
         {
+            if (status == HttpStatusCode.NotFound) _mvAdminSupported = false;
             if (doc is null || status != HttpStatusCode.OK) return ([], 0, error);
+            _mvAdminSupported = true;
             return (ReadMvItems(doc.RootElement, "items"), GetInt(doc.RootElement, "total"), "");
         }
     }
@@ -125,6 +164,7 @@ public sealed partial class HttpTrackFerryApiClient
                 using var response = await _http.SendAsync(request, ct);
                 CheckTokenRejection(response, sent);
                 var text = await response.Content.ReadAsStringAsync(ct);
+                CheckMode(response, text);
                 JsonDocument? doc = null;
                 if (!string.IsNullOrWhiteSpace(text))
                 {
@@ -165,7 +205,11 @@ public sealed partial class HttpTrackFerryApiClient
                 parent.TryGetProperty(property, out var rows) && rows.ValueKind == JsonValueKind.Array)
                 foreach (var row in rows.EnumerateArray())
                     if (row.ValueKind == JsonValueKind.Object)
-                        list.Add(new MvFolderInfo(GetString(row, "dir") ?? "", GetInt(row, "videos"), GetString(row, "error") ?? ""));
+                        list.Add(new MvFolderInfo(
+                            GetString(row, "dir") ?? "",
+                            GetInt(row, "videos"),
+                            GetString(row, "error") ?? "",
+                            GetBool(row, "deploy")));
             return list;
         }
         var covered = new List<string>();

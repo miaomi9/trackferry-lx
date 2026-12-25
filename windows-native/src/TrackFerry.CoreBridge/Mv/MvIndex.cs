@@ -1,7 +1,14 @@
+using System.Globalization;
+using TrackFerry.CoreBridge.Models;
+
 namespace TrackFerry.CoreBridge.Mv;
 
 /// <summary>问清单的结果。<c>Tracks</c> 是 null 时说明没变或没问到，保持原样。</summary>
-public sealed record MvListAnswer(string Tag, IReadOnlyCollection<string>? Tracks, bool HasVideos = false);
+public sealed record MvListAnswer(
+    string Tag,
+    IReadOnlyCollection<string>? Tracks,
+    bool HasVideos = false,
+    bool? AdminSupported = null);
 
 /// <summary>
 /// 哪些歌有 MV。整份清单一次读回来，之后凭 ETag 问有没有变，不逐首请求。
@@ -19,12 +26,40 @@ public sealed class MvIndex(Func<string, Task<MvListAnswer>> ask, Func<DateTimeO
     private DateTimeOffset _asked = DateTimeOffset.MinValue;
     private int _account;
     private bool _anyVideo;
+    private bool? _adminSupported;
 
     public event Action? Changed;
 
     public bool Has(string? track) => track is not null && _tracks.Contains(track);
     /// <summary>扫到过视频（哪怕一首都没配上），管理员菜单才显示「指定 MV」。</summary>
     public bool AnyVideo => _anyVideo;
+    /// <summary>当前服务端是否支持 MV 管理接口（1.31.0 这类旧服务端不支持）。</summary>
+    public bool AdminSupported => _adminSupported == true;
+
+    /// <summary>只有曲库里编号为正整数的歌才能指定或更换 MV，在线歌不显示管理项。</summary>
+    public static bool CanManageTrack(TrackItem? track) =>
+        track is not null && !track.IsOnlineSource &&
+        long.TryParse(track.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0;
+
+    /// <summary>服务端支持管理接口且当前是管理员时，可以对曲库里的歌改配 MV。</summary>
+    public bool CanManage(TrackItem? track, bool canSettings) =>
+        canSettings && AdminSupported && CanManageTrack(track);
+
+    /// <summary>歌曲右键菜单是否显示「指定 MV / 更换 MV」。</summary>
+    public bool WantsManageMenu(TrackItem? track, bool canSettings) =>
+        CanManage(track, canSettings) && AnyVideo;
+
+    /// <summary>歌曲右键菜单是否至少有一条 MV 项。</summary>
+    public bool WantsMenu(TrackItem? track, bool canSettings) =>
+        track is not null && (Has(track.Id) || WantsManageMenu(track, canSettings));
+
+    /// <summary>记录当前服务端是否支持 MV 管理接口（例如设置页读 mv/folders 拿到 200 或 404 时）。</summary>
+    public void SetAdminSupported(bool supported)
+    {
+        if (_adminSupported == supported) return;
+        _adminSupported = supported;
+        Changed?.Invoke();
+    }
 
     /// <summary>离上次问过了多久才再问；窗口激活时间隔短，平时五分钟一次。</summary>
     public Task RefreshAsync(TimeSpan atLeast) => _now() - _asked < atLeast ? Task.CompletedTask : RefreshAsync();
@@ -33,16 +68,27 @@ public sealed class MvIndex(Func<string, Task<MvListAnswer>> ask, Func<DateTimeO
     {
         var account = _account;
         _asked = _now();
+        // 没有配上的歌、但之前视频池里还有视频时，不带 ETag，避免清光 MV 文件夹后命中空列表的 304 而漏掉重查视频池。
+        var sendTag = _tracks.Count == 0 && _anyVideo ? "" : _tag;
         MvListAnswer answer;
-        try { answer = await ask(_tag); }
+        try { answer = await ask(sendTag); }
         catch { return; } // 暂时连不上：保持原样
-        if (account != _account || answer.Tracks is null) return;
+        if (account != _account) return;
+        var adminSupported = answer.AdminSupported ?? _adminSupported;
+        if (answer.Tracks is null)
+        {
+            if (_adminSupported == adminSupported) return;
+            _adminSupported = adminSupported;
+            Changed?.Invoke();
+            return;
+        }
         _tag = answer.Tag;
         _items.Clear();
         var anyVideo = answer.HasVideos || answer.Tracks.Count > 0;
-        if (_tracks.SetEquals(answer.Tracks) && _anyVideo == anyVideo) return;
+        if (_tracks.SetEquals(answer.Tracks) && _anyVideo == anyVideo && _adminSupported == adminSupported) return;
         _tracks = new(answer.Tracks, StringComparer.Ordinal);
         _anyVideo = anyVideo;
+        _adminSupported = adminSupported;
         Changed?.Invoke();
     }
 
@@ -53,10 +99,11 @@ public sealed class MvIndex(Func<string, Task<MvListAnswer>> ask, Func<DateTimeO
         _tag = "";
         _asked = DateTimeOffset.MinValue;
         _items.Clear();
-        if (_tracks.Count == 0 && !_anyVideo) return;
+        var had = _tracks.Count > 0 || _anyVideo || _adminSupported is not null;
         _tracks = new(StringComparer.Ordinal);
         _anyVideo = false;
-        Changed?.Invoke();
+        _adminSupported = null;
+        if (had) Changed?.Invoke();
     }
 
     /// <summary>一首歌的视频，清单没变就不重问。</summary>

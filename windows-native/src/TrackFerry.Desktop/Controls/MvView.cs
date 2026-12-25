@@ -664,7 +664,8 @@ public sealed class MvView : UserControl
         var swapLabel = _drawn is { Items.Count: > 1 } ? "换一个" : "更换 MV";
         AutomationProperties.SetName(_swap, swapLabel);
         ToolTipService.SetToolTip(_swap, swapLabel);
-        var hasSwap = _drawn is not null && (_drawn.Items.Count > 1 || _services.CanSettings);
+        var canManage = _drawn is not null && MvAdmin.CanManage(_drawn.Track, _services);
+        var hasSwap = _drawn is not null && (_drawn.Items.Count > 1 || canManage);
         var layout = MvControlLayout.Compute(width, height, on, hasComments, hasSwap);
 
         _close.Margin = new Thickness(layout.SideMargin, layout.TopCloseMargin, 8, 0);
@@ -1151,9 +1152,10 @@ public sealed class MvView : UserControl
     private void ShowMenu()
     {
         if (_services.Mv.Show is not { } show) return;
+        var canManage = MvAdmin.CanManage(show.Track, _services);
         if (show.Items.Count <= 1)
         {
-            if (_services.CanSettings) _ = OpenPickerAsync(show.Track);
+            if (canManage) _ = OpenPickerAsync(show.Track);
             return;
         }
         var menu = new MenuFlyout();
@@ -1170,7 +1172,7 @@ public sealed class MvView : UserControl
             row.Click += (_, _) => _services.Mv.Swap(item);
             menu.Items.Add(row);
         }
-        if (_services.CanSettings)
+        if (canManage)
         {
             menu.Items.Add(new MenuFlyoutSeparator());
             var admin = new MenuFlyoutItem { Text = "指定或取消" };

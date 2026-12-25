@@ -267,6 +267,35 @@ public sealed class MvController(IMvHost host)
         _ = StartAsync(0);
     }
 
+    /// <summary>管理员改了这首歌的 MV：用新的列表接着放；不要了或空了就关掉。</summary>
+    public async Task ApplyItemsAsync(IReadOnlyList<MvItem> items)
+    {
+        if (_show is null) return;
+        if (items.Count == 0)
+        {
+            Close(Exit.Back);
+            return;
+        }
+        var can = await host.AbilityAsync();
+        if (_show is null) return;
+        var current = _show.Item;
+        var same = current is not null ? items.FirstOrDefault(x => x.Id == current.Id) : null;
+        var next = same is not null && MvRules.Verdict(same, can).Fit != MvFit.No ? same : MvRules.Choose(items, can);
+        if (next is not null && next.Id == current?.Id && _show.Phase == MvPhase.On)
+        {
+            Patch(s => s with { Items = items });
+            return;
+        }
+        if (next is null)
+        {
+            Patch(s => s with { Items = items, Item = null });
+            Block(MvRules.WhyNot(MvRules.Verdict(items[0], can)));
+            return;
+        }
+        Patch(s => s with { Items = items, Item = next });
+        _ = StartAsync(0);
+    }
+
     public void Toggle()
     {
         if (Playing) Pause(); else Play();

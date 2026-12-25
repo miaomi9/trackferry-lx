@@ -113,6 +113,31 @@ components:
         duration_ms: { type: integer, format: int64, description: 0 表示不知道 }
         size: { type: integer, format: int64, description: 字节 }
         auto: { type: boolean, description: 自动配上的；管理员指定的为 false }
+    MVFolder:
+      type: object
+      required: [dir, videos]
+      properties:
+        dir: { type: string, description: 文件夹路径 }
+        videos: { type: integer, description: 这个文件夹里认出的视频数 }
+        error: { type: string, description: 'missing 现在找不到、denied 没有读取权限、empty 是空的、covered 已经会自动找或包含在另一个 MV 文件夹里' }
+    MVFolders:
+      type: object
+      required: [folders, auto]
+      properties:
+        folders:
+          type: array
+          items: { $ref: '#/components/schemas/MVFolder' }
+        auto:
+          type: array
+          description: 不用添加、自动会找的音乐文件夹
+          items: { $ref: '#/components/schemas/MVFolder' }
+        covered:
+          type: array
+          description: 只在 PUT 的返回里有；不用单独保存的目录
+          items: { type: string }
+        scanning:
+          type: boolean
+          description: 后台正在扫描文件夹或读取视频信息时为 true，没有这个字段就是没在扫
     PlaySession:
       type: object
       required: [id, rev, total, mode, at, index, round, position_ms, seq, saved, used_at]
@@ -1523,6 +1548,53 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
+    put:
+      summary: 指定、取消或恢复这首歌的 MV（管理员）
+      description: 指定后只剩指定的这一个；0 是不要 MV，null 恢复自动配上的。指定的文件不在了先用自动配的，回来后照旧。返回同 GET。
+      tags: [Library]
+      security:
+        - DeviceBearer: []
+      parameters:
+        - $ref: '#/components/parameters/MVTrack'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [video]
+              properties:
+                video:
+                  type: [integer, 'null']
+                  format: int64
+                  description: 视频编号；0 是不要 MV，null 恢复自动
+      responses:
+        '200':
+          description: 改配后的视频，第一个是默认的
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/MV' }
+        '400':
+          description: video 要写视频编号、0 或 null（bad_video）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: 仅全功能管理员可改配（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: 曲库里没有这首歌（no_track），或指定的视频不在扫到的视频里（no_mv）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
 
   /api/client/v1/mv/{track}/stream:
     get:
@@ -1559,6 +1631,91 @@ paths:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
         '416':
           description: 分段超出文件
+
+  /api/client/v1/mv/pool:
+    get:
+      summary: 按文件名找扫到的视频（管理员）
+      tags: [Library]
+      security:
+        - DeviceBearer: []
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 100 }
+      responses:
+        '200':
+          description: 最多 50 个视频，total 是一共扫到多少
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/MV' }
+                  total: { type: integer }
+        '400':
+          description: 搜索词太长了（too_long）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: 仅全功能管理员可用（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /api/client/v1/mv/folders:
+    get:
+      summary: MV 文件夹和自动会找的音乐文件夹（管理员）
+      tags: [Library]
+      security:
+        - DeviceBearer: []
+      responses:
+        '200':
+          description: 保存过或扫描中的状态
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MVFolders' }
+        '403':
+          description: 仅全功能管理员可用（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+    put:
+      summary: 保存 MV 文件夹整份名单并开始扫描（管理员）
+      tags: [Library]
+      security:
+        - DeviceBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [folders]
+              properties:
+                folders:
+                  type: array
+                  description: 整份名单；清空写 []
+                  items: { type: string }
+      responses:
+        '200':
+          description: 保存后的状态，另带 covered 列出不单独保存的目录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MVFolders' }
+        '400':
+          description: 路径不可用或名单缺失（bad_dir）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: 仅全功能管理员可保存（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
 
   /api/client/v1/live:
     get:

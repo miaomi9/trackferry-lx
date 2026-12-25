@@ -1,5 +1,8 @@
 package com.trackferry.nativeapp.ui
 
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -387,6 +390,14 @@ fun TVSubPage(onBack: () -> Unit) {
     var tvError by remember { mutableStateOf<String?>(null) }
     var scanning by remember { mutableStateOf(false) }
     var localCastNote by remember { mutableStateOf<String?>(null) }
+    // 旧服务器没有这项服务时整块不出现；没读到前不说“没找到”
+    var tvAvailable by remember { mutableStateOf(true) }
+    var tvsRead by remember { mutableStateOf(!isLive) }
+    var castAvailable by remember { mutableStateOf(true) }
+    var castRead by remember { mutableStateOf(!isLive) }
+    var castHint by remember { mutableStateOf("") }
+    var castError by remember { mutableStateOf<String?>(null) }
+    var castBusy by remember { mutableStateOf<String?>(null) }
 
     fun applyTvDevicesJson(root: JSONObject, onlineIds: Set<String> = emptySet()) {
         if (root.optJSONArray("tvs") == null && root.optJSONArray("devices") == null && root.optJSONArray("items") == null) {
@@ -398,9 +409,10 @@ fun TVSubPage(onBack: () -> Unit) {
     }
 
     fun applyCastDevicesJson(root: JSONObject) {
-        val err = root.optString("error")
-        if (err.isNotBlank()) localCastNote = err
-        val arr = root.optJSONArray("devices") ?: root.optJSONArray("items") ?: return
+        castHint = if (root.isNull("error")) "" else root.optString("error")
+        scanning = root.optBoolean("scanning", false)
+        castRead = true
+        val arr = root.optJSONArray("devices") ?: root.optJSONArray("items") ?: JSONArray()
         val parsed = buildList {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -410,7 +422,7 @@ fun TVSubPage(onBack: () -> Unit) {
                     CastDeviceItem(
                         id = id,
                         name = obj.optString("name", id),
-                        kind = obj.optString("kind", "DLNA").uppercase(),
+                        kind = if (obj.optString("kind").equals("chromecast", ignoreCase = true)) "Chromecast" else "DLNA",
                         model = obj.optString("model", ""),
                         on = obj.optBoolean("on", obj.optBoolean("enabled", false)),
                         online = obj.optBoolean("online", false),
@@ -427,12 +439,22 @@ fun TVSubPage(onBack: () -> Unit) {
         if (!isLive) return@LaunchedEffect
         AdminApiHelper.requestJson(app, "GET", "/api/client/v1/outputs")
             .onSuccess { applyTvDevicesJson(it) }
-        AdminApiHelper.requestJson(app, "GET", "/api/cast")
-            .onSuccess { applyCastDevicesJson(it) }
-            .onFailure { err ->
-                castDevices.clear()
-                localCastNote = err.message ?: "投放服务未启用"
-            }
+        if (canSettings) AdminApiHelper.requestJson(app, "GET", "/api/tv/devices")
+            .onSuccess { root -> tvs.addAll(parseTvDevicesJson(root).filter { d -> tvs.none { it.id == d.id } }) } // 关着的也列出来
+            .onFailure { err -> if ((err as? AdminApiException)?.statusCode == 404) tvAvailable = false }
+        tvsRead = true
+    }
+    // 正在找时很快再看一次，平时隔一会儿看设备上没上线，同网页 CastDevices.tsx
+    val castPageActive = LocalTabActive.current
+    LaunchedEffect(app, isLive, castPageActive) {
+        while (isLive && castPageActive && castAvailable) {
+            AdminApiHelper.requestJson(app, "GET", "/api/cast")
+                .onSuccess { if (castBusy == null) applyCastDevicesJson(it) }
+                .onFailure { err ->
+                    if ((err as? AdminApiException)?.statusCode == 404) castAvailable = false else castError = err.message
+                }
+            delay(if (scanning) 1_200L else 8_000L)
+        }
     }
 
     val listState = rememberLazyListState()
@@ -468,7 +490,7 @@ fun TVSubPage(onBack: () -> Unit) {
                     lineHeight = 38.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                if (canSettings) Box(
+                if (canSettings && tvAvailable) Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
                         .background(palette.stone)
@@ -490,8 +512,8 @@ fun TVSubPage(onBack: () -> Unit) {
 
         item {
             if (tvs.isEmpty()) {
-                Text(
-                    text = "打开电视上的 TrackFerry，选择服务器后输入屏幕上的配对码。",
+                if (!tvAvailable || tvsRead) Text(
+                    text = if (tvAvailable) "打开电视上的 TrackFerry，选择服务器后输入屏幕上的配对码。" else "这台服务器没有启用电视服务。",
                     color = palette.ink2,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
@@ -544,7 +566,7 @@ fun TVSubPage(onBack: () -> Unit) {
                                     .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp, vertical = 6.dp),
                             )
                             if (canSettings) Text(
-                                text = if (removingTvId == tv.id) "解除中…" else "解除配对",
+                                text = "解除配对",
                                 color = palette.ink3,
                                 fontSize = DesignTokens.TypeSize.caption,
                                 modifier = Modifier
@@ -606,7 +628,7 @@ fun TVSubPage(onBack: () -> Unit) {
                         fontSize = DesignTokens.TypeSize.titleHero,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    Text(
+                    if (castAvailable) Text(
                         text = if (scanning) "正在搜索…" else "重新搜索",
                         color = if (scanning) palette.ink3 else palette.ink2,
                         fontSize = DesignTokens.TypeSize.caption,
@@ -616,24 +638,44 @@ fun TVSubPage(onBack: () -> Unit) {
                             .clickable(enabled = canSettings && !scanning) {
                                 app?.haptics?.lightTick()
                                 scanning = true
+                                castError = null
                                 scope.launch {
                                     if (AdminApiHelper.isLive(app)) {
                                         AdminApiHelper.requestJson(app, "POST", "/api/cast/scan")
                                             .onSuccess { applyCastDevicesJson(it) }
+                                            .onFailure { err -> scanning = false; castError = err.message }
+                                        // 服务器找完之前一直显示“正在搜索…”
+                                        while (scanning) {
+                                            delay(1_200L)
+                                            AdminApiHelper.requestJson(app, "GET", "/api/cast").onSuccess { applyCastDevicesJson(it) }.onFailure { scanning = false }
+                                        }
                                     } else {
                                         delay(1100L)
+                                        scanning = false
                                     }
-                                    scanning = false
                                 }
                             }
                             .padding(horizontal = DesignTokens.Layout.trackCoverRadiusDp, vertical = DesignTokens.Layout.dockCapsulePaddingDp),
                     )
                 }
-                Text(
+                if (castAvailable) Text(
                     text = "打开的设备会出现在「播放到」和「切换输出」里，由服务器直接控制，手机关了也照样放。",
                     color = palette.ink2,
                     fontSize = DesignTokens.TypeSize.caption,
                     lineHeight = 19.sp,
+                )
+
+                val castSays = when {
+                    !castAvailable || !castRead -> ""
+                    castDevices.isNotEmpty() -> castHint
+                    scanning -> "正在局域网里找 DLNA 和 Chromecast 设备…"
+                    else -> castHint.ifBlank { "局域网里没找到 DLNA 或 Chromecast 设备。确认设备已开机、和服务器在同一个网段。" }
+                }
+                if (castSays.isNotBlank()) Text(
+                    text = castSays,
+                    color = palette.ink2,
+                    fontSize = DesignTokens.TypeSize.caption,
+                    lineHeight = DesignTokens.TypeSize.captionLineHeight,
                 )
 
                 // DLNA / Chromecast 设备列表
@@ -673,13 +715,15 @@ fun TVSubPage(onBack: () -> Unit) {
                             }
                             TfSwitch(
                                 checked = dev.on,
-                                enabled = canSettings,
+                                enabled = canSettings && castBusy != dev.id,
                                 onCheckedChange = { checked ->
                                     val i = castDevices.indexOfFirst { it.id == dev.id }
                                     if (i >= 0) {
-                                        castDevices[i] = dev.copy(on = checked, online = checked)
+                                        castDevices[i] = dev.copy(on = checked, online = checked && dev.online)
                                     }
                                     if (AdminApiHelper.isLive(app)) {
+                                        castBusy = dev.id
+                                        castError = null
                                         scope.launch {
                                             AdminApiHelper.requestJson(
                                                 app,
@@ -691,8 +735,9 @@ fun TVSubPage(onBack: () -> Unit) {
                                             }.onFailure { err ->
                                                 val ri = castDevices.indexOfFirst { it.id == dev.id }
                                                 if (ri >= 0) castDevices[ri] = dev
-                                                localCastNote = err.message ?: "切换投放设备失败"
+                                                castError = err.message ?: "切换投放设备失败"
                                             }
+                                            castBusy = null
                                         }
                                     }
                                 },
@@ -719,7 +764,7 @@ fun TVSubPage(onBack: () -> Unit) {
                         )
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            text = "用浏览器自带的 AirPlay 或 Cast，把本机正在放的声音送出去。",
+                            text = "用手机系统自带的投屏，把本机正在放的声音送出去。",
                             color = palette.ink2,
                             fontSize = DesignTokens.TypeSize.caption,
                             lineHeight = 18.sp,
@@ -735,14 +780,18 @@ fun TVSubPage(onBack: () -> Unit) {
                             .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
                             .clickable {
                                 app?.haptics?.lightTick()
-                                localCastNote = "正在查找同一局域网内支持 Cast 的音频设备…"
+                                // 打开系统的投屏列表，由系统去找设备和连接
+                                localCastNote = runCatching {
+                                    ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_CAST_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                                }.fold({ null }, { "这台手机不支持从本机投放" })
                             }
                             .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp, vertical = DesignTokens.Layout.trackCoverRadiusDp),
                     )
                 }
                 if (!localCastNote.isNullOrBlank()) {
-                    Text(localCastNote.orEmpty(), color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
+                    Text(localCastNote.orEmpty(), color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
                 }
+                if (!castError.isNullOrBlank()) Text(castError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
             }
         }
         }
@@ -992,6 +1041,62 @@ fun TVSubPage(onBack: () -> Unit) {
 // 3. 怎么说子页 (SaySubPage —— 1:1 复刻 Say.tsx + step_24_shot_1 + step_26_shot_1)
 // ═════════════════════════════════════════════════════════════════════════════
 
+private class SayShelf(val key: String, val name: String, val glyph: String, val words: List<String>, val say: (String) -> String)
+
+/** 归小爱的几类话，分法和说法同网页 Say.tsx 的 shelves。 */
+private val sayShelves = listOf(
+    SayShelf("tell", "听人讲", "M9 4.5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5.5 10.5a6.5 6.5 0 0 0 13 0M12 17v4", listOf("新闻", "故事", "相声", "评书", "小说", "电台", "广播", "有声书", "播客", "笑话", "节目")) { "播放$it" },
+    SayShelf("sleep", "哄睡", "M20 14.2A8.4 8.4 0 0 1 9.8 4 8.4 8.4 0 1 0 20 14.2z", listOf("雨声", "海浪声", "白噪音", "睡前")) { if (it == "睡前") "放点睡前音乐" else "放一下$it" },
+    SayShelf("learn", "学东西", "M12 6.5C10 5 7 4.6 3.5 5v13.5c3.5-.4 6.5 0 8.5 1.5 2-1.5 5-1.9 8.5-1.5V5C17 4.6 14 5 12 6.5zM12 6.5V20", listOf("古诗", "课文", "英语", "单词")) { "播放$it" },
+    SayShelf("watch", "看屏幕", "M3.5 5h17v11.5h-17zM8.5 20h7", listOf("电影", "电视", "视频", "动画片")) { "我要看$it" },
+    SayShelf("ask", "问和提醒", "M6 17V11a6 6 0 0 1 12 0v6l1.5 1.5h-15zM10.3 21h3.4", listOf("天气", "闹钟")) { if (it == "天气") "今天天气怎么样" else "定个七点的闹钟" },
+)
+
+private val sayTitle = Regex("^[\\p{IsHan}A-Za-z ]{2,8}$")
+private val sayArtist = Regex("^[\\p{IsHan}A-Za-z ]{2,12}$")
+private val sayName = Regex("^\\p{IsHan}{2,4}$")
+
+/** 收藏里一首，加上几位歌手各一首，都是短的、念得出口的。 */
+private fun saySongs(library: com.trackferry.nativeapp.model.LibrarySnapshot): List<SaySongRef> {
+    val can = library.tracks.filter { sayTitle.matches(it.title) && sayArtist.matches(it.artist) }
+    val names = library.artists.map { it.name }.filter(sayName::matches).take(4)
+    val byArtist = can.filter { it.artist in names }.groupBy { it.artist }
+    val out = can.filter { it.isFavorite }.take(1) + names.mapNotNull { n -> byArtist[n]?.let { l -> l.firstOrNull { !it.coverUrl.isNullOrBlank() } ?: l.first() } }
+    return out.distinctBy { it.title + "\n" + it.artist }.map { SaySongRef(it.title, it.artist, it.artwork, it.coverUrl) }
+}
+
+/** 这句话算不算点歌，说法同网页 Say.tsx 的 verdict。 */
+internal fun sayVerdict(r: JSONObject): Pair<Boolean, String>? {
+    val title = r.optString("title")
+    val artist = r.optString("artist")
+    val control = r.optString("control")
+    val word = r.optString("word")
+    return when (r.optString("why")) {
+        "song" -> true to if (artist.isNotBlank()) "点歌：${artist}的《$title》" else "点歌：《$title》"
+        "artist" -> true to "点歌：${artist}的歌，随机一首接一首"
+        "random" -> true to "点歌：随机一首"
+        "version" -> true to if (artist.isBlank()) "接着上一首：换一位歌手唱的" else "接着上一首：换成${artist}唱的" + if (r.optString("verb").isNotBlank()) "；没点过歌就放${artist}的任意一首" else ""
+        "list" -> true to when {
+            control == "favorites" -> "连着放我的收藏"
+            control == "album" -> if (title.isNotBlank()) "连着放曲库里的专辑“$title”" else "连着放这首歌所在的专辑"
+            title.isNotBlank() -> "连着放歌单“$title”"
+            else -> "连着放歌单，有好几个时要说名字"
+        }
+        "favorite" -> true to when {
+            control.startsWith("list_") -> "放歌时说：${if (control == "list_add") "加入" else "移出"}歌单" + if (title.isNotBlank()) "“$title”" else ""
+            control == "remove" -> "放歌时说：移出收藏"
+            else -> "放歌时说：加入收藏"
+        }
+        "control" -> {
+            val name = mapOf("pause" to "暂停", "resume" to "继续", "stop" to "停止", "next" to "下一首", "previous" to "上一首")[control] ?: "交给小爱"
+            false to "播放控制：$name，小爱自己做"
+        }
+        "not_music" -> false to if (word.isNotBlank()) "不是点歌：有“$word”，交给小爱" else "不是点歌，交给小爱"
+        "no_verb" -> false to "不是点歌：开头没有“播放”“我想听”这类词，交给小爱"
+        else -> null
+    }
+}
+
 private data class SayPart(val text: String, val role: String? = null)
 private data class SaySongRef(val title: String, val artist: String, val artwork: ArtworkPalette, val coverUrl: String? = null)
 private data class SayWay(
@@ -1007,7 +1112,13 @@ private data class SayCutScenario(val key: String, val say: String, val who: Str
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SaySubPage(onBack: () -> Unit) {
+fun SaySubPage(
+    onBack: () -> Unit,
+    /** 去别的页：此刻、曲库、搜索。 */
+    onGoTab: (RootTab) -> Unit = {},
+    onGoSub: (MoreSubPage) -> Unit = {},
+    canGoSub: (MoreSubPage) -> Boolean = { true },
+) {
     val palette = LocalPalette.current
     val app = LocalContext.current.applicationContext as? TrackFerryApp
     val sayScope = rememberCoroutineScope()
@@ -1016,11 +1127,12 @@ fun SaySubPage(onBack: () -> Unit) {
 
     // 从服务端 GET /api/intent 拉取完整指南（对齐 Say.tsx:285 api.guide()），不显示多余顶栏文案
     var guideVerbs by remember { mutableStateOf(listOf("播放", "放一首", "我想听", "来一首", "帮我放", "唱一首")) }
-    var guidePolite by remember { mutableStateOf(listOf("请", "帮我", "", "小爱，", "麻烦", "")) }
-    var guideTails by remember { mutableStateOf(listOf("吧", "", "可以吗", "谢谢", "", "好吗")) }
+    var guidePolite by remember { mutableStateOf(listOf("小爱同学", "请", "帮我", "麻烦")) }
+    var guideTails by remember { mutableStateOf(listOf("吧", "呗", "好吗", "好不好", "可以吗", "啊", "呀")) }
     var guideExamples by remember { mutableStateOf<List<SayExampleItem>>(emptyList()) }
     var guideControls by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
-    var guideNotMusic by remember { mutableStateOf<List<String>>(emptyList()) }
+    var guideNotMusic by remember { mutableStateOf(sayShelves.flatMap { it.words }) }
+    var guideCustom by remember { mutableStateOf<List<String>>(emptyList()) }
 
     LaunchedEffect(app, sayIsLive) {
         if (!sayIsLive || app == null) return@LaunchedEffect
@@ -1037,6 +1149,7 @@ fun SaySubPage(onBack: () -> Unit) {
             if (tl.isNotEmpty()) guideTails = tl
             val nm = strList("not_music")
             if (nm.isNotEmpty()) guideNotMusic = nm
+            guideCustom = strList("custom_not_music")
             root.optJSONObject("controls")?.let { ctlObj ->
                 val map = linkedMapOf<String, List<String>>()
                 listOf("pause", "resume", "stop", "previous", "next").forEach { k ->
@@ -1072,18 +1185,17 @@ fun SaySubPage(onBack: () -> Unit) {
         }
     }
 
-    val songs = remember(libraryState?.value) {
-        val libTracks = libraryState?.value?.tracks.orEmpty().take(5)
-        if (libTracks.isNotEmpty()) {
-            libTracks.map { SaySongRef(it.title, it.artist, it.artwork, it.coverUrl) }
-        } else {
-            listOf(
-                SaySongRef("灯塔", "雾港乐队", defaultArtworkFor(0)),
-                SaySongRef("雨后蘑菇", "林间信号", defaultArtworkFor(1)),
-                SaySongRef("夜航船", "青灯港", defaultArtworkFor(2)),
-                SaySongRef("晴天", "周杰伦", defaultArtworkFor(3)),
-            )
-        }
+    // 例句用自己曲库里念得出口的歌，挑法同网页 Say.tsx 的 useSongs；一首都挑不出时用大家都认识的
+    val library = libraryState?.value
+    val picked by androidx.compose.runtime.produceState<List<SaySongRef>?>(null, library?.tracks, library?.artists) {
+        value = library?.let { withContext(Dispatchers.Default) { saySongs(it) } }.orEmpty()
+    }
+    val songs = picked.orEmpty().ifEmpty {
+        if (sayIsLive) listOf(SaySongRef("晴天", "周杰伦", defaultArtworkFor(3))) else listOf(
+            SaySongRef("灯塔", "雾港乐队", defaultArtworkFor(0)),
+            SaySongRef("雨后蘑菇", "林间信号", defaultArtworkFor(1)),
+            SaySongRef("夜航船", "青灯港", defaultArtworkFor(2)),
+        )
     }
 
     val ways = remember(songs) {
@@ -1147,7 +1259,8 @@ fun SaySubPage(onBack: () -> Unit) {
     var tryingWay by remember { mutableStateOf(false) }
     var shownResultKey by remember { mutableStateOf<String?>(null) }
     var shownResultText by remember { mutableStateOf<String?>(null) }
-    var shownResultCover by remember { mutableStateOf<String?>(null) }
+    // 试出来会放的那首；交给小爱时是空
+    var shownResultSong by remember { mutableStateOf<SaySongRef?>(null) }
     var autoTabProgress by remember { mutableFloatStateOf(0f) }
 
     // 5.2s 自动轮播 + 底部进度线（对齐 Say.tsx:287-291 + app.css:541 .say-tabs .auto::after）
@@ -1169,7 +1282,12 @@ fun SaySubPage(onBack: () -> Unit) {
 
     val activeWay = ways[selectedWayIdx.coerceIn(0, ways.lastIndex)]
     val showResult = shownResultKey == activeWay.key
-    val displayPicCover = if (showResult && !shownResultCover.isNullOrBlank()) shownResultCover else activeWay.pic?.coverUrl
+    // 试过就画试出来的那首，交给小爱时画主题形象
+    val shownPic = if (showResult && sayIsLive) shownResultSong else activeWay.pic
+    val brandLook by com.trackferry.nativeapp.core.BrandCatalog.state.collectAsState()
+    com.trackferry.nativeapp.stage.WaterBackdrop(
+        shownPic?.let { com.trackferry.nativeapp.stage.WaterPicture.Cover(it.coverUrl.orEmpty(), it.artwork) } ?: com.trackferry.nativeapp.stage.WaterPicture.Brand(brandLook),
+    )
 
     // Talk 状态（非沙盒模式实调 POST /api/intent 获取真实 intent.Reading 口令解析结果）
     var talkInput by remember { mutableStateOf("") }
@@ -1184,48 +1302,57 @@ fun SaySubPage(onBack: () -> Unit) {
         delay(220L)
         AdminApiHelper.requestJson(app, "POST", "/api/intent", JSONObject().put("text", trimmed))
             .onSuccess { obj ->
-                val kind = obj.optString("kind")
-                val title = obj.optString("title")
-                val artist = obj.optString("artist")
-                val control = obj.optString("control")
-                val word = obj.optString("word")
-                val why = obj.optString("why")
-                val match = kind.isNotBlank() && kind != "none" && kind != "control"
-                val explanation = when (why) {
-                    "song" -> if (artist.isNotBlank()) "会找 $artist 的《$title》" else "会找《$title》"
-                    "artist" -> "会随机播放 $artist 的歌"
-                    "random" -> "会从曲库里随机放歌"
-                    "version" -> if (artist.isNotBlank()) "会把当前歌曲换成 $artist 唱的版本" else "会给当前歌曲换一个版本"
-                    "list", "playlist" -> "会连续播放歌单「${title.ifBlank { "收藏" }}」"
-                    "favorite" -> "会把正在放的歌加入收藏"
-                    "control" -> "播放控制（${control.ifBlank { "控制指令" }}），交给小爱自己处理"
-                    "not_music" -> if (word.isNotBlank()) "不是点歌：包含「$word」，交给小爱处理" else "不是点歌，交给小爱处理"
-                    "no_verb" -> "没有点歌动词，交给小爱处理"
-                    "empty" -> ""
-                    else -> if (match) "识别为点歌指令（$kind）" else "交给小爱处理"
-                }
-                if (explanation.isNotBlank()) remoteVerdict = match to explanation
+                remoteVerdict = sayVerdict(obj)
             }
     }
-    val talkVerdict = remoteVerdict ?: remember(talkInput) { evaluateSayVerdict(talkInput) }
+    val talkVerdict = remoteVerdict ?: remember(talkInput, sayIsLive) { evaluateSayVerdict(if (sayIsLive) "" else talkInput) }
+    // 没连服务器时用的，内容同服务端 internal/intent/guide.go
     val defaultExamples = remember {
         listOf(
             SayExampleItem("播放周杰伦的晴天", "放周杰伦的《晴天》", "song"),
             SayExampleItem("我想听周杰伦唱的稻香", "放周杰伦的《稻香》", "song"),
             SayExampleItem("来一首后来", "放《后来》", "song"),
             SayExampleItem("小爱同学，放一首七里香吧", "称呼和语气词会去掉", "song"),
-            SayExampleItem("播放林俊杰的歌", "林俊杰的歌随机一首接一首", "more"),
-            SayExampleItem("随便放一首歌", "从曲库里随机挑一首", "more"),
-            SayExampleItem("换个版本", "同一首歌，换另一位歌手唱的", "version"),
-            SayExampleItem("放王菲的", "接着上一首，换成王菲唱的", "version"),
-            SayExampleItem("播放我的收藏", "连着放你的收藏", "list"),
-            SayExampleItem("播放深夜书房歌单", "连着放歌单“深夜书房”", "list"),
-            SayExampleItem("收藏这首歌", "放歌时说：加入收藏", "favorite"),
-            SayExampleItem("加入深夜书房歌单", "放歌时说：加入歌单“深夜书房”", "favorite"),
-            SayExampleItem("今天天气怎么样", "不是点歌：有“天气”，交给小爱", "no", isNo = true),
-            SayExampleItem("定个七点的闹钟", "不是点歌：有“闹钟”，交给小爱", "no", isNo = true),
-            SayExampleItem("播放新闻", "不是点歌：有“新闻”，交给小爱", "no", isNo = true),
-            SayExampleItem("暂停", "播放控制：暂停，小爱自己做", "no", isNo = true),
+            SayExampleItem("播放晴天这首歌", "放《晴天》", "song"),
+            SayExampleItem("点一首夜曲", "放《夜曲》", "song"),
+            SayExampleItem("播放晴天现场版", "说了版本，就找这个版本", "song"),
+            SayExampleItem("我要听陈奕迅的歌", "连着放曲库里陈奕迅的歌", "more"),
+            SayExampleItem("放等什么君的", "接着上一首：换成等什么君唱的", "version"),
+            SayExampleItem("换成周杰伦的版本", "接着上一首：换成周杰伦唱的", "version"),
+            SayExampleItem("不是这个，放邓紫棋的", "接着上一首：换成邓紫棋唱的", "version"),
+            SayExampleItem("换个版本", "接着上一首：换一位歌手唱的", "version"),
+            SayExampleItem("收藏这首歌", "放歌时说：加入收藏，歌接着放；线上的歌也能收", "favorite"),
+            SayExampleItem("把这首歌加入收藏", "同上", "favorite"),
+            SayExampleItem("取消收藏", "放歌时说：从收藏里拿掉", "favorite"),
+            SayExampleItem("把这首歌加入测试歌单", "放歌时说：加进叫“测试”的歌单；网易云的歌单只能看不能改", "favorite"),
+            SayExampleItem("从测试歌单里删掉这首歌", "放歌时说：从歌单里拿掉，歌曲文件不动", "favorite"),
+            SayExampleItem("播放我的收藏", "连着放收藏，放完一首接下一首", "list"),
+            SayExampleItem("随机播放我喜欢的歌", "同上", "list"),
+            SayExampleItem("播放测试歌单", "连着放叫“测试”的歌单；同名时先找自己的，再找同步来的网易云歌单", "list"),
+            SayExampleItem("我想听我的歌单测试", "同上", "list"),
+            SayExampleItem("播放网易云的跑步歌单", "只在同步来的网易云歌单里找", "list"),
+            SayExampleItem("放我网易云喜欢的歌", "连着放同步来的网易云“我喜欢的音乐”", "list"),
+            SayExampleItem("放热歌榜", "按榜单顺序放；没说哪家，用找歌顺序里排第一、有这个榜的那家", "list"),
+            SayExampleItem("播放酷狗飙升榜", "网易云、酷我、酷狗、QQ 音乐的榜单都行；QQ 的歌按歌名到别家找", "list"),
+            SayExampleItem("放热歌榜里我有的", "只放这张榜里曲库有的歌，不联网", "list"),
+            SayExampleItem("播放范特西专辑", "连着放曲库里的这张专辑", "list"),
+            SayExampleItem("播放周杰伦的专辑范特西", "同上，说了歌手更准", "list"),
+            SayExampleItem("播放这张专辑", "放歌时说：接着放这首歌所在的专辑", "list"),
+            SayExampleItem("播放华语文件夹", "连子文件夹一起放曲库里叫“华语”的文件夹；同名时放层级最浅、歌最多的", "list"),
+            SayExampleItem("播放这个文件夹", "放歌时说：接着放这首歌所在的文件夹，连子文件夹", "list"),
+            SayExampleItem("放点音乐", "从曲库里随机排 500 首连着放", "more"),
+            SayExampleItem("随便放一首歌", "同上", "more"),
+            SayExampleItem("随机播放本地音乐", "同上", "more"),
+            SayExampleItem("晴天", "没有点歌的开头", "no", isNo = true),
+            SayExampleItem("周杰伦的晴天", "没有点歌的开头", "no", isNo = true),
+            SayExampleItem("晴天怎么唱", "这是在问问题", "no", isNo = true),
+            SayExampleItem("这首歌叫什么", "这是在问问题", "no", isNo = true),
+            SayExampleItem("播放新闻", "新闻归小爱", "no", isNo = true),
+            SayExampleItem("播放郭德纲的相声", "相声归小爱", "no", isNo = true),
+            SayExampleItem("我想听故事", "故事归小爱", "no", isNo = true),
+            SayExampleItem("放一下雨声", "白噪音归小爱", "no", isNo = true),
+            SayExampleItem("今天天气怎么样", "闲聊归小爱", "no", isNo = true),
+            SayExampleItem("打开客厅的灯", "家电归小爱", "no", isNo = true),
         )
     }
     val talkExamples = if (guideExamples.isNotEmpty()) guideExamples else defaultExamples
@@ -1248,20 +1375,17 @@ fun SaySubPage(onBack: () -> Unit) {
     val verbs = guideVerbs
     val polites = guidePolite
     val tails = guideTails
-    var selectedVerb by remember(verbs) { mutableStateOf(verbs.firstOrNull() ?: "播放") }
+    var selectedVerb by remember(verbs) { mutableStateOf(if (verbs.isEmpty() || "播放" in verbs) "播放" else verbs.first()) }
 
     // Kept 气泡轮换状态
-    val keptShelves = remember {
-        listOf(
-            Triple("tell", "听人讲", listOf("播放新闻", "播放故事", "播放相声", "播放播客")),
-            Triple("sleep", "哄睡", listOf("放一下雨声", "放一下海浪声", "放一下白噪音", "放点睡前音乐")),
-            Triple("learn", "学东西", listOf("播放古诗", "播放课文", "播放英语")),
-            Triple("watch", "看屏幕", listOf("我要看电影", "我要看动画片", "我要看视频")),
-            Triple("ask", "问和提醒", listOf("今天天气怎么样", "定个七点的闹钟")),
-        )
+    val keptShelves = remember(guideNotMusic) {
+        val known = sayShelves.flatMapTo(mutableSetOf()) { it.words }
+        sayShelves.mapIndexedNotNull { i, x ->
+            val words = x.words.filter { it in guideNotMusic } + if (i == 0) guideNotMusic.filter { it !in known } else emptyList()
+            if (words.isEmpty()) null else Triple(x.key, x.name, words.map(x.say))
+        }
     }
     val keptIndices = remember { mutableStateMapOf<String, Int>() }
-    var tapHint by remember { mutableStateOf<String?>(null) }
 
     val listState = rememberLazyListState()
     val scrolled by remember {
@@ -1289,12 +1413,12 @@ fun SaySubPage(onBack: () -> Unit) {
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 // 居中大封面（188dp 无外白框，无压字倒影）；无图时显示正版 fish_idle
-                if (activeWay.pic != null) {
+                if (shownPic != null) {
                     CoverArtwork(
-                        artwork = activeWay.pic.artwork,
+                        artwork = shownPic.artwork,
                         size = DesignTokens.Layout.playerCoverDp * 2 + DesignTokens.Layout.sheetHandleWidthDp,
                         cornerRadius = DesignTokens.Layout.playerCoverRadiusDp,
-                        coverUrl = displayPicCover,
+                        coverUrl = shownPic.coverUrl,
                     )
                 } else {
                     Box(
@@ -1399,23 +1523,26 @@ fun SaySubPage(onBack: () -> Unit) {
                                                     val route = res.optJSONObject("route") ?: res
                                                     val decision = route.optString("decision")
                                                     val src = route.optString("source").ifBlank { "library" }
-                                                    val origin = route.optString("origin")
                                                     val title = route.optString("title")
                                                     val artist = route.optString("artist")
                                                     val cov = route.optString("cover")
                                                     val baseUrl = app.activeBaseUrl()
                                                     shownResultKey = activeWay.key
-                                                    shownResultCover = if (cov.isNotBlank() && baseUrl.isNotBlank()) app.apiService.coverUrl(baseUrl, cov) else null
+                                                    shownResultSong = if (decision == "native") null else SaySongRef(
+                                                        title, artist, com.trackferry.nativeapp.network.ClientApiService.paletteForSeed(title + artist),
+                                                        if (cov.isNotBlank() && baseUrl.isNotBlank()) app.apiService.coverUrl(baseUrl, cov) else null,
+                                                    )
                                                     shownResultText = if (decision == "native") {
-                                                        "交给小爱：${route.optString("reason").ifBlank { "由小爱原声处理" }}"
+                                                        "交给小爱：${route.optString("reason")}"
                                                     } else {
-                                                        val label = SourceCatalog.sourceDisplayName(src, origin)
+                                                        val label = SourceCatalog.stopLabel(src)
                                                         "${label}会放 $title　$artist".trim()
                                                     }
                                                 }
                                                 .onFailure { err ->
                                                     shownResultKey = activeWay.key
-                                                    shownResultText = err.message ?: activeWay.routeResult
+                                                    shownResultSong = activeWay.pic
+                                                    shownResultText = err.message ?: "没试成，稍后再试"
                                                 }
                                             tryingWay = false
                                         }
@@ -1428,7 +1555,7 @@ fun SaySubPage(onBack: () -> Unit) {
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = if (tryingWay) "正在找…" else "看看会放什么",
+                                text = if (tryingWay) "正在找" else "看看会放什么",
                                 color = palette.ink,
                                 fontSize = DesignTokens.TypeSize.body,
                                 fontWeight = FontWeight(520),
@@ -1546,14 +1673,14 @@ fun SaySubPage(onBack: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (talkInput.isNotBlank() && !talkVerdict.first) {
+                    if (talkInput.isNotBlank() && !talkVerdict.first && (remoteVerdict != null || !sayIsLive)) {
                         SourceBadgeIcon("xiaomi", size = DesignTokens.Layout.gutterDp, cornerRadius = 5.dp)
                     }
                     Text(
                         text = talkVerdict.second,
                         color = when {
                             talkInput.isBlank() -> palette.ink2
-                            talkVerdict.first -> if (palette.isDark) palette.stone else Color(0xFF3C7C86)
+                            talkVerdict.first -> palette.ok
                             else -> palette.ink2
                         },
                         fontSize = 14.sp,
@@ -1600,7 +1727,7 @@ fun SaySubPage(onBack: () -> Unit) {
                 }
 
                 // 例句列表（点击填入输入框并判定）
-                val filteredExamples = talkExamples.filter { it.kind == talkGroup }
+                val filteredExamples = talkExamples.filter { it.kind == talkGroup }.take(9)
                 Column(modifier = Modifier.fillMaxWidth()) {
                     filteredExamples.forEachIndexed { idx, ex ->
                         if (idx > 0) {
@@ -1846,7 +1973,9 @@ fun SaySubPage(onBack: () -> Unit) {
                 Triple("到点就停", "「音箱自动续播时长」管所有连播，也可以不限", "去设置"),
                 Triple("压住小爱的回答", "接管的音箱可选普通、加强、等小爱说完。还听得到就往后换一档", "去音箱"),
                 Triple("暂停、停止、调音量", "“此刻”选中音箱就能按，音箱页也有", "去此刻"),
-            )
+            ).filter { (_, _, to) -> // 没有权限进的页不给入口
+                if (to == "去音箱") canGoSub(MoreSubPage.Speakers) else if (to == "去设置") canGoSub(MoreSubPage.Settings) else true
+            }
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text("不用说，点一下", color = palette.inkBright, fontSize = DesignTokens.TypeSize.titleHero, fontWeight = FontWeight(520))
                 Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
@@ -1857,7 +1986,13 @@ fun SaySubPage(onBack: () -> Unit) {
                             .fillMaxWidth()
                             .clickable {
                                 app?.haptics?.lightTick()
-                                tapHint = "已记住：返回后可前往「${to.removePrefix("去")}」操作"
+                                when (to) {
+                                    "去曲库" -> onGoTab(RootTab.Library)
+                                    "去搜索" -> onGoTab(RootTab.Search)
+                                    "去此刻" -> onGoTab(RootTab.Home)
+                                    "去音箱" -> onGoSub(MoreSubPage.Speakers)
+                                    else -> onGoSub(MoreSubPage.Settings)
+                                }
                             }
                             .padding(vertical = DesignTokens.Layout.gutterDp),
                         verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
@@ -1872,20 +2007,17 @@ fun SaySubPage(onBack: () -> Unit) {
                         Text(how, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption, lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight)
                     }
                 }
-                if (!tapHint.isNullOrBlank()) {
-                    Text(tapHint.orEmpty(), color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
-                }
             }
         }
 
         // ── 7. 控制播放，也用说的 (Remote，两列直铺对齐 app.css:751, 757) ──
         item {
             val remoteItems = listOf(
-                Triple(TfIcon.Pause, "pause", listOf("暂停", "暂停播放", "先停一下")),
-                Triple(TfIcon.Play, "resume", listOf("继续", "继续播放", "接着放")),
+                Triple(TfIcon.Pause, "pause", listOf("暂停", "暂停播放")),
+                Triple(TfIcon.Play, "resume", listOf("继续", "继续播放")),
                 Triple(TfIcon.Close, "stop", listOf("停止", "停止播放", "别放了", "关机", "闭嘴", "不听了")),
-                Triple(TfIcon.Prev, "previous", listOf("上一首", "换上一首")),
-                Triple(TfIcon.Next, "next", listOf("下一首", "切歌", "换一首")),
+                Triple(TfIcon.Prev, "previous", listOf("上一首")),
+                Triple(TfIcon.Next, "next", listOf("下一首", "换一首", "切歌")),
             )
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -1943,13 +2075,7 @@ fun SaySubPage(onBack: () -> Unit) {
                         ) {
                             rowItems.forEach { (key, title, phrases) ->
                                 val n = (keptIndices[key] ?: 0) % phrases.size
-                                val glyphPath = when (key) {
-                                    "listen" -> "M4 13a8 8 0 0 1 16 0M4 13v5a2 2 0 0 0 2 2h1v-7H4zm16 0v5a2 2 0 0 1-2 2h-1v-7h3z"
-                                    "sleep" -> "M19 14.5A7.5 7.5 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.5z"
-                                    "learn" -> "M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5V5.5z"
-                                    "watch" -> "M3 6h18v12H3zM8 21h8M12 18v3"
-                                    else -> "M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z"
-                                }
+                                val glyphPath = sayShelves.first { it.key == key }.glyph
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
@@ -1997,7 +2123,10 @@ fun SaySubPage(onBack: () -> Unit) {
                                     }
                                     if (phrases.size > 1) {
                                         Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
-                                        Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp)) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
+                                            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXsDp),
+                                        ) {
                                             phrases.indices.forEach { dot ->
                                                 Box(
                                                     modifier = Modifier
@@ -2019,47 +2148,43 @@ fun SaySubPage(onBack: () -> Unit) {
             }
         }
 
+        if (guideCustom.isNotEmpty()) item {
+            Text(
+                "已自定义放行词：${guideCustom.joinToString("、")}（可在「设置 → 语音与点歌 → 非音乐放行」调整）",
+                color = palette.ink3, fontSize = DesignTokens.TypeSize.caption, lineHeight = DesignTokens.TypeSize.captionLineHeight,
+            )
+        }
+
         // ── 9. 从这几首开始 ──
-        item {
+        if (!picked.isNullOrEmpty() || !sayIsLive) item {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
             ) {
                 Text("从这几首开始", color = palette.inkBright, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp)) {
-                    keyedItems(songs.take(5), key = { it.title + "\n" + it.artist }) { s ->
-                        Column(
-                            modifier = Modifier.width(124.dp),
-                            horizontalAlignment = Alignment.Start,
-                        ) {
-                            CoverArtwork(
-                                artwork = s.artwork,
-                                size = 124.dp,
-                                cornerRadius = 14.dp,
-                                coverUrl = s.coverUrl,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "播放${s.artist}的${s.title}",
-                                color = palette.inkBright,
-                                fontSize = DesignTokens.TypeSize.micro,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                // 手机两列，宽屏一排五首，同网页
+                val across = if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp > 760) 5 else 2
+                songs.take(5).chunked(across).forEach { part ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.controlSecondaryIconDp), modifier = Modifier.fillMaxWidth()) {
+                        part.forEach { s ->
+                            BoxWithConstraints(Modifier.weight(1f)) {
+                                val side = maxWidth
+                                Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp)) {
+                                    CoverArtwork(artwork = s.artwork, size = side, cornerRadius = DesignTokens.Layout.spaceSmDp, coverUrl = s.coverUrl)
+                                    Text(
+                                        text = "播放${s.artist}的${s.title}",
+                                        color = palette.ink,
+                                        fontSize = DesignTokens.TypeSize.body,
+                                        lineHeight = DesignTokens.TypeSize.bodyLineHeight,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
                         }
+                        repeat(across - part.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.elevated.copy(alpha = 0.65f))
-                        .border(0.6.dp, palette.lineSoft, RoundedCornerShape(14.dp))
-                        .clickable(onClick = onBack)
-                        .padding(horizontal = 16.dp, vertical = 9.dp),
-                ) {
-                    Text("去曲库看看", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.Medium)
-                }
+                PwaButton(text = "去曲库看看", kind = PwaBtnKind.Quiet, onClick = { onGoTab(RootTab.Library) })
             }
         }
         }
@@ -2213,15 +2338,13 @@ private fun evaluateSayVerdict(input: String): Pair<Boolean, String> {
 private data class FlowSpeakerEar(
     val id: String,
     val name: String,
-    val listening: Boolean,
-    val everySec: Float,
-    val lastMs: Int,
-    val recorded: Int,
-    val ignored: Int,
-)
+    val pulse: FlowPulse,
+) {
+    val listening: Boolean get() = pulse.state == "listening"
+}
 
 @Composable
-fun FlowSubPage(onBack: () -> Unit) {
+fun FlowSubPage(onBack: () -> Unit, pick: String? = null) {
     val palette = LocalPalette.current
     val app = LocalContext.current.applicationContext as? TrackFerryApp
     val flowScope = rememberCoroutineScope()
@@ -2229,17 +2352,26 @@ fun FlowSubPage(onBack: () -> Unit) {
 
     val ears = remember {
         demoSeed(app) { listOf(
-            FlowSpeakerEar("spk_study", "书房音箱", listening = true, everySec = 1.5f, lastMs = 84, recorded = 3, ignored = 5),
-            FlowSpeakerEar("spk_bed", "卧室小爱", listening = true, everySec = 1.5f, lastMs = 92, recorded = 12, ignored = 14),
-            FlowSpeakerEar("spk_living", "客厅小爱", listening = false, everySec = 3.0f, lastMs = 110, recorded = 26, ignored = 31),
+            FlowSpeakerEar("spk_study", "书房音箱", FlowPulse("listening", 1_500L, 84, recorded = 3, ignored = 5)),
+            FlowSpeakerEar("spk_bed", "卧室小爱", FlowPulse("listening", 1_500L, 92, recorded = 12, ignored = 14)),
+            FlowSpeakerEar("spk_living", "客厅小爱", FlowPulse("paused", 3_000L, 110, recorded = 26, ignored = 31)),
         ) }
+    }
+
+    // 服务端报来的每台音箱的实际读取情况，比观察接口算出来的准
+    val pulses = remember { mutableMapOf<String, FlowPulse>() }
+    fun takePulse(id: String, p: JSONObject) {
+        val pulse = FlowPulse(p.optString("state"), p.optLong("every_ms", 0L), p.optInt("ms", 0), p.optInt("recorded", 0), p.optInt("ignored", 0))
+        pulses[id] = pulse
+        val i = ears.indexOfFirst { it.id == id }
+        if (i >= 0 && ears[i].pulse != pulse) ears[i] = ears[i].copy(pulse = pulse)
     }
 
     LaunchedEffect(app, flowIsLive) {
         if (!flowIsLive) return@LaunchedEffect
         suspend fun refreshObserver() {
             AdminApiHelper.requestJson(app, "GET", "/api/observer").onSuccess { root ->
-                val intervalSec = (root.optLong("interval_ms", 1500L).coerceAtLeast(500L) / 1000f)
+                val intervalMs = root.optLong("interval_ms", 1500L).coerceAtLeast(500L)
                 val arr = root.optJSONArray("devices") ?: return@onSuccess
                 val parsed = buildList {
                     for (i in 0 until arr.length()) {
@@ -2258,11 +2390,13 @@ fun FlowSubPage(onBack: () -> Unit) {
                             FlowSpeakerEar(
                                 id = id,
                                 name = obj.optString("name", id),
-                                listening = obj.optString("state") == "listening",
-                                everySec = if (idle) intervalSec * 2f else intervalSec,
-                                lastMs = lagMs,
-                                recorded = obj.optInt("recorded", 0),
-                                ignored = obj.optInt("ignored", 0),
+                                pulse = pulses[id] ?: FlowPulse(
+                                    state = obj.optString("state"),
+                                    everyMs = if (idle) intervalMs * 2L else intervalMs,
+                                    ms = lagMs,
+                                    recorded = obj.optInt("recorded", 0),
+                                    ignored = obj.optInt("ignored", 0),
+                                ),
                             ),
                         )
                     }
@@ -2302,13 +2436,14 @@ fun FlowSubPage(onBack: () -> Unit) {
                 takeoverMs = 460,
                 soundMs = 640,
                 basis = "曲库直接命中《灯塔》· 雾港乐队（歌手与歌名精确匹配）",
+                basisItems = listOf("去哪里找" to "曲库直接命中《灯塔》· 雾港乐队（歌手与歌名精确匹配）"),
                 xiaoaiAnswer = "好的，为你播放灯塔（已压住）",
                 probes = listOf(
                     FlowLayerProbe("library", "曲库", "命中", 110, true),
-                    FlowLayerProbe("kuwo", "酷我", "跳过", 0, false),
-                    FlowLayerProbe("kugou", "酷狗", "跳过", 0, false),
-                    FlowLayerProbe("migu", "咪咕", "跳过", 0, false),
-                    FlowLayerProbe("netease", "网易云", "跳过", 0, false),
+                    FlowLayerProbe("kuwo", "酷我", "没有查", 0, false),
+                    FlowLayerProbe("kugou", "酷狗", "没有查", 0, false),
+                    FlowLayerProbe("migu", "咪咕", "没有查", 0, false),
+                    FlowLayerProbe("netease", "网易云", "没有查", 0, false),
                 ),
                 steps = listOf(
                     FlowTakeoverStep("0.0s", "收到点歌"),
@@ -2333,12 +2468,13 @@ fun FlowSubPage(onBack: () -> Unit) {
                 takeoverMs = 490,
                 soundMs = 620,
                 basis = "曲库未找到，线上按顺位查到网易云完整版《雨后蘑菇》",
+                basisItems = listOf("去哪里找" to "曲库未找到，线上按顺位查到网易云完整版《雨后蘑菇》"),
                 xiaoaiAnswer = "正在播放雨后蘑菇（已压住）",
                 probes = listOf(
-                    FlowLayerProbe("library", "曲库", "未找到", 65, false),
-                    FlowLayerProbe("kuwo", "酷我", "未找到", 120, false),
-                    FlowLayerProbe("kugou", "酷狗", "未找到", 105, false),
-                    FlowLayerProbe("migu", "咪咕", "未找到", 98, false),
+                    FlowLayerProbe("library", "曲库", "没有这首歌", 65, false),
+                    FlowLayerProbe("kuwo", "酷我", "没有这首歌", 120, false),
+                    FlowLayerProbe("kugou", "酷狗", "没有这首歌", 105, false),
+                    FlowLayerProbe("migu", "咪咕", "没有这首歌", 98, false),
                     FlowLayerProbe("netease", "网易云", "命中", 142, true),
                 ),
                 steps = listOf(
@@ -2364,13 +2500,14 @@ fun FlowSubPage(onBack: () -> Unit) {
                 takeoverMs = 440,
                 soundMs = 580,
                 basis = "曲库未找到，酷我命中完整版《夜航船》",
+                basisItems = listOf("去哪里找" to "曲库未找到，酷我命中完整版《夜航船》"),
                 xiaoaiAnswer = "好的，为你播放（已压住）",
                 probes = listOf(
-                    FlowLayerProbe("library", "曲库", "未找到", 52, false),
+                    FlowLayerProbe("library", "曲库", "没有这首歌", 52, false),
                     FlowLayerProbe("kuwo", "酷我", "命中", 185, true),
-                    FlowLayerProbe("kugou", "酷狗", "跳过", 0, false),
-                    FlowLayerProbe("migu", "咪咕", "跳过", 0, false),
-                    FlowLayerProbe("netease", "网易云", "跳过", 0, false),
+                    FlowLayerProbe("kugou", "酷狗", "没有查", 0, false),
+                    FlowLayerProbe("migu", "咪咕", "没有查", 0, false),
+                    FlowLayerProbe("netease", "网易云", "没有查", 0, false),
                 ),
                 steps = listOf(
                     FlowTakeoverStep("0.0s", "收到点歌"),
@@ -2385,7 +2522,7 @@ fun FlowSubPage(onBack: () -> Unit) {
     var activeOnlineSources by remember { mutableStateOf<List<String>>(emptyList()) }
     var selectedEarId by remember { mutableStateOf("") } // "" = 全部
     // 空的表示跟着最新的走
-    var selectedRecordId by remember { mutableStateOf<String?>(null) }
+    var selectedRecordId by remember(pick) { mutableStateOf(pick) }
     // 正在看点开的那条时来了新的，只提示
     var hasNewer by remember { mutableStateOf(false) }
     var openedChain by remember { mutableStateOf<String?>(null) }
@@ -2473,10 +2610,13 @@ fun FlowSubPage(onBack: () -> Unit) {
             }
         }
         AdminApiHelper.streamSse(app, "/api/live") { event, data ->
-            if (event != "hello" && event != "flow") return@streamSse
+            if (event != "hello" && event != "flow" && event != "pulse") return@streamSse
             val body = runCatching { JSONObject(data) }.getOrNull() ?: return@streamSse
             withContext(Dispatchers.Main) {
-                if (event == "hello") {
+                if (event == "pulse") {
+                    takePulse(body.optString("device_id"), body)
+                } else if (event == "hello") {
+                    body.optJSONObject("pulses")?.let { all -> all.keys().forEach { id -> all.optJSONObject(id)?.let { takePulse(id, it) } } }
                     clockSkewMs = body.optLong("now_ms", System.currentTimeMillis()) - System.currentTimeMillis()
                     // 断线期间放完的，改从历史里看；第一次连上时上面刚读过
                     if (connected) loadHistory()
@@ -2544,6 +2684,13 @@ fun FlowSubPage(onBack: () -> Unit) {
         if (following && !playing && activeRecord != null && headMs < activeRecord.totalMs) playing = true
     }
 
+    // 走到想好那一步才换成这首歌的颜色，之前和小爱自己处理的用主题形象，同网页 FlowPage.tsx
+    val waterRecord by remember { derivedStateOf { latestRecord?.takeIf { it.hasSong && headMs >= it.heardMs + it.lookupMs } } }
+    val brandLook by com.trackferry.nativeapp.core.BrandCatalog.state.collectAsState()
+    com.trackferry.nativeapp.stage.WaterBackdrop(
+        waterRecord?.let { com.trackferry.nativeapp.stage.WaterPicture.Cover(it.coverUrl.orEmpty(), it.artwork) } ?: com.trackferry.nativeapp.stage.WaterPicture.Brand(brandLook),
+    )
+
     val listeningEars = ears.filter { it.listening && (selectedEarId.isEmpty() || it.id == selectedEarId) }
     val phaseLabel by remember { derivedStateOf { latestRecord?.let { flowPhase(it, headMs) }.orEmpty() } }
 
@@ -2585,7 +2732,7 @@ fun FlowSubPage(onBack: () -> Unit) {
         tryError = null
         followNewest() // 自己试的，出来就看，之后照旧跟着最新的走
         val targetDevice = ears.firstOrNull { it.id == selectedEarId } ?: ears.firstOrNull()
-            ?: FlowSpeakerEar("", "试一句", listening = false, everySec = 0f, lastMs = 0, recorded = 0, ignored = 0)
+            ?: FlowSpeakerEar("", "试一句", FlowPulse("paused", 0L, 0, 0, 0))
         if (AdminApiHelper.isLive(app)) {
             tryBusy = true
             flowScope.launch {
@@ -2597,7 +2744,7 @@ fun FlowSubPage(onBack: () -> Unit) {
                         val src = route.optString("source").ifBlank { if (decision == "native") "xiaomi" else "library" }
                         val hitKey = if (decision == "native" || src == "native") "xiaomi" else src
                         val hitName = if (hitKey == "xiaomi") "小爱原声" else SourceCatalog.sourceDisplayName(hitKey, route.optString("origin"))
-                        val probes = flowProbes(route.optJSONArray("layers"))
+                        val probes = flowProbes(route.optJSONArray("layers"), cover)
                         val basisStr = flowBasis(route).ifBlank { reason }.ifBlank { "路由决策：$decision" }
                         val ms = route.optInt("ms", 0)
                         val rec = FlowRecord(
@@ -2605,7 +2752,7 @@ fun FlowSubPage(onBack: () -> Unit) {
                             said = q,
                             deviceId = targetDevice.id,
                             device = "试一句",
-                            timeLabel = "刚刚",
+                            timeLabel = formatClock(serverNow()),
                             songTitle = route.optString("title").ifBlank { q.take(16) },
                             artist = route.optString("artist"),
                             artwork = defaultArtworkFor(records.size),
@@ -2616,9 +2763,15 @@ fun FlowSubPage(onBack: () -> Unit) {
                             takeoverMs = 0,
                             soundMs = 0,
                             basis = basisStr,
-                            xiaoaiAnswer = "试一句仅预览路由，不会在音箱出声",
+                            basisItems = flowBasisItems(route),
+                            reason = reason,
+                            previewOnly = route.optBoolean("preview", true),
+                            coverUrl = route.optString("cover").takeIf { it.isNotBlank() }?.let(cover),
+                            hitOrigin = SourceCatalog.resolveOrigin(route.optString("origin")).orEmpty(),
+                            tailMs = 900,
+                            xiaoaiAnswer = "",
                             probes = probes,
-                            steps = listOf(FlowTakeoverStep(String.format(java.util.Locale.US, "%.1fs", ms / 1000f), "预览完成 · $basisStr")),
+                            steps = emptyList(),
                             isTry = true,
                             kind = "try",
                             seenMs = serverNow(),
@@ -2674,11 +2827,11 @@ fun FlowSubPage(onBack: () -> Unit) {
             basis = if (isNative) verdict.second else "试一句模拟：$hitName 命中《$title》· $artist",
             xiaoaiAnswer = if (isNative) "由小爱直接回答" else "试一句不会真正出声",
             probes = listOf(
-                FlowLayerProbe("library", "曲库", if (hitKey == "library") "命中" else "未找到", 78, hitKey == "library"),
-                FlowLayerProbe("kuwo", "酷我", if (hitKey == "kuwo") "命中" else if (hitKey == "library") "跳过" else "未找到", 130, hitKey == "kuwo"),
-                FlowLayerProbe("kugou", "酷狗", if (hitKey == "kugou") "命中" else if (hitKey in listOf("library", "kuwo")) "跳过" else "未找到", 118, hitKey == "kugou"),
-                FlowLayerProbe("migu", "咪咕", "跳过", 0, false),
-                FlowLayerProbe("netease", "网易云", if (hitKey == "netease") "命中" else "跳过", 145, hitKey == "netease"),
+                FlowLayerProbe("library", "曲库", if (hitKey == "library") "命中" else "没有这首歌", 78, hitKey == "library"),
+                FlowLayerProbe("kuwo", "酷我", if (hitKey == "kuwo") "命中" else if (hitKey == "library") "没有查" else "没有这首歌", 130, hitKey == "kuwo"),
+                FlowLayerProbe("kugou", "酷狗", if (hitKey == "kugou") "命中" else if (hitKey in listOf("library", "kuwo")) "没有查" else "没有这首歌", 118, hitKey == "kugou"),
+                FlowLayerProbe("migu", "咪咕", "没有查", 0, false),
+                FlowLayerProbe("netease", "网易云", if (hitKey == "netease") "命中" else "没有查", 145, hitKey == "netease"),
             ),
             steps = if (isNative) {
                 emptyList()
@@ -2717,12 +2870,14 @@ fun FlowSubPage(onBack: () -> Unit) {
             modifier = Modifier.fillMaxSize(),
         ) {
             // 横向音箱筛选胶囊条（1:1 对齐 step_30_shot_1.png）
-        item {
+        // 只有一台时没得选，不显示，同网页 Ears.tsx
+        if (ears.size > 1) item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
                 item {
                     EarFilterPill(
                         title = "全部",
-                        subtitle = "${ears.size} 台",
+                        subtitle = ears.count { e -> liveRecords.values.any { it.deviceId == e.id && it.open && it.phase.isNotEmpty() } }
+                            .let { if (it > 0) "$it 台在放" else "${ears.size} 台" },
                         selected = selectedEarId.isEmpty(),
                         isAll = true,
                         onClick = {
@@ -2733,9 +2888,12 @@ fun FlowSubPage(onBack: () -> Unit) {
                     )
                 }
                 keyedItems(ears, key = { it.id }) { ear ->
+                    val on = liveRecords.values.filter { it.deviceId == ear.id && it.open && it.phase.isNotEmpty() }.maxByOrNull { it.seenMs }
                     EarFilterPill(
                         title = ear.name,
-                        subtitle = if (ear.listening) "正在听" else "没有在听",
+                        subtitle = if (on != null && on.songTitle.isNotBlank()) {
+                            (if (on.phase == "playing") "" else "${flowPhaseText[on.phase].orEmpty()}　") + on.songTitle
+                        } else watchText(ear.pulse.state),
                         selected = selectedEarId == ear.id,
                         isAll = false,
                         onClick = {
@@ -2749,61 +2907,7 @@ fun FlowSubPage(onBack: () -> Unit) {
         }
 
         // flow-head 大标题 + 副标题
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = activeRecord?.let { if (it.isPush) it.said else "“${it.said}”" } ?: "等一句话",
-                    color = palette.inkBright,
-                    fontSize = 30.sp,
-                    lineHeight = 36.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (activeRecord != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    ) {
-                        Text(phaseLabel, color = palette.inkBright, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        val songLine = listOf(activeRecord.songTitle.takeIf { !activeRecord.isPush || it != activeRecord.said }.orEmpty(), activeRecord.artist).filter { it.isNotBlank() }.joinToString("　")
-                        if (!activeRecord.isNative && songLine.isNotBlank()) {
-                            Text(songLine, color = palette.ink2, fontSize = 14.sp)
-                        }
-                        if (activeRecord.decided) // .flow-from 胶囊（对齐 FlowPage.tsx:198-202：含 Subsonic 上游双层角标与「经 Subsonic」标）
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(palette.ink.copy(alpha = 0.07f))
-                                .border(DesignTokens.Glass.borderWidth, palette.ink.copy(alpha = 0.12f), CircleShape)
-                                .padding(
-                                    start = DesignTokens.Layout.trackCoverRadiusDp - DesignTokens.Layout.dockCapsulePaddingDp / 2,
-                                    end = DesignTokens.Layout.playerCoverRadiusDp,
-                                    top = DesignTokens.Layout.dockCapsulePaddingDp / 2,
-                                    bottom = DesignTokens.Layout.dockCapsulePaddingDp / 2,
-                                ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
-                        ) {
-                            SourceBadgeIcon(
-                                source = activeRecord.hitSourceKey,
-                                origin = activeRecord.hitOrigin.ifBlank { null },
-                                size = DesignTokens.Layout.gutterDp,
-                            )
-                            Text(activeRecord.hitSourceName, color = palette.ink, fontSize = DesignTokens.TypeSize.caption)
-                            if (SourceCatalog.isServer(activeRecord.hitSourceKey) && activeRecord.hitOrigin.isNotBlank()) {
-                                Text("经 ${SourceCatalog.stopLabel(activeRecord.hitSourceKey)}", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
-                            }
-                        }
-                    }
-                } else {
-                    Text(
-                        text = if (listeningEars.isNotEmpty()) "${listeningEars.joinToString("、") { it.name }} 在听" else "没有音箱在听",
-                        color = palette.ink2,
-                        fontSize = DesignTokens.TypeSize.body,
-                    )
-                }
-            }
-        }
+        item { FlowHead(activeRecord, phaseLabel, listeningEars.map { it.name }) }
 
         // 竖屏河流 Canvas 舞台（动态河道，支持 Subsonic 与真实封面，1:1 对齐新版 River.tsx）
         item {
@@ -2921,12 +3025,11 @@ fun FlowSubPage(onBack: () -> Unit) {
                                         )
                                         Text(
                                             text = when {
-                                                rec.isTry -> "试一句  ${rec.timeLabel}"
-                                                row.chain != null -> "${rec.device}  ${rec.timeLabel}  ${if (row.open) "收起" else "展开"}"
-                                                row.inChain -> "${rec.device}  ${rec.timeLabel}"
-                                                rec.kind == "push" -> "${if (rec.listName.isNotBlank()) "连播${rec.listName} " else "推送到"}${rec.device}  ${rec.timeLabel}"
-                                                else -> "${rec.device}  ${rec.timeLabel}"
-                                            },
+                                                rec.isTry -> "试一句"
+                                                rec.kind == "test" -> "试音"
+                                                rec.isPush && row.chain == null && !row.inChain -> "${if (rec.listName.isNotBlank()) "连播${rec.listName} " else "推送到"}${rec.device}"
+                                                else -> rec.device
+                                            } + "  ${rec.timeLabel}",
                                             color = palette.ink2,
                                             fontSize = DesignTokens.TypeSize.micro,
                                             maxLines = 1,
@@ -2934,6 +3037,12 @@ fun FlowSubPage(onBack: () -> Unit) {
                                         )
                                     }
                                 }
+                                if (row.chain != null) TfVectorIcon(
+                                    icon = TfIcon.ChevronRight,
+                                    tint = palette.ink3,
+                                    size = DesignTokens.Layout.spaceXlDp,
+                                    modifier = Modifier.rotate(if (row.open) 180f else 0f).semantics { contentDescription = if (row.open) "收起" else "展开" },
+                                )
                             }
                         }
                     }
@@ -3005,220 +3114,9 @@ fun FlowSubPage(onBack: () -> Unit) {
             }
         }
 
-        // ── 下方详情区 (flow-more：直接铺在水面背景上，无大卡片外框，1:1 对齐 step_28_shot_2.png) ──
-        if (activeRecord != null) {
-            item {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.controlSecondaryIconDp),
-                ) {
-                    // 为什么这样（标题 + 细线 + 两列表格）；手动点播没有这一步
-                    if (!activeRecord.isPush) Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "为什么这样",
-                            color = palette.inkBright,
-                            fontSize = DesignTokens.TypeSize.sheetTitle,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-                        Box(Modifier.fillMaxWidth().height(DesignTokens.Glass.borderWidth).background(palette.lineSoft))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = DesignTokens.Layout.dockBottomMarginDp),
-                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.gutterDp),
-                        ) {
-                            Text("听成", color = palette.ink3, fontSize = DesignTokens.TypeSize.body, modifier = Modifier.width(64.dp))
-                            Text(
-                                text = if (activeRecord.isNative) "播放控制" else "点歌：${activeRecord.songTitle}",
-                                color = palette.inkBright,
-                                fontSize = DesignTokens.TypeSize.body,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        Box(Modifier.fillMaxWidth().height(DesignTokens.Glass.borderWidth).background(palette.lineSoft))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = DesignTokens.Layout.dockBottomMarginDp),
-                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.gutterDp),
-                        ) {
-                            Text(
-                                text = if (activeRecord.isNative) "交给小爱" else "去哪里找",
-                                color = palette.ink3,
-                                fontSize = DesignTokens.TypeSize.body,
-                                modifier = Modifier.width(64.dp),
-                            )
-                            Text(
-                                text = activeRecord.basis,
-                                color = palette.inkBright,
-                                fontSize = DesignTokens.TypeSize.body,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-
-                    // 问过谁
-                    if (!activeRecord.isNative && activeRecord.probes.isNotEmpty()) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                        ) {
-                            Text(
-                                text = "问过谁",
-                                color = palette.inkBright,
-                                fontSize = DesignTokens.TypeSize.sheetTitle,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Box(Modifier.fillMaxWidth().height(DesignTokens.Glass.borderWidth).background(palette.lineSoft))
-                            activeRecord.probes.forEach { probe ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = DesignTokens.Layout.dockCapsulePaddingDp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    SourceBadgeIcon(probe.sourceKey, size = DesignTokens.Layout.chipRadiusDp, cornerRadius = DesignTokens.Layout.dockCapsulePaddingDp)
-                                    Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            text = probe.name,
-                                            color = if (probe.isHit) palette.inkBright else palette.ink2,
-                                            fontSize = DesignTokens.TypeSize.body,
-                                            fontWeight = if (probe.isHit) FontWeight.SemiBold else FontWeight.Normal,
-                                        )
-                                        if (probe.song.isNotBlank()) Text(
-                                            text = probe.song,
-                                            color = palette.ink3,
-                                            fontSize = DesignTokens.TypeSize.caption,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Text(
-                                        text = probe.stateLabel,
-                                        color = if (probe.isHit) palette.ok else palette.ink3,
-                                        fontSize = DesignTokens.TypeSize.caption,
-                                    )
-                                    Spacer(Modifier.width(DesignTokens.Layout.playerCoverRadiusDp))
-                                    Text(
-                                        text = if (probe.ms > 0) "${probe.ms} ms" else "—",
-                                        color = palette.ink3,
-                                        fontSize = DesignTokens.TypeSize.micro,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // 接管步骤
-                    if (activeRecord.steps.isNotEmpty()) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                        ) {
-                            Text(
-                                text = "接管",
-                                color = palette.inkBright,
-                                fontSize = DesignTokens.TypeSize.sheetTitle,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Box(Modifier.fillMaxWidth().height(DesignTokens.Glass.borderWidth).background(palette.lineSoft))
-                            activeRecord.steps.forEach { st ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp),
-                                ) {
-                                    Text(st.atSec, color = palette.ink3, fontSize = DesignTokens.TypeSize.micro, modifier = Modifier.width(DesignTokens.Layout.nowBarCoverSizeDp))
-                                    Box(Modifier.size(DesignTokens.Layout.trackCoverRadiusDp).clip(CircleShape).background(if (st.ok) palette.ok else palette.bad))
-                                    Text(listOf(st.label, st.detail).filter { it.isNotBlank() }.joinToString(" · "), color = palette.ink, fontSize = DesignTokens.TypeSize.body)
-                                }
-                            }
-                        }
-                    }
-
-                    // 小爱回答（直接裸放）
-                    if (!activeRecord.isPush) Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                    ) {
-                        Text(
-                            text = "小爱",
-                            color = palette.inkBright,
-                            fontSize = DesignTokens.TypeSize.sheetTitle,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(activeRecord.xiaoaiAnswer.ifBlank { "没有语音回答" }, color = palette.ink2, fontSize = DesignTokens.TypeSize.body)
-                    }
-                }
-            }
-        }
-
-        // 在听：1:1 对齐 web/src/app.css:573, 1072 .pulses li（无边框 6% 浅透底 22dp 圆角行，不套玻璃卡片壳）
-        item {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
-            ) {
-                Text(
-                    text = "在听",
-                    color = palette.inkBright,
-                    fontSize = DesignTokens.TypeSize.titleHero,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                ears.forEach { ear ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(DesignTokens.Layout.chipRadiusDp))
-                            .background(palette.ink.copy(alpha = 0.06f))
-                            .padding(
-                                horizontal = DesignTokens.Layout.gutterDp,
-                                vertical = DesignTokens.Layout.dockBottomMarginDp + DesignTokens.Layout.dockCapsulePaddingDp / 2,
-                            ),
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(DesignTokens.Layout.trackCoverRadiusDp)
-                                    .clip(CircleShape)
-                                    .background(if (ear.listening) palette.ok else palette.ink3),
-                            )
-                            Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-                            Text(
-                                text = ear.name,
-                                color = palette.ink,
-                                fontSize = DesignTokens.TypeSize.body,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.gutterDp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = if (ear.listening) "正在听" else "已暂停",
-                                color = palette.ink2,
-                                fontSize = DesignTokens.TypeSize.caption,
-                            )
-                            Text(
-                                text = "每 ${ear.everySec} 秒看一次，上次用了 ${ear.lastMs} ms",
-                                color = palette.ink2,
-                                fontSize = DesignTokens.TypeSize.caption,
-                            )
-                        }
-                        Text(
-                            text = "点歌 ${ear.recorded}，其他 ${ear.ignored}",
-                            color = palette.ink2,
-                            fontSize = DesignTokens.TypeSize.caption,
-                        )
-                    }
-                }
-            }
-        }
+        // ── 下方详情区 (flow-more：直接铺在水面背景上，没有的栏目不出现) ──
+        if (activeRecord != null) item { FlowDetails(activeRecord) }
+        item { FlowPulses(ears.map { it.name to it.pulse }) }
         }
 
         SubPageFloatingTopBar(
@@ -3282,101 +3180,11 @@ private fun EarFilterPill(
                 Text(
                     text = subtitle,
                     color = palette.ink3,
-                    fontSize = DesignTokens.TypeSize.dockLabel,
+                    fontSize = DesignTokens.TypeSize.folderSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = DesignTokens.Layout.announcePullDp + DesignTokens.Layout.folderGlyphLargeDp),
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FlowTimelineScrub(
-    record: FlowRecord,
-    timeMs: () -> Float,
-    playing: Boolean,
-    live: Boolean,
-    onTogglePlay: () -> Unit,
-    onSeek: (Float) -> Unit,
-) {
-    val palette = LocalPalette.current
-    val total = record.totalMs.coerceAtLeast(1).toFloat()
-    val progress = (timeMs() / total).coerceIn(0f, 1f)
-    val segs = listOf(
-        Triple("听到", record.heardMs / total, palette.teal),
-        Triple("查找", record.lookupMs / total, palette.stone),
-        Triple("接管", record.takeoverMs / total, palette.peach),
-        Triple("出声", record.soundMs / total, palette.ok),
-    ).filter { it.second > 0f }
-
-    Column {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(palette.elevated2)
-                    .clickable(onClick = onTogglePlay),
-                contentAlignment = Alignment.Center,
-            ) {
-                TfVectorIcon(
-                    icon = if (playing) TfIcon.Pause else TfIcon.Play,
-                    tint = palette.stone,
-                    size = 15.dp,
-                )
-            }
-            Spacer(Modifier.width(DesignTokens.Layout.playerCoverRadiusDp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(DesignTokens.Layout.playerCoverRadiusDp)
-                        .clip(RoundedCornerShape(5.dp)),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    segs.forEach { (_, weight, color) ->
-                        Box(
-                            modifier = Modifier
-                                .weight(weight.coerceAtLeast(0.08f))
-                                .fillMaxHeight()
-                                .background(color.copy(alpha = 0.78f)),
-                        )
-                    }
-                }
-                TfSlider(
-                    value = progress,
-                    onValueChange = onSeek,
-                    activeColor = Color.Transparent,
-                    trackColor = Color.Transparent,
-                    thumbColor = palette.inkBright,
-                    modifier = Modifier.height(DesignTokens.Layout.chipRadiusDp),
-                )
-            }
-            Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-            Text(
-                text = if (live) "实时" else String.format("%.1f 秒", (progress * record.totalMs) / 1000f),
-                color = if (live) palette.stone else palette.ink2,
-                fontSize = DesignTokens.TypeSize.dockLabel,
-                fontWeight = if (live) FontWeight.SemiBold else FontWeight.Normal,
-            )
-        }
-        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            segs.forEach { (label, frac, color) ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(color))
-                    Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp))
-                    Text(
-                        text = "$label ${String.format("%.1fs", (frac * record.totalMs) / 1000f)}",
-                        color = palette.ink3,
-                        fontSize = 10.sp,
-                    )
-                }
             }
         }
     }
@@ -3759,6 +3567,8 @@ fun SettingsSubPage(
     @Suppress("UNUSED_PARAMETER") onOpenEqSheet: () -> Unit,
     onOpenQualitySheet: () -> Unit,
     onUpdateSimulation: ((SandboxSimulationState) -> SandboxSimulationState) -> Unit,
+    /** 从“关联账号”进来：停在小爱音箱一组，小米账号那一项展开着。 */
+    linkXiaomi: Boolean = false,
     onBack: () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -3796,7 +3606,7 @@ fun SettingsSubPage(
     val library = libraryState?.value
 
     // 所有设置卡片默认收起，单行展示要点（完全对齐 Setting.tsx）
-    val expandedMap = remember { mutableStateMapOf<String, Boolean>() }
+    val expandedMap = remember { mutableStateMapOf<String, Boolean>().apply { if (linkXiaomi) listOf("deck_speaker_link", "xiaomi").forEach { put(it, true) } } }
     val isExpanded: (String) -> Boolean = { id -> expandedMap[id] == true }
     val toggleCard: (String) -> Unit = { id ->
         app?.haptics?.lightTick()
@@ -5308,7 +5118,7 @@ fun SettingsSubPage(
         }
     }
     // 将分组筛选与各合并主卡的当前页签统一收拢进单个 Map，避免 LazyColumn 捕获过多局部状态突破 JVM 255 参数上限。
-    val deckTabsState = remember { mutableStateMapOf<String, String>() }
+    val deckTabsState = remember { mutableStateMapOf<String, String>().apply { if (linkXiaomi) put("group", "speaker") } }
     val selectedGroup = deckTabsState["group"] ?: "all"
     fun deckTabOf(key: String, fallback: String) = deckTabsState[key] ?: fallback
     fun setDeckTab(key: String, value: String) { deckTabsState[key] = value }

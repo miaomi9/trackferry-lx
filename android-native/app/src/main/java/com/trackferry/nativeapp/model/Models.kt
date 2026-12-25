@@ -106,7 +106,16 @@ data class PlayHistoryEntry(
     val isNative: Boolean = false,
     val isFavoriteCmd: Boolean = false,
     val runId: Long = 0L,
-)
+    /** 口令的编号，从曲库推送的没有。 */
+    val commandId: Long = 0L,
+    /** 接管结果：running、confirmed、fetched、dispatched、failed、cancelled，没接管过的是空的。 */
+    val outcome: String = "",
+    /** 找到这首用了多久。 */
+    val foundMs: Long = 0L,
+) {
+    /** 对音箱说的话；推送的没有人说话。 */
+    val said: String get() = if (commandId > 0L) queryText else ""
+}
 
 @Immutable
 data class PairingSession(

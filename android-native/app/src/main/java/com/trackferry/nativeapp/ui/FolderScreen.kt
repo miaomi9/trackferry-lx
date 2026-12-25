@@ -1,5 +1,7 @@
 package com.trackferry.nativeapp.ui
 
+import com.trackferry.nativeapp.stage.WaterPicture
+import com.trackferry.nativeapp.stage.WaterBackdrop
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -541,6 +543,7 @@ fun FolderBrowseScreen(
         }
     }
 
+    WaterBackdrop(detail?.folder?.coverUrl?.takeIf { it.isNotBlank() }?.let { WaterPicture.Cover(it, FolderFallbackArt) })
     val crumbs = detail?.breadcrumbs.orEmpty()
     val screen = androidx.compose.ui.platform.LocalConfiguration.current
     // 横放的手机本来就矮，不再空出网页那 76 的顶部

@@ -1,5 +1,9 @@
 package com.trackferry.nativeapp.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.draw.drawWithContent
+import com.trackferry.nativeapp.design.floatingFill
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -134,7 +138,8 @@ import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.stage.CoverArtwork
 import com.trackferry.nativeapp.stage.LocalCoverAuthToken
 import com.trackferry.nativeapp.stage.WaterStageBackground
-import com.trackferry.nativeapp.stage.waterArtwork
+import com.trackferry.nativeapp.stage.LocalWaterShow
+import com.trackferry.nativeapp.stage.WaterPicture
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
@@ -216,6 +221,9 @@ fun TrackFerryRoot(
     val eqState by app.audioDsp.eqState.collectAsState()
     // 此刻页封面底边的位置，水线贴着它
     var raftBottom by remember { mutableStateOf<Float?>(null) }
+    // 水面照着哪张图上色：此刻页是正在放的歌或主题形象，别的页换成自己领头的封面，没有就留着上一页的
+    val brand by com.trackferry.nativeapp.core.BrandCatalog.state.collectAsState()
+    var waterPicture by remember { mutableStateOf<WaterPicture>(WaterPicture.Brand(brand)) }
     val serverConfig by app.serverConfig.collectAsState()
     val currentMe by app.currentMe.collectAsState()
     val listen = currentMe.isLocalPlayer
@@ -233,6 +241,8 @@ fun TrackFerryRoot(
         dockSmall = false
         com.trackferry.nativeapp.core.DiagLog.i("页面", activeTab.name)
     }
+    val homePicture = playback.currentTrack?.let { WaterPicture.Cover(it.coverUrl.orEmpty(), it.artwork) } ?: WaterPicture.Brand(brand)
+    LaunchedEffect(activeTab == RootTab.Home, homePicture.key) { if (activeTab == RootTab.Home) waterPicture = homePicture }
     val dockFolded = dockSmall && activeTab != RootTab.Home && activeTab != RootTab.Search && playback.currentTrack != null
     val densityLocal = LocalDensity.current
     var dockHeightPx by remember(densityLocal) { mutableIntStateOf(0) }
@@ -258,6 +268,17 @@ fun TrackFerryRoot(
     val mountedTabs = remember { mutableStateMapOf(RootTab.Home to true) }
     mountedTabs[activeTab] = true
     var pendingMoreSubPage by remember { mutableStateOf<MoreSubPage?>(null) }
+    // 打开流转页时直接翻到哪一条，空的是最新
+    var flowPick by remember { mutableStateOf<String?>(null) }
+    var linkXiaomi by remember { mutableStateOf(false) }
+    var hideVoiceHint by remember { mutableStateOf(app.preferences.loadHideVoiceHint()) }
+    var moreVisits by remember { mutableIntStateOf(0) }
+    val voice = rememberVoiceStatus(
+        app = app,
+        allowed = isForeground && currentMe.canSettings && !listen,
+        home = activeTab == RootTab.Home,
+        visit = activeTab to moreVisits,
+    )
     val liveSnapshot by app.networkRepository.liveState.collectAsState()
     val openExperience by app.openExperienceSheet.collectAsState()
     val sheetStack = remember { mutableStateListOf<SheetRoute>() }
@@ -446,6 +467,7 @@ fun TrackFerryRoot(
             }
         }
 
+        val showWater = remember { { picture: WaterPicture -> waterPicture = picture } }
         CompositionLocalProvider(
             LocalTrackFerryActions provides actions,
             LocalMv provides mvEntry,
@@ -456,6 +478,7 @@ fun TrackFerryRoot(
             LocalGlassBlurEnabled provides enableHaze,
             LocalCoverAuthToken provides serverConfig.deviceToken,
             LocalPlaybackClock provides app.playbackStore.clock,
+            LocalWaterShow provides showWater,
         ) {
             // 看 MV 时整页盖住，读屏不该再读到底下的页面
             Box(modifier = Modifier.fillMaxSize().then(if ((dialogDepth?.intValue ?: 0) > 0)
@@ -476,7 +499,7 @@ fun TrackFerryRoot(
                 ) {
                     // 没放歌时也有完整的水面，同网页；其他页水线退到 86% 处，不再整页压暗
                     WaterStageBackground(
-                        artwork = waterArtwork(currentTrack),
+                        picture = waterPicture,
                         isActive = isForeground && activeTab == RootTab.Home && !mvOpen,
                         performanceTier = performanceTier,
                         enableRippleTap = activeTab == RootTab.Home,
@@ -537,6 +560,20 @@ fun TrackFerryRoot(
                                 HomeScreen(
                                     dockClearance = measuredDockClearance,
                                     onRaftBottom = { raftBottom = it },
+                                    notices = {
+                                        // 对着电视或投放设备时说的是它，不提音箱的事，同网页
+                                        val toTv = activeOutput.kind == OutputKind.Tv || activeOutput.kind == OutputKind.Cast
+                                        if (!toTv) HomeNotices(
+                                            notices = homeNotices(voice, hideVoiceHint),
+                                            onGo = { go ->
+                                                app.haptics.lightTick()
+                                                linkXiaomi = go == NoticeGo.LinkAccount
+                                                pendingMoreSubPage = if (go == NoticeGo.Speakers) MoreSubPage.Speakers else MoreSubPage.Settings
+                                                activeTab = RootTab.More
+                                            },
+                                            onDismiss = { openRootSheet(SheetRoute.HideVoiceHint) },
+                                        )
+                                    },
                                     playback = playback,
                                     lyrics = lyrics,
                                     comments = comments,
@@ -587,6 +624,7 @@ fun TrackFerryRoot(
                                     onOpenHistorySheet = { openRootSheet(SheetRoute.History) },
                                     onOpenFlowPage = {
                                         app.haptics.lightTick()
+                                        flowPick = null
                                         pendingMoreSubPage = MoreSubPage.Flow
                                         activeTab = RootTab.More
                                     },
@@ -763,6 +801,12 @@ fun TrackFerryRoot(
                                     localPlayerMode = currentMe.isLocalPlayer,
                                     pendingSubPage = pendingMoreSubPage,
                                     onConsumePendingSubPage = { pendingMoreSubPage = null },
+                                    needsAttention = voice.needsAttention,
+                                    linkXiaomi = linkXiaomi,
+                                    flowPick = flowPick,
+                                    onLinkXiaomi = { linkXiaomi = it },
+                                    onHome = { moreVisits += 1; flowPick = null },
+                                    onGoTab = { activeTab = it },
                                 )
                             }
                         }
@@ -805,6 +849,7 @@ fun TrackFerryRoot(
                     Box(modifier = Modifier.onSizeChanged { dockHeightPx = it.height }) {
                         FloatingLiquidDock(
                             activeTab = activeTab,
+                            attention = voice.needsAttention,
                             folded = dockFolded,
                             foldProgress = safeFold,
                             onExpandDock = {
@@ -903,6 +948,7 @@ fun TrackFerryRoot(
                     is SheetRoute.Output -> if (sheetStack.size > 1) "播放到" else "播放设备"
                     is SheetRoute.SwitchOutput -> "切换输出"
                     is SheetRoute.Theme -> "外观"
+                    is SheetRoute.HideVoiceHint -> "关闭语音提示"
                     is SheetRoute.History -> if (listen) "最近播放" else "点歌记录"
                     is SheetRoute.TrackMenu -> displayRoute.track.title
                     is SheetRoute.AddToPlaylist -> "把《${displayRoute.track.title}》加入"
@@ -1092,6 +1138,14 @@ fun TrackFerryRoot(
                                     },
                                 )
 
+                                is SheetRoute.HideVoiceHint -> HideVoiceHintContent(
+                                    onCancel = { popSheet() },
+                                    onHide = { forever ->
+                                        hideVoiceHint = true
+                                        if (forever) app.preferences.saveHideVoiceHint()
+                                        clearSheets()
+                                    },
+                                )
                                 is SheetRoute.Theme -> ThemeSheetContent(
                                     resetKey = route,
                                     themeMode = themeMode,
@@ -1231,6 +1285,13 @@ fun TrackFerryRoot(
                                     onChangeOutput = {
                                         app.haptics.lightTick()
                                         pushSheet(if (currentMe.isLocalPlayer) SheetRoute.Queue else SheetRoute.Output)
+                                    },
+                                    onOpenFlow = { entry ->
+                                        app.haptics.lightTick()
+                                        flowPick = if (entry.commandId > 0L) "c${entry.commandId}" else "r${entry.runId}"
+                                        pendingMoreSubPage = MoreSubPage.Flow
+                                        activeTab = RootTab.More
+                                        clearSheets()
                                     },
                                     onSearchEntry = { entry ->
                                         pendingSearchQuery = listOf(entry.title, entry.artist).filter { it.isNotBlank() && it != "语音点歌" }.joinToString(" ")
@@ -1548,6 +1609,8 @@ internal fun FloatingLiquidDock(
     folded: Boolean = false,
     foldProgress: Float = 0f,
     onExpandDock: () -> Unit = {},
+    /** 小米账号要处理：“更多”上点一个点。 */
+    attention: Boolean = false,
 ) {
     val palette = LocalPalette.current
     val density = LocalDensity.current
@@ -1559,8 +1622,8 @@ internal fun FloatingLiquidDock(
     val latestSelectTab by rememberUpdatedState(onSelectTab)
     val latestHoverHaptic by rememberUpdatedState(onHoverHaptic)
 
-    // 统一使用通透液态玻璃底色，由 Haze 实时背景模糊透出水面与封面色彩
-    val dockFill = palette.glassFill
+    // 有模糊时用通透的玻璃底色，透出水面与封面色彩；没有模糊时换成实底，见 floatingFill
+    val dockFill = floatingFill()
     val safeFold = foldProgress.coerceIn(0f, 1f)
     val orbSize = lerp(DesignTokens.Layout.dockOrbSizeDp, DesignTokens.Layout.trackCoverSizeDp, safeFold)
         .coerceAtLeast(DesignTokens.Layout.trackCoverSizeDp)
@@ -1743,12 +1806,13 @@ internal fun FloatingLiquidDock(
                     )
                     mainTabs.forEachIndexed { idx, tab ->
                         val selected = idx == visualActiveIdx
-                        val tint = if (selected) palette.stone else palette.ink2
+                        val tint = if (selected) palette.stone else palette.ink
                         val tabCenterPx = (idx + 0.5f) * tabWidthPx
                         Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
+                                .then(if (attention && tab == RootTab.More) Modifier.attentionDot(palette.stone) else Modifier)
                                 .then(
                                     if (idx == 1) {
                                         Modifier.spec(id = "dock.tab", radius = DesignTokens.Layout.dockLensRadiusDp)
@@ -1799,7 +1863,7 @@ internal fun FloatingLiquidDock(
             LiquidGlassSurface(
                 shape = CircleShape,
                 elevation = DesignTokens.Layout.dockCapsulePaddingDp * 0,
-                fillOverride = if (isSearch) palette.lensMove else dockFill,
+                fillOverride = if (isSearch) floatingFill(palette.lensMove) else dockFill,
                 blurRadius = DesignTokens.Layout.trackCoverRadiusDp,
                 refraction = true,
                 refractionRadius = DesignTokens.Layout.dockCapsuleRadiusDp,
@@ -1825,6 +1889,17 @@ internal fun FloatingLiquidDock(
             }
         }
     }
+}
+
+/** 图标右上角的“需要处理”，网页 `.capsule .dot`：离中线 11 到 18，离顶 8 减去胶囊的内边距。 */
+private fun Modifier.attentionDot(color: Color): Modifier = semantics { contentDescription = "需要处理" }.drawWithContent {
+    drawContent()
+    val size7 = DesignTokens.Layout.folderTagRadiusDp.toPx()
+    drawCircle(
+        color = color,
+        radius = size7 / 2f,
+        center = Offset(size.width / 2f + DesignTokens.Layout.gutterDp.toPx() - size7 / 2f, DesignTokens.Layout.spaceMdDp.toPx() + size7 / 2f),
+    )
 }
 
 /**
@@ -1888,6 +1963,7 @@ private fun MiniNowBar(
     LiquidGlassSurface(
         shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
         elevation = DesignTokens.Layout.dockCapsulePaddingDp * 0,
+        fillOverride = floatingFill(),
         blurRadius = DesignTokens.Layout.trackCoverRadiusDp,
         refraction = true,
         refractionRadius = DesignTokens.Layout.nowBarRadiusDp,

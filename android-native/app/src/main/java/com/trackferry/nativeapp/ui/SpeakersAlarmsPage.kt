@@ -1,5 +1,11 @@
 package com.trackferry.nativeapp.ui
 
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -86,6 +92,10 @@ internal data class SpeakerDeviceState(
     val watchState: String, // "listening" | "starting" | "paused"
     val playingSong: String? = null,
     val recordedCount: Int = 0,
+    /** 一阵没人说话，读得慢些。 */
+    val idle: Boolean = false,
+    /** 读不到音箱的原因。 */
+    val error: String = "",
     val inAccount: Boolean = true,
     val deletable: Boolean = false, // 已离开账号，或小米说账号里一台都没有
     val takeoverAllowed: Boolean = true,
@@ -99,20 +109,49 @@ internal data class SpeakerDeviceState(
 internal fun SpeakerDeviceState.asShown(): SpeakerDeviceState =
     if (inAccount) this else copy(isOnline = false, mode = "off", watchState = "paused", playingSong = null)
 
-/** 没读到音箱时同步接口也回 200，结果在 sync.outcome 里（对齐 copy.ts 的 explainSync）。返回是否成功和提示。 */
-internal fun syncResultOf(root: JSONObject, inAccount: Int): Pair<Boolean, String> {
-    val sync = root.optJSONObject("sync")
-    return when (sync?.optString("outcome") ?: "ok") {
-        "ok" -> true to "已同步 $inAccount 台小米音箱"
-        "empty" -> false to "这个小米账号下没有小爱音箱。请确认登录的账号和「小爱音箱」App 里绑定音箱的是同一个"
-        "relink_required" -> false to "小米登录已失效，请重新登录，音箱的设置会保留"
-        else -> false to when (sync?.optString("error_kind")) {
+/** 音箱在忙什么，几个字说清，同网页 Speaker.tsx 的 rowStatus。第二项为真时标红。 */
+internal fun speakerStatus(s: SpeakerDeviceState): Pair<String, Boolean>? = when {
+    !s.inAccount -> "已不在账号中" to false
+    s.mode == "off" -> null
+    s.mode == "takeover" && !s.takeoverAllowed -> "接管未放行，语音点歌只记录" to true
+    s.watchState == "error" -> "读不到音箱，会自动重试${if (s.error.isBlank()) "" else "：${s.error}"}" to true
+    !s.playingSong.isNullOrBlank() -> "在放 ${s.playingSong}" to false
+    s.watchState == "listening" && s.idle -> "正在听 · 一阵没人说话，读得慢些" to false
+    else -> watchText(s.watchState) to false
+}
+
+internal enum class SpeakerNoticeGo { Link, Settings }
+
+/** 音箱页顶上的一条提示，网页的 Notice。 */
+internal data class SpeakerNotice(
+    val title: String,
+    val body: String = "",
+    val act: String = "",
+    val go: SpeakerNoticeGo = SpeakerNoticeGo.Link,
+    /** ok、info、warn、error */
+    val tone: String = "info",
+)
+
+/** 上次从小米同步的结果，说法同网页 copy.ts 的 explainSync。没读到音箱时同步接口也回 200，结果在 outcome 里。 */
+internal fun syncNoticeOf(sync: JSONObject?, inAccount: Int): SpeakerNotice = when (sync?.optString("outcome") ?: "ok") {
+    "ok" -> SpeakerNotice("找到 ${sync?.optInt("count", inAccount) ?: inAccount} 台音箱", tone = "ok")
+    "empty" -> SpeakerNotice(
+        "这个小米账号下没有小爱音箱",
+        "登录本身是成功的，但小米返回的音箱列表是空的。最常见的原因是登录用的小米账号，和在「小爱音箱」App 里绑定音箱的不是同一个账号。请换那个账号重新扫码。",
+        "换个账号登录", tone = "warn",
+    )
+    "relink_required" -> SpeakerNotice(
+        "小米登录已失效", "小米不再接受这次登录（可能在别处修改了密码或退出了登录）。重新登录即可，音箱的设置会保留。", "换个账号登录", tone = "error",
+    )
+    else -> SpeakerNotice(
+        when (sync?.optString("error_kind")) {
             "network" -> "连不上小米服务器，请检查 NAS 的外网连接"
             "upstream" -> "小米服务器拒绝了获取音箱的请求"
             "protocol" -> "小米返回了看不懂的内容，接口可能变了"
             else -> "获取音箱列表失败"
-        }
-    }
+        },
+        sync?.optString("error").orEmpty().let { if (it.isBlank()) "" else "详细信息：$it" }, tone = "error",
+    )
 }
 
 private data class AlarmActiveState(
@@ -331,7 +370,7 @@ private fun computeAlarmPreviews(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SpeakersAlarmsPage(onBack: () -> Unit) {
+fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpenSettings: () -> Unit = {}) {
     val palette = LocalPalette.current
     val context = LocalContext.current
     val app = remember(context) { context.applicationContext as? TrackFerryApp }
@@ -339,7 +378,14 @@ fun SpeakersAlarmsPage(onBack: () -> Unit) {
     val currentMe by (app?.currentMe?.collectAsState() ?: remember { mutableStateOf(com.trackferry.nativeapp.model.ClientMeInfo()) })
     var activeTab by remember(currentMe.canSettings) { mutableStateOf(if (currentMe.canSettings) "speakers" else "alarms") } // "speakers" | "alarms"
     var syncNotice by remember { mutableStateOf<String?>(null) }
-    var lastSyncLabel by remember { mutableStateOf("刚刚同步") }
+    // 小米账号有没有关联、要不要重新登录；没读到时是空，不乱提示
+    var accountLinked by remember { mutableStateOf<Boolean?>(null) }
+    var accountRelink by remember { mutableStateOf(false) }
+    var lastSync by remember { mutableStateOf<JSONObject?>(null) }
+    var justSynced by remember { mutableStateOf(false) }
+    var syncing by remember { mutableStateOf(false) }
+    var devicesRead by remember { mutableStateOf(false) }
+    var listenPaused by remember { mutableStateOf("") }
     var calYearsLabel by remember { mutableStateOf("2025 / 2026") }
     var calCheckedLabel by remember { mutableStateOf("尚未检查") }
     var calToast by remember { mutableStateOf<String?>(null) }
@@ -495,6 +541,8 @@ fun SpeakersAlarmsPage(onBack: () -> Unit) {
                         watchState = prev?.watchState ?: if (obj.optString("mode", "off") == "off") "paused" else "starting",
                         playingSong = prev?.playingSong,
                         recordedCount = prev?.recordedCount ?: 0,
+                        idle = prev?.idle ?: false,
+                        error = prev?.error.orEmpty(),
                         inAccount = obj.optBoolean("in_account", true),
                         deletable = !obj.optBoolean("in_account", true) || obj.optBoolean("deletable", false),
                         takeoverAllowed = obj.optBoolean("takeover_allowed", root.optBoolean("takeover_supported", true)),
@@ -521,28 +569,38 @@ fun SpeakersAlarmsPage(onBack: () -> Unit) {
         }
         speakers.clear()
         speakers.addAll(parsed.map { it.asShown() })
+        devicesRead = true
     }
 
     fun applyObserverJson(root: JSONObject) {
         val arr = root.optJSONArray("devices") ?: return
-        val map = mutableMapOf<String, Pair<String, Int>>()
+        val map = mutableMapOf<String, JSONObject>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val id = o.optString("device_id")
             if (id.isNotBlank()) {
-                map[id] = o.optString("state", "listening") to o.optInt("recorded", 0)
+                map[id] = o
             }
         }
         for (i in speakers.indices) {
             val spk = speakers[i]
             if (!spk.inAccount) continue
             val st = map[spk.id] ?: continue
-            speakers[i] = spk.copy(watchState = st.first, recordedCount = st.second)
+            speakers[i] = spk.copy(
+                watchState = st.optString("state", "listening"),
+                recordedCount = st.optInt("recorded", 0),
+                idle = st.optBoolean("idle", false),
+                error = if (st.isNull("error")) "" else st.optString("error"),
+            )
         }
-        val paused = root.optString("paused")
-        if (paused == "relink_required") {
-            syncNotice = "小米账号登录已失效，请到设置 → 小爱音箱重新登录"
-        }
+        listenPaused = root.optString("paused")
+    }
+
+    fun applyAccountJson(root: JSONObject) {
+        val account = root.optJSONObject("account") ?: return
+        accountLinked = account.optBoolean("linked", false)
+        accountRelink = account.optBoolean("relink_required", false)
+        lastSync = account.optJSONObject("last_sync")
     }
 
     fun applyAlarmsJson(root: JSONObject) {
@@ -652,6 +710,9 @@ fun SpeakersAlarmsPage(onBack: () -> Unit) {
             val devicesDeferred = async { AdminApiHelper.requestJson(app, "GET", "/api/devices") }
             val observerDeferred = async { AdminApiHelper.requestJson(app, "GET", "/api/observer") }
             launch {
+                if (currentMe.canSettings) AdminApiHelper.requestJson(app, "GET", "/api/xiaomi").onSuccess { applyAccountJson(it) }
+            }
+            launch {
                 devicesDeferred.await().onSuccess { applyDevicesJson(it) }
                 observerDeferred.await().onSuccess { applyObserverJson(it) }
             }
@@ -682,10 +743,25 @@ fun SpeakersAlarmsPage(onBack: () -> Unit) {
         }
     }
 
+    // 每台在听什么、读得快慢，每 4 秒看一次，同网页 Speakers.tsx
+    val pageActive = LocalTabActive.current
+    LaunchedEffect(activeTab, app, pageActive, currentMe.canSettings) {
+        if (activeTab != "speakers" || !pageActive || !currentMe.canSettings || !AdminApiHelper.isLive(app)) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(4000L)
+            AdminApiHelper.requestJson(app, "GET", "/api/observer").onSuccess { applyObserverJson(it) }
+        }
+    }
+    // 正在放哪首跟着实时事件走
+    val liveNow = app?.networkRepository?.liveState?.collectAsState()?.value
+    fun shown(s: SpeakerDeviceState): SpeakerDeviceState =
+        if (!s.inAccount || liveNow?.connected != true) s
+        else s.copy(playingSong = liveNow.onDeck(s.id)?.takeIf { it.phase == "playing" }?.title)
+
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
     val tabLabels = listOf(
-        "设备 ${speakers.count { it.inAccount }}",
-        "音乐闹钟 ${alarms.size}",
+        "设备" + speakers.count { it.inAccount }.let { if (it > 0) " $it" else "" },
+        "音乐闹钟" + if (alarms.isEmpty()) "" else " ${alarms.size}",
     )
     val selectedTabLabel = if (activeTab == "speakers") tabLabels[0] else tabLabels[1]
 
@@ -715,43 +791,46 @@ fun SpeakersAlarmsPage(onBack: () -> Unit) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "音箱",
+                        text = if (currentMe.canSettings) "音箱" else "音乐闹钟",
                         color = palette.inkBright,
                         fontSize = DesignTokens.TypeSize.displayLarge,
                         lineHeight = DesignTokens.TypeSize.displayLargeLineHeight,
-                        fontWeight = FontWeight(520),
+                        fontWeight = FontWeight.SemiBold,
                     )
                     if (activeTab == "speakers") {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
                         ) {
-                            Text(
-                                text = lastSyncLabel,
+                            // 上次同步的时间只在宽屏写，窄屏让给标题，同网页
+                            val syncedMs = lastSync?.optString("at")?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
+                            if (syncedMs != null && LocalConfiguration.current.screenWidthDp > 760) Text(
+                                text = "${com.trackferry.nativeapp.core.agoText(syncedMs)}同步",
                                 color = palette.ink3,
-                                fontSize = DesignTokens.TypeSize.micro,
+                                fontSize = DesignTokens.TypeSize.caption,
                             )
                             SpeakerSquareBtn(
-                                text = "从小米同步",
+                                text = if (syncing) "正在同步…" else "从小米同步",
                                 primary = false,
                                 small = true,
+                                enabled = !syncing && accountLinked != false,
                                 onClick = {
+                                    syncNotice = null
                                     if (!AdminApiHelper.isLive(app)) {
-                                        lastSyncLabel = "刚刚同步"
-                                        syncNotice = "已同步 ${speakers.count { it.inAccount }} 台小米音箱"
+                                        justSynced = true
                                     } else {
-                                        syncNotice = "正在从小米同步音箱…"
+                                        syncing = true
                                         scope.launch {
                                             AdminApiHelper.requestJson(app, "POST", "/api/devices/sync")
                                                 .onSuccess {
                                                     applyDevicesJson(it)
-                                                    val (ok, notice) = syncResultOf(it, speakers.count { s -> s.inAccount })
-                                                    if (ok) lastSyncLabel = "刚刚同步"
-                                                    syncNotice = notice
+                                                    lastSync = it.optJSONObject("sync")
+                                                    justSynced = true
                                                 }
                                                 .onFailure { err ->
                                                     syncNotice = err.message ?: "同步失败"
                                                 }
+                                            syncing = false
                                         }
                                     }
                                 },
@@ -781,6 +860,21 @@ fun SpeakersAlarmsPage(onBack: () -> Unit) {
             }
 
             if (activeTab == "speakers" && currentMe.canSettings) {
+                val present = speakers.filter { it.inAccount }
+                val synced = if (lastSync != null || justSynced) syncNoticeOf(lastSync, present.size) else null
+                val notices = listOfNotNull(
+                    SpeakerNotice("还没有关联小米账号", "关联之前列表不会更新，也收不到点歌。", "关联账号", tone = "warn")
+                        .takeIf { accountLinked == false && !accountRelink && present.isNotEmpty() },
+                    SpeakerNotice("小米登录已失效", "重新登录后自动恢复，音箱设置会保留。", "重新登录", tone = "error").takeIf { accountRelink },
+                    synced?.takeIf { !accountRelink && (it.tone != "ok" || justSynced) },
+                    SpeakerNotice("听歌识别已关闭", "说话点歌没反应；从网页、电视、Home Assistant 送歌照常。", "去打开", SpeakerNoticeGo.Settings).takeIf { listenPaused == "off" },
+                    SpeakerNotice("在睡眠时段", "这段时间不读对话记录，说话点歌没反应；从网页送歌照常。").takeIf { listenPaused == "sleep" },
+                )
+                if (notices.isNotEmpty()) item(key = "spk_notices") {
+                    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp)) {
+                        for (n in notices) SpeakerNoticeCard(n) { if (n.go == SpeakerNoticeGo.Link) onLinkAccount() else onOpenSettings() }
+                    }
+                }
                 if (!syncNotice.isNullOrBlank()) {
                     item(key = "spk_sync_notice") {
                         Box(
@@ -795,12 +889,33 @@ fun SpeakersAlarmsPage(onBack: () -> Unit) {
                     }
                 }
 
-                keyedItems(speakers.filter { it.inAccount }, key = { it.id }) { spk ->
-                    SpeakerDeviceRow(
-                        speaker = spk,
-                        stereoBadge = stereoRoleBadgeOf(spk.id, stereoPairs),
-                        onClick = { editingSpeakerId = spk.id },
+                item(key = "spk_ai_mode") {
+                    AiModeEntryCard(
+                        enabled = aiEnabled,
+                        enabledCount = aiEnabledCount,
+                        phrase = aiPhrase,
+                        onConfigure = {
+                            aiSpeakerId = null
+                            aiSheetOpen = true
+                        },
                     )
+                }
+
+                if (present.isNotEmpty()) item(key = "spk_list") {
+                    SpeakerRows(present.map(::shown), stereoPairs) { editingSpeakerId = it }
+                } else if (devicesRead && accountLinked != null) item(key = "spk_empty") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = DesignTokens.Layout.updateBadgeDp),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.gutterDp),
+                    ) {
+                        Text(
+                            text = if (accountLinked == true) "这个小米账号里没有音箱。" else "还没有关联小米账号。",
+                            color = palette.ink,
+                            fontSize = DesignTokens.TypeSize.bodyLarge,
+                            lineHeight = DesignTokens.TypeSize.bodyLargeLineHeight,
+                        )
+                        SpeakerSquareBtn(text = if (accountLinked == true) "换个账号登录" else "关联小米账号", primary = true, small = false, onClick = onLinkAccount)
+                    }
                 }
 
                 item(key = "spk_stereo_pairs") {
@@ -850,33 +965,22 @@ fun SpeakersAlarmsPage(onBack: () -> Unit) {
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    keyedItems(gone, key = { it.id }) { spk ->
-                        SpeakerDeviceRow(
-                            speaker = spk,
-                            stereoBadge = stereoRoleBadgeOf(spk.id, stereoPairs),
-                            onClick = { editingSpeakerId = spk.id },
-                        )
-                    }
+                    item(key = "spk_gone") { SpeakerRows(gone, stereoPairs) { editingSpeakerId = it } }
                 }
 
-                item(key = "spk_foot") {
+                if (accountLinked == true) item(key = "spk_foot") {
                     Text(
-                        text = "多久读一次音箱、没人说话时放慢、夜里睡眠时段，在设置 → 听歌识别。常被小米限流时调长间隔。",
+                        text = buildAnnotatedString {
+                            append("多久读一次音箱、没人说话时放慢、夜里睡眠时段，在")
+                            withStyle(SpanStyle(color = palette.ink2, textDecoration = TextDecoration.Underline)) { append("设置 → 听歌识别") }
+                            append("。常被小米限流时调长间隔。")
+                        },
                         color = palette.ink3,
                         fontSize = DesignTokens.TypeSize.caption,
-                        modifier = Modifier.padding(top = DesignTokens.Layout.trackCoverRadiusDp),
-                    )
-                }
-
-                item(key = "spk_ai_mode") {
-                    AiModeEntryCard(
-                        enabled = aiEnabled,
-                        enabledCount = aiEnabledCount,
-                        phrase = aiPhrase,
-                        onConfigure = {
-                            aiSpeakerId = null
-                            aiSheetOpen = true
-                        },
+                        lineHeight = DesignTokens.TypeSize.captionLineHeight,
+                        modifier = Modifier
+                            .clickable(role = Role.Button, onClickLabel = "打开设置", onClick = onOpenSettings)
+                            .padding(vertical = DesignTokens.Layout.trackCoverRadiusDp),
                     )
                 }
             } else {
@@ -1357,6 +1461,38 @@ internal fun calendarCheckedLabel(raw: String, zone: java.time.ZoneId = java.tim
     java.time.OffsetDateTime.parse(raw).atZoneSameInstant(zone).format(java.time.format.DateTimeFormatter.ofPattern("MM/dd HH:mm"))
 }.getOrDefault("")
 
+/** 一组音箱，行与行只隔一条线。 */
+@Composable
+private fun SpeakerRows(list: List<SpeakerDeviceState>, pairs: List<StereoPairRecord>, onOpen: (String) -> Unit) {
+    Column {
+        Box(Modifier.fillMaxWidth().height(DesignTokens.Layout.hairlineDp).background(LocalPalette.current.lineSoft))
+        for (s in list) SpeakerDeviceRow(speaker = s, stereoBadge = stereoRoleBadgeOf(s.id, pairs), onClick = { onOpen(s.id) })
+    }
+}
+
+@Composable
+private fun SpeakerNoticeCard(notice: SpeakerNotice, onGo: () -> Unit) {
+    val palette = LocalPalette.current
+    val layout = DesignTokens.Layout
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(layout.spaceSmDp))
+            .background(palette.panel)
+            .padding(horizontal = layout.folderTreeToggleDp, vertical = layout.space3xlDp),
+    ) {
+        Text(
+            notice.title,
+            color = when (notice.tone) { "error" -> palette.bad; "warn" -> palette.stone; else -> palette.ink },
+            fontSize = DesignTokens.TypeSize.body, lineHeight = DesignTokens.TypeSize.bodyLineHeight, fontWeight = FontWeight(520),
+        )
+        if (notice.body.isNotBlank()) Text(notice.body, color = palette.ink2, fontSize = DesignTokens.TypeSize.body, lineHeight = DesignTokens.TypeSize.bodyLineHeight)
+        if (notice.act.isNotBlank()) Box(Modifier.padding(top = layout.spaceXlDp)) {
+            SpeakerSquareBtn(text = notice.act, primary = false, small = true, onClick = onGo)
+        }
+    }
+}
+
 @Composable
 private fun SpeakerDeviceRow(
     speaker: SpeakerDeviceState,
@@ -1374,19 +1510,7 @@ private fun SpeakerDeviceRow(
         "observe" -> palette.teal
         else -> palette.ink3
     }
-    val statusText = when {
-        !speaker.inAccount -> "已不在账号中"
-        speaker.mode == "off" -> null
-        !speaker.playingSong.isNullOrBlank() -> "在放 ${speaker.playingSong}"
-        // 和网页 Speaker.tsx 的 watchText 一样，每种状态都说清楚
-        else -> when (speaker.watchState) {
-            "listening" -> "正在听"
-            "error" -> "读取失败"
-            "paused" -> "已暂停"
-            "unsupported" -> "这个型号暂不支持"
-            else -> "正在连接"
-        }
-    }
+    val status = speakerStatus(speaker)
     Column(modifier = Modifier.fillMaxWidth().alpha(if (speaker.inAccount) 1f else 0.55f)) {
         Row(
             modifier = Modifier
@@ -1408,8 +1532,8 @@ private fun SpeakerDeviceRow(
                 ) {
                     Text(
                         text = speaker.name,
-                        color = palette.inkBright,
-                        fontSize = DesignTokens.TypeSize.body,
+                        color = palette.ink,
+                        fontSize = DesignTokens.TypeSize.bodyLarge,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1449,21 +1573,21 @@ private fun SpeakerDeviceRow(
                     Text(
                         text = if (!speaker.inAccount) "不在账号中" else if (speaker.isOnline) "在线" else "离线",
                         color = palette.ink2,
-                        fontSize = DesignTokens.TypeSize.micro,
+                        fontSize = DesignTokens.TypeSize.caption,
                     )
                     Text(
                         text = speaker.modelSubtitle,
                         color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.micro,
+                        fontSize = DesignTokens.TypeSize.caption,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (!statusText.isNullOrBlank()) {
+                if (status != null) {
                     Text(
-                        text = statusText,
-                        color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.micro,
+                        text = status.first,
+                        color = if (status.second) palette.bad else palette.ink2,
+                        fontSize = DesignTokens.TypeSize.caption,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

@@ -1,5 +1,7 @@
 package com.trackferry.nativeapp.ui
 
+import com.trackferry.nativeapp.stage.WaterPicture
+import com.trackferry.nativeapp.stage.WaterBackdrop
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -665,6 +667,10 @@ private fun LibraryHomeContent(
     val wallAlbums = shelf?.albums ?: remember(library.albums, drawRequest) {
         if (drawRequest == 0 || mirrorRepository != null) library.albums else library.albums.shuffled()
     }
+    val lead = remember(library.albums, wallAlbums) {
+        library.albums.take(15).firstOrNull { !it.coverUrl.isNullOrBlank() } ?: wallAlbums.firstOrNull()
+    }
+    WaterBackdrop(lead?.let { WaterPicture.Cover(it.coverUrl.orEmpty(), it.artwork) })
     val pickTracks = shelf?.tracks ?: remember(library.tracks, drawRequest) {
         (if (drawRequest == 0 || mirrorRepository != null) library.tracks else library.tracks.shuffled()).take(12)
     }

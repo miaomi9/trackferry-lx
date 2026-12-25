@@ -1,5 +1,7 @@
 package com.trackferry.nativeapp.ui
 
+import com.trackferry.nativeapp.stage.WaterPicture
+import com.trackferry.nativeapp.stage.WaterBackdrop
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -246,6 +248,8 @@ fun ChartsScreen(
         }
         loadingBoard = false
     }
+
+    activeBoard?.items?.firstOrNull()?.track?.let { WaterBackdrop(WaterPicture.Cover(it.coverUrl.orEmpty(), it.artwork)) }
 
     val fling = rememberIosFlingBehavior()
     val actions = LocalTrackFerryActions.current

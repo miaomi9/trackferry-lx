@@ -210,6 +210,12 @@ class AppPreferences(private val context: Context) {
         prefs.edit().putBoolean("wifi_only_dl", enabled).apply()
     }
 
+    fun loadHideVoiceHint(): Boolean = prefs.getBoolean("hide_voice_hint", false)
+
+    fun saveHideVoiceHint() {
+        prefs.edit().putBoolean("hide_voice_hint", true).apply()
+    }
+
     fun loadLyricFontSize(): String = prefs.getString("lyric_font_size", "Medium") ?: "Medium"
 
     fun saveLyricFontSize(name: String) {

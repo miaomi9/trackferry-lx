@@ -3,7 +3,8 @@ package com.trackferry.nativeapp.core
 import com.trackferry.nativeapp.model.Album
 import com.trackferry.nativeapp.model.Artist
 import com.trackferry.nativeapp.model.LibrarySnapshot
-import com.trackferry.nativeapp.stage.waterArtwork
+import androidx.compose.ui.graphics.Color
+import com.trackferry.nativeapp.model.ArtworkPalette
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -53,7 +54,7 @@ class LibraryCountsTest {
 
     @Test
     fun coverWallDoesNotRepeatACover() {
-        val albums = List(24) { Album("a$it", "专辑$it", "歌手", "r", 2020, emptyList(), waterArtwork(null)) }
+        val albums = List(24) { Album("a$it", "专辑$it", "歌手", "r", 2020, emptyList(), ArtworkPalette(Color.Blue, Color.Gray, Color.Gray)) }
         val shown = coverWallRows(albums).flatten().map { it.id }
         assertEquals(24, shown.toSet().size)
         assertEquals(shown.size, shown.toSet().size)

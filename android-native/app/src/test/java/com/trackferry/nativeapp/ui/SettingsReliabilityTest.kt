@@ -64,17 +64,37 @@ class SettingsReliabilityTest {
 
     @Test
     fun speakerSyncReportsWhatXiaomiAnswered() {
-        fun of(sync: String) = syncResultOf(JSONObject("""{"sync":$sync,"devices":[]}"""), 2)
-        assertTrue(of("""{"outcome":"ok","count":2}""").first)
-        assertTrue("旧服务端没有结果时按成功算", syncResultOf(JSONObject("""{"devices":[]}"""), 2).first)
+        fun of(sync: String) = syncNoticeOf(JSONObject(sync), 2)
+        assertTrue(of("""{"outcome":"ok","count":2}""").tone == "ok")
+        assertTrue("旧服务端没有结果时按成功算", syncNoticeOf(null, 2).tone == "ok")
         val failed = listOf(
             of("""{"outcome":"empty"}"""),
             of("""{"outcome":"relink_required","error_kind":"auth"}"""),
             of("""{"outcome":"error","error_kind":"network"}"""),
             of("""{"outcome":"error"}"""),
         )
-        assertTrue(failed.none { it.first })
-        assertEquals("每种原因说法不同", failed.size, failed.map { it.second }.toSet().size)
+        assertTrue(failed.none { it.tone == "ok" })
+        assertEquals("每种原因说法不同", failed.size, failed.map { it.title }.toSet().size)
+    }
+
+    @Test
+    fun homeNoticesFollowWhyNobodyListens() {
+        fun texts(paused: String?, watching: Int = 1, hidden: Boolean = false) = homeNotices(VoiceStatus(paused = paused, watching = watching), hidden).map { it.text }
+        // 没读到（普通成员一直是这样）和正在听时不提示
+        assertTrue(texts(null).isEmpty() && texts("").isEmpty())
+        val said = listOf("unlinked", "off", "relink_required", "sleep").map { texts(it).single() } + texts("", watching = 0).single()
+        assertEquals("每种原因说法不同", said.size, said.toSet().size)
+        // 关掉提示后，登录失效和睡眠时段仍要说
+        assertTrue(texts("unlinked", hidden = true).isEmpty() && texts("off", hidden = true).isEmpty())
+        assertTrue(texts("relink_required", hidden = true).isNotEmpty() && texts("sleep", hidden = true).isNotEmpty())
+    }
+
+    @Test
+    fun attentionDotOnlyWhenTheAccountNeedsWork() {
+        assertFalse(VoiceStatus().needsAttention)
+        assertFalse(VoiceStatus().withAccount(JSONObject("""{"account":{"linked":true}}""")).needsAttention)
+        assertTrue(VoiceStatus().withAccount(JSONObject("""{"account":{"linked":false}}""")).needsAttention)
+        assertTrue(VoiceStatus().withAccount(JSONObject("""{"account":{"linked":true,"relink_required":true}}""")).needsAttention)
     }
 
     @Test

@@ -1,9 +1,13 @@
 package com.trackferry.nativeapp.stage
 
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.RuntimeShader
+import android.graphics.Shader
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -15,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -24,23 +29,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import com.trackferry.nativeapp.design.LocalPalette
 import com.trackferry.nativeapp.design.ThemePreset
-import com.trackferry.nativeapp.model.ArtworkPalette
 import com.trackferry.nativeapp.model.PerformanceTier
-import com.trackferry.nativeapp.model.Track
+import kotlin.math.pow
 
 private data class RipplePoint(val x: Float, val y: Float, val bornTime: Float)
 
-/** 没放歌时的水面配色：网页用品牌小鱼那张图上色（`Stage.tsx` 的 brandPicture），这里取它上下两端的底色。 */
-internal val BrandWater = ArtworkPalette(
-    primary = Color(red = 34, green = 58, blue = 70),
-    secondary = Color(red = 82, green = 92, blue = 68),
-    accent = Color(red = 82, green = 92, blue = 68),
-)
-
-/** 水面用谁的颜色。没有歌也一定有背景，不能退回纯底色。 */
-internal fun waterArtwork(track: Track?): ArtworkPalette = track?.artwork ?: BrandWater
+/** 第一张图还没算好时的颜色：主题形象后面垫的那层上蓝下暖。 */
+private val PlainWater = WaterField.of(IntArray(16 * 16), 16, cutout = true)
 
 /**
  * 水线的高度，同网页 `Stage.tsx`：此刻页贴着封面（没歌时是小鱼）的底边，其他页退到 86% 处，把上面留给内容。
@@ -64,8 +62,9 @@ uniform float uH;
 uniform float uLight;
 uniform float uSkyMix;
 uniform float3 uBase;
-uniform float3 uCoverA;
-uniform float3 uCoverB;
+uniform shader uFA;
+uniform shader uFB;
+uniform float uMix;
 uniform float2 uStone;
 uniform float2 uCoverCenter;
 uniform float3 uRip0;
@@ -81,6 +80,13 @@ float3 sat(float3 c, float s) {
     return max(mix(float3(l), c, s), 0.0);
 }
 
+// 图的颜色事先模糊成 48 见方的一小块（WaterField），换图时从上一张慢慢过渡到这一张
+float3 tint(float2 m) {
+    float3 to = uFB.eval(m * 48.0).rgb;
+    if (uMix >= 1.0) return to;
+    return mix(float3(uFA.eval(m * 48.0).rgb), to, smoothstep(0.1, 0.9, uMix));
+}
+
 float hash(float2 p) {
     return fract(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453);
 }
@@ -93,23 +99,23 @@ float3 air(float2 px) {
         cos(u.x * 2.2 - t * 1.6) + 0.5 * sin(u.x * 4.4 + t * 1.9)
     );
     float2 m = clamp(mix(float2(0.5), u + drift, 0.72), 0.0, 1.0);
-    float3 raw = mix(uCoverA, uCoverB, smoothstep(0.12, 0.88, m.y * 0.65 + m.x * 0.35));
-    float3 c = sat(raw, 1.52);
+    float3 raw = tint(m);
+    float3 c = sat(raw, 1.55);
     float l = dot(c, float3(0.3, 0.59, 0.11));
-    c *= 0.54 / (0.16 + l * 1.12);
+    c *= 0.52 / (0.16 + l * 1.15);
     float3 darkAir = c * uSkyMix + uBase;
 
-    float3 vivid = sat(raw, 1.68);
+    float3 vivid = sat(raw, 1.7);
     float rl = dot(vivid, float3(0.3, 0.59, 0.11));
     float3 hue = (vivid - float3(rl)) / max(rl + 0.22, 0.32);
-    float3 dayAir = clamp(uBase + hue * uSkyMix * mix(0.60, 0.28, warm()), 0.0, 1.0);
+    float3 dayAir = clamp(uBase + hue * uSkyMix * mix(0.62, 0.30, warm()), 0.0, 1.0);
     return mix(darkAir, dayAir, uLight);
 }
 
 float3 sky(float2 px) {
     float3 c = air(px);
     float y = px.y / max(uH, 1.0);
-    float3 darkSky = c * mix(0.56, 1.12, smoothstep(-0.1, 1.0, y));
+    float3 darkSky = c * mix(0.50, 1.06, smoothstep(-0.1, 1.0, y));
     float3 daySky = mix(
         c * mix(float3(0.895, 0.955, 0.985), float3(0.985, 0.955, 0.90), warm()),
         mix(c, float3(1.0), 0.66),
@@ -181,7 +187,7 @@ half4 main(float2 px) {
         // 封面正下方水波折射色彩倒影
         float coverDx = (px.x + n.x * amp * 0.9 - uCoverCenter.x) / max(uRes.x * 0.18, 1.0);
         float coverRefl = exp(-coverDx * coverDx * 1.8) * exp(-dn * 5.2) * (0.45 + 0.55 * max(n.y, 0.0));
-        float3 coverTint = mix(uCoverA, uCoverB, clamp(dn * 3.2, 0.0, 1.0));
+        float3 coverTint = tint(float2(0.5, clamp(dn * 3.2, 0.0, 1.0)));
         c = mix(
             c + sat(coverTint, 1.35) * coverRefl * 0.24,
             mix(c, mix(c, coverTint, 0.18), coverRefl * 0.45),
@@ -202,7 +208,7 @@ half4 main(float2 px) {
         c += mix(edge * 0.96, float3(1.0) * 0.48, uLight) * pow(max(n.y * 0.66, 0.0), 5.0) * (1.0 - dn * 0.88);
 
         // 纵深衰减：深色底部沉静，浅色保持通透柔亮
-        c *= mix(1.0, mix(0.56, 0.94, uLight), pow(dn, 0.88));
+        c *= mix(1.0, mix(0.66, 0.93, uLight), dn);
 
         // 水天线边缘镜面高光
         c += mix(edge * 0.58, float3(1.0) * 0.52, uLight) * exp(-d / 1.8);
@@ -215,6 +221,74 @@ half4 main(float2 px) {
 }
 """
 
+/** 水面正在离开和正在换上的两张图的颜色。 */
+private data class WaterFieldPair(val from: WaterField, val to: WaterField)
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun WaterField.asShader(): BitmapShader {
+    val side = WaterField.SIDE
+    return BitmapShader(Bitmap.createBitmap(pixels, side, side, Bitmap.Config.ARGB_8888), Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        .apply { filterMode = BitmapShader.FILTER_MODE_LINEAR }
+}
+
+/** 着色器里 `air` 和 `sky` 在屏幕中线、静止时的颜色，给不逐帧画的简化水面用。[v] 是屏幕高度的几成。 */
+internal class StillWater(private val field: WaterField, private val base: FloatArray, private val skyMix: Float, private val dark: Boolean) {
+    private val warm = ramp(0f, 0.04f, base[0] - base[2])
+
+    private fun sat(c: FloatArray, s: Float): FloatArray {
+        val l = luma(c)
+        return FloatArray(3) { (l + (c[it] - l) * s).coerceAtLeast(0f) }
+    }
+
+    private fun luma(c: FloatArray) = c[0] * 0.3f + c[1] * 0.59f + c[2] * 0.11f
+
+    private fun air(v: Float): FloatArray {
+        val raw = field.at(0.5f, 0.5f + (v - 0.5f) * 0.72f)
+        if (dark) {
+            val c = sat(raw, 1.55f)
+            val k = 0.52f / (0.16f + luma(c) * 1.15f)
+            return FloatArray(3) { c[it] * k * skyMix + base[it] }
+        }
+        val c = sat(raw, 1.7f)
+        val l = luma(c)
+        val k = skyMix * (0.62f - 0.32f * warm) / maxOf(l + 0.22f, 0.32f)
+        return FloatArray(3) { (base[it] + (c[it] - l) * k).coerceIn(0f, 1f) }
+    }
+
+    /** 水线以上。 */
+    fun sky(v: Float, line: Float): Color {
+        val c = air(v)
+        val y = v / line.coerceAtLeast(0.01f)
+        if (dark) return color(c, 0.50f + 0.56f * ramp(-0.1f, 1f, y))
+        val top = floatArrayOf(0.895f + 0.09f * warm, 0.955f, 0.985f - 0.085f * warm)
+        val t = ramp(-0.15f, 1f, y).pow(1.3f)
+        return color(FloatArray(3) { c[it] * top[it] * (1f - t) + (c[it] + (1f - c[it]) * 0.66f) * t })
+    }
+
+    /** 水线以下，[deep] 从水线的 0 到屏幕底的 1：映着上面的天，越深越暗。 */
+    fun water(deep: Float, line: Float): Color {
+        val up = sky((line - deep * (1f - line)).coerceAtLeast(0f), line)
+        val fade = 0.88f - 0.43f * ramp(0f, 0.9f, deep)
+        if (dark) {
+            val far = air(line * 0.45f)
+            val k = 1f - 0.34f * deep
+            return color(floatArrayOf(up.red * fade + far[0] * 0.14f, up.green * fade + far[1] * 0.14f, up.blue * fade + far[2] * 0.14f), k)
+        }
+        val far = air(line * 0.5f)
+        val low = floatArrayOf(0.82f + 0.12f * warm, 0.915f - 0.015f * warm, 0.935f - 0.105f * warm)
+        val sky = floatArrayOf(up.red, up.green, up.blue)
+        return color(FloatArray(3) { far[it] * low[it] * (1f - fade) + sky[it] * fade }, 1f - 0.07f * deep)
+    }
+
+    private fun color(c: FloatArray, k: Float = 1f) =
+        Color((c[0] * k).coerceIn(0f, 1f), (c[1] * k).coerceIn(0f, 1f), (c[2] * k).coerceIn(0f, 1f))
+
+    private fun ramp(from: Float, to: Float, x: Float): Float {
+        val t = ((x - from) / (to - from)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+}
+
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 @Composable
 private fun Api33WaterStageCanvas(
@@ -224,7 +298,8 @@ private fun Api33WaterStageCanvas(
     baseR: Float,
     baseG: Float,
     baseB: Float,
-    artwork: ArtworkPalette,
+    fields: WaterFieldPair,
+    mix: () -> Float,
     ripples: List<RipplePoint>,
     lineProvider: (height: Float) -> Float,
     ferrying: Boolean,
@@ -232,6 +307,11 @@ private fun Api33WaterStageCanvas(
     val shader = remember { runCatching { RuntimeShader(WATER_AGSL) }.getOrNull() }
     val brush = remember(shader) { shader?.let { ShaderBrush(it) } }
     if (shader == null || brush == null) return
+    remember(shader, fields) {
+        shader.setInputShader("uFA", fields.from.asShader())
+        shader.setInputShader("uFB", fields.to.asShader())
+        fields
+    }
 
     Canvas(modifier = Modifier.fillMaxSize()) {
         val w = size.width.coerceAtLeast(1f)
@@ -246,8 +326,7 @@ private fun Api33WaterStageCanvas(
         shader.setFloatUniform("uLight", if (isDark) 0f else 1f)
         shader.setFloatUniform("uSkyMix", skyMix)
         shader.setFloatUniform("uBase", baseR, baseG, baseB)
-        shader.setFloatUniform("uCoverA", artwork.primary.red, artwork.primary.green, artwork.primary.blue)
-        shader.setFloatUniform("uCoverB", artwork.secondary.red, artwork.secondary.green, artwork.secondary.blue)
+        shader.setFloatUniform("uMix", mix())
         shader.setFloatUniform("uStone", if (ferrying) w * 0.032f else far, waterLine - 14f)
         shader.setFloatUniform("uCoverCenter", if (ferrying) w * 0.145f else far, waterLine - 34f)
 
@@ -264,7 +343,8 @@ private fun Api33WaterStageCanvas(
 
 @Composable
 fun WaterStageBackground(
-    artwork: ArtworkPalette,
+    /** 照着哪张图上色；颜色算好以前是主题形象那层底色。 */
+    picture: WaterPicture,
     isActive: Boolean,
     performanceTier: PerformanceTier,
     modifier: Modifier = Modifier,
@@ -277,6 +357,19 @@ fun WaterStageBackground(
     hasSong: Boolean = true,
 ) {
     val palette = LocalPalette.current
+    val context = LocalContext.current
+    val token = LocalCoverAuthToken.current
+    var fields by remember { mutableStateOf((WaterFields.ready(picture) ?: PlainWater).let { WaterFieldPair(it, it) }) }
+    // 换图时过渡一次，同网页 1.7 秒；之后不再要帧
+    val mix = remember { Animatable(1f) }
+    LaunchedEffect(picture.key, token) {
+        val next = WaterFields.load(context.applicationContext, picture, token)
+        if (next === fields.to) return@LaunchedEffect
+        val first = fields.to === PlainWater
+        if (!first) mix.snapTo(0f)
+        fields = WaterFieldPair(if (first) next else fields.to, next)
+        if (!first) mix.animateTo(1f, tween(1700, easing = LinearEasing))
+    }
     // 只在换页、换布局的那一下动，停下后不再要帧
     val awayness = animateFloatAsState(if (away) 1f else 0f, tween(420), label = "WaterlineAway")
     val raft = remember { Animatable(raftBottom ?: 0f) }
@@ -337,33 +430,29 @@ fun WaterStageBackground(
                 baseR = baseR,
                 baseG = baseG,
                 baseB = baseB,
-                artwork = artwork,
+                fields = fields,
+                mix = { mix.value },
                 ripples = ripples,
                 lineProvider = lineAt,
                 ferrying = ferrying,
             )
         } else {
-            // API < 33 或省电档位：细腻双层深青 / 晨雾渐变 + 水天线微光 + 左侧柔和光晕
+            // API < 33 或省电档位：照同一份颜色算出几段渐变 + 水天线微光 + 左侧柔和光晕
             // 不逐帧重画，只在换页时跟着水线动一下
+            val still = remember(fields, palette.preset) {
+                StillWater(fields.to, floatArrayOf(baseR, baseG, baseB), skyMix, palette.isDark)
+            }
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val waterlineY = lineAt(size.height)
                 val line = (waterlineY / size.height).coerceIn(0.05f, 0.95f)
-                val topBlend = if (palette.isDark) {
-                    Color(
-                        red = (palette.waterTop.red * 0.62f + artwork.primary.red * 0.38f).coerceIn(0f, 1f),
-                        green = (palette.waterTop.green * 0.62f + artwork.primary.green * 0.38f).coerceIn(0f, 1f),
-                        blue = (palette.waterTop.blue * 0.62f + artwork.primary.blue * 0.38f).coerceIn(0f, 1f),
-                        alpha = 1f,
-                    )
-                } else {
-                    palette.waterTop
-                }
                 drawRect(
                     brush = Brush.verticalGradient(
-                        0f to topBlend,
-                        line to if (palette.isDark) palette.waterTop else Color.White.copy(alpha = 0.85f),
-                        line + (1f - line) * 0.46f to palette.waterBot,
-                        1f to palette.bg,
+                        0f to still.sky(0f, line),
+                        line * 0.5f to still.sky(line * 0.5f, line),
+                        line to still.sky(line, line),
+                        line to still.water(0f, line),
+                        line + (1f - line) * 0.5f to still.water(0.5f, line),
+                        1f to still.water(1f, line),
                     )
                 )
                 if (ferrying) drawCircle(

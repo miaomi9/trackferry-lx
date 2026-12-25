@@ -29,7 +29,9 @@ import com.trackferry.nativeapp.ui.flowLight
 import com.trackferry.nativeapp.ui.flowOfCommand
 import com.trackferry.nativeapp.ui.flowOfLive
 import com.trackferry.nativeapp.ui.flowOfPush
+import com.trackferry.nativeapp.ui.flowParts
 import com.trackferry.nativeapp.ui.flowPhase
+import com.trackferry.nativeapp.ui.flowSecs
 import com.trackferry.nativeapp.ui.flowProbes
 import com.trackferry.nativeapp.ui.flowOfRun
 import com.trackferry.nativeapp.ui.flowRows
@@ -199,6 +201,17 @@ class FlowRiverTest {
     }
 
     @Test
+    fun restoringTheVolumeIsStillPlayedAndTimesCountFromTheTakeover() {
+        val done = """[{"step":"stop1","at_ms":100,"ok":true},{"step":"play","at_ms":200,"ok":true},{"step":"confirmed","at_ms":1200,"ok":true},{"step":"restore","at_ms":1300,"ok":true}]"""
+        val r = flowOfPush(run(library, s = done), { null }, { "" })
+        assertEquals("放过了", flowPhase(r, r.totalMs.toFloat()))
+        val parts = flowParts(r).associate { it.label to flowSecs(it.toMs - it.fromMs) }
+        // 接管算到确认在播，出声是恢复音量后再留 0.9 秒
+        assertEquals(mapOf("接管" to "1.2", "出声" to "1.0"), parts)
+        assertEquals("2.2", flowSecs(r.totalMs))
+    }
+
+    @Test
     fun askedSourceShowsItsSongWithTheTranslatedTitle() {
         val probes = flowProbes(org.json.JSONArray("""[{"name":"netease","state":"hit","ms":90,"candidates":[
             {"title":"Night Ferry (Live)","artist":"灯塔","detail":"版本不对"},{"title":"Night Ferry","also":"夜航船","artist":"灯塔"}]},
@@ -215,7 +228,7 @@ class FlowRiverTest {
         assertEquals("c5", f.id)
         assertFalse(f.decided)
         assertEquals(listOf("kuwo"), f.probes.filter { it.asked }.map { it.sourceKey })
-        assertEquals("正在查找", flowPhase(f, 700f))
+        assertEquals("正在问酷我", flowPhase(f, 700f))
     }
 
     @Test

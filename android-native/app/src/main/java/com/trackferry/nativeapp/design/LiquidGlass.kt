@@ -1,5 +1,6 @@
 package com.trackferry.nativeapp.design
 
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
@@ -111,6 +112,15 @@ internal fun dialogBackdrop(visible: Boolean): Boolean {
 
 /** 是否启用实时液态玻璃背景模糊（中/高画质档开启，省电档或低版本自动降级）。 */
 val LocalGlassBlurEnabled = staticCompositionLocalOf { true }
+
+/**
+ * 浮在列表上面的底栏、搜索圆钮和迷你播放条用的底色。能模糊时用通透的 [glass]；
+ * 省电档、旧系统没有模糊，透明的底会让列表的字叠上来，就用抽屉的实底，同网页“减少透明度”。
+ */
+@Composable
+internal fun floatingFill(glass: Color = LocalPalette.current.glassFill): Color =
+    if (LocalHazeState.current != null && LocalGlassBlurEnabled.current) glass
+    else glass.compositeOver(LocalPalette.current.sheetSolid)
 
 /**
  * 液态玻璃容器：

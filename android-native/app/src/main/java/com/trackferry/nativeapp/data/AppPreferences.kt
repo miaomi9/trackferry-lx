@@ -27,6 +27,13 @@ class AppPreferences(private val context: Context) {
         prefs.edit().putBoolean("mv_away_ok", true).apply()
     }
 
+    /** 手机横屏看 MV 的画面偏好：true 铺满画面（默认），false 完整画面。 */
+    fun mvFitCover(): Boolean = prefs.getBoolean("mv_fit_cover", true)
+
+    fun saveMvFitCover(cover: Boolean) {
+        prefs.edit().putBoolean("mv_fit_cover", cover).apply()
+    }
+
     fun loadThemePreset(): ThemePreset {
         val key = prefs.getString("theme_preset", ThemePreset.Night.key)
         return ThemePreset.entries.firstOrNull { it.key == key } ?: ThemePreset.Night

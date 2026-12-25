@@ -245,7 +245,20 @@ data class SpeakerHandoffSnapshot(
 )
 
 /** 有 MV 的歌，曲库编号。 */
-data class MvList(val etag: String, val tracks: Set<Long>)
+data class MvList(
+    val etag: String,
+    val tracks: Set<Long>,
+    val rev: String = "",
+    val anyVideo: Boolean = tracks.isNotEmpty(),
+    val adminSupported: Boolean? = null,
+)
+
+/** 按文件名搜索扫到的视频池结果（管理员）。 */
+data class MvPoolResult(
+    val items: List<MvItem>,
+    val total: Int,
+    val supported: Boolean = true,
+)
 
 /**
  * 对接主端口 18561 的 `/api/client/v1` 通用客户端通道：
@@ -456,7 +469,7 @@ class ClientApiService(
             baseClient.newCall(req).execute().use { resp ->
                 when {
                     resp.code == 304 -> null
-                    resp.code == 404 -> MvList("", emptySet())
+                    resp.code == 404 -> MvList("", emptySet(), rev = "0", anyVideo = false, adminSupported = false)
                     !resp.isSuccessful -> error("读取 MV 清单失败：HTTP ${resp.code}")
                     else -> parseMvListJson(resp.body?.string().orEmpty(), resp.header("ETag").orEmpty())
                 }
@@ -480,6 +493,47 @@ class ClientApiService(
                     !resp.isSuccessful -> error(extractErrorMessage(body, "读取 MV 失败：HTTP ${resp.code}"))
                     else -> parseMvItemsJson(body)
                 }
+            }
+        }
+    }
+
+    /** 按文件名找扫到的视频（管理员）。404 表示旧服务端没有管理接口。 */
+    suspend fun mvPool(baseUrl: String, token: String, query: String = ""): Result<MvPoolResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val suffix = if (query.isBlank()) "" else "?q=${encodeQuery(query)}"
+            val req = authorizedBuilder("${baseUrl.trimEnd('/')}/api/client/v1/mv/pool$suffix", token).get().build()
+            val resp = try {
+                baseClient.newCall(req).execute()
+            } catch (_: java.io.IOException) {
+                error("连不上 TrackFerry，请检查网络后重试。")
+            }
+            resp.use {
+                val body = resp.body?.string().orEmpty()
+                when {
+                    resp.code == 404 -> MvPoolResult(emptyList(), 0, supported = false)
+                    !resp.isSuccessful -> error(extractErrorMessage(body, "读取视频列表失败：HTTP ${resp.code}"))
+                    else -> parseMvPoolJson(body)
+                }
+            }
+        }
+    }
+
+    /** 指定、取消或恢复一首歌的 MV（管理员）。[video] 为视频编号；0 表示不要 MV，null 表示恢复自动。 */
+    suspend fun setMv(baseUrl: String, token: String, track: Long, video: Long?): Result<List<MvItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject().put("video", video ?: JSONObject.NULL).toString()
+            val req = authorizedBuilder("${baseUrl.trimEnd('/')}/api/client/v1/mv/$track", token)
+                .put(payload.toRequestBody(jsonMediaType))
+                .build()
+            val resp = try {
+                baseClient.newCall(req).execute()
+            } catch (_: java.io.IOException) {
+                error("连不上 TrackFerry，请检查网络后重试。")
+            }
+            resp.use {
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error(extractErrorMessage(body, "保存 MV 失败：HTTP ${resp.code}"))
+                parseMvItemsJson(body)
             }
         }
     }
@@ -1447,8 +1501,16 @@ class ClientApiService(
 
     companion object {
         internal fun parseMvListJson(body: String, etag: String): MvList {
-            val tracks = JSONObject(body).optJSONArray("tracks") ?: JSONArray()
-            return MvList(etag, (0 until tracks.length()).mapNotNullTo(HashSet()) { i -> tracks.optLong(i).takeIf { it > 0 } })
+            val root = JSONObject(body)
+            val tracks = root.optJSONArray("tracks") ?: JSONArray()
+            val set = (0 until tracks.length()).mapNotNullTo(HashSet()) { i -> tracks.optLong(i).takeIf { it > 0 } }
+            return MvList(etag = etag, tracks = set, rev = root.optString("rev", ""), anyVideo = set.isNotEmpty())
+        }
+
+        internal fun parseMvPoolJson(body: String): MvPoolResult {
+            val root = JSONObject(body)
+            val items = parseMvItemsJson(body)
+            return MvPoolResult(items = items, total = root.optInt("total", items.size), supported = true)
         }
 
         internal fun parseMvItemsJson(body: String): List<MvItem> {
@@ -1464,6 +1526,7 @@ class ClientApiService(
                     height = v.optInt("height"),
                     durationMs = v.optLong("duration_ms"),
                     size = v.optLong("size"),
+                    auto = v.optBoolean("auto", false),
                 )
             }
         }

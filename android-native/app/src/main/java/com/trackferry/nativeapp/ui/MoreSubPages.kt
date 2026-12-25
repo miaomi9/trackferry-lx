@@ -8282,7 +8282,7 @@ FolderSettingCard(
                                 "PUT",
                                 "/api/comments/settings",
                                 JSONObject().put("on", on).put("covers", commentsCovers),
-                            )
+                            ).onSuccess { app?.networkRepository?.clearCommentsCache() }
                         }
                     }
                 },
@@ -8302,7 +8302,7 @@ FolderSettingCard(
                                     "PUT",
                                     "/api/comments/settings",
                                     JSONObject().put("on", commentsOn).put("covers", it),
-                                )
+                                ).onSuccess { app?.networkRepository?.clearCommentsCache() }
                             }
                         }
                     },

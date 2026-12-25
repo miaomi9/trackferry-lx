@@ -61,11 +61,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -2360,8 +2360,8 @@ private fun SayCoverReflection(
     ) {
         Box(
             modifier = Modifier
-                .requiredSize(size)
-                .align(Alignment.TopStart)
+                .wrapContentSize(Alignment.TopStart, unbounded = true)
+                .size(size)
                 .graphicsLayer { scaleY = -1f },
         ) {
             CoverArtwork(

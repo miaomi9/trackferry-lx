@@ -2410,6 +2410,7 @@ internal fun HistorySheetContent(
                                     horizontalAlignment = Alignment.End,
                                     verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
                                 ) {
+                                    // 网页 .tag 无底色、无内边距，只留有色文字；上下 2dp 仅用于保持行高不变
                                     if (liveFlow != null) {
                                         val ph = when (liveFlow.phase) {
                                             "playing" -> "正在播放"
@@ -2417,24 +2418,15 @@ internal fun HistorySheetContent(
                                             "talking" -> "小爱在说话"
                                             else -> "正在接着放"
                                         }
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(DesignTokens.Layout.spaceSmDp))
-                                                .background(palette.ok.copy(alpha = 0.14f))
-                                                .padding(
-                                                    horizontal = DesignTokens.Layout.spaceSmDp,
-                                                    vertical = DesignTokens.Layout.space2xsDp,
-                                                ),
-                                        ) {
-                                            Text(
-                                                text = ph,
-                                                color = palette.ok,
-                                                fontSize = DesignTokens.TypeSize.micro,
-                                                lineHeight = DesignTokens.TypeSize.microLineHeight,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                            )
-                                        }
+                                        Text(
+                                            text = ph,
+                                            color = palette.ok,
+                                            fontSize = DesignTokens.TypeSize.micro,
+                                            lineHeight = DesignTokens.TypeSize.microLineHeight,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(vertical = DesignTokens.Layout.space2xsDp),
+                                        )
                                     } else if (entry.outcome.isNotBlank() && entry.outcome != "confirmed") {
                                         // 没放成或还没确认的，在行里就看得出来
                                         val tagColor = when (entry.outcome) {
@@ -2442,24 +2434,15 @@ internal fun HistorySheetContent(
                                             "fetched", "dispatched" -> palette.stone
                                             else -> palette.ink2
                                         }
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(DesignTokens.Layout.spaceSmDp))
-                                                .background(tagColor.copy(alpha = 0.14f))
-                                                .padding(
-                                                    horizontal = DesignTokens.Layout.spaceSmDp,
-                                                    vertical = DesignTokens.Layout.space2xsDp,
-                                                ),
-                                        ) {
-                                            Text(
-                                                text = runOutcomeText(entry.outcome, if (entry.outcomeLabel == "已停止") "按了停止" else ""),
-                                                color = tagColor,
-                                                fontSize = DesignTokens.TypeSize.micro,
-                                                lineHeight = DesignTokens.TypeSize.microLineHeight,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                            )
-                                        }
+                                        Text(
+                                            text = runOutcomeText(entry.outcome, if (entry.outcomeLabel == "已停止") "按了停止" else ""),
+                                            color = tagColor,
+                                            fontSize = DesignTokens.TypeSize.micro,
+                                            lineHeight = DesignTokens.TypeSize.microLineHeight,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(vertical = DesignTokens.Layout.space2xsDp),
+                                        )
                                     }
                                     if (entry.outputName.isNotBlank()) {
                                         Text(

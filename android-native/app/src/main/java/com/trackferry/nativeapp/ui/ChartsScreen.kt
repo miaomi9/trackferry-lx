@@ -876,7 +876,7 @@ fun ChartsScreen(
                                             ),
                                             maxLines = 1,
                                             softWrap = false,
-                                            modifier = Modifier.width(DesignTokens.Layout.space5xlDp),
+                                            modifier = Modifier.widthIn(min = DesignTokens.Layout.space5xlDp),
                                         )
                                         Spacer(Modifier.width(DesignTokens.Layout.spaceLgDp))
                                         Box(Modifier.alpha(faded), contentAlignment = Alignment.Center) {
@@ -995,13 +995,12 @@ private fun BoardStatItem(
             text = value,
             color = valueColor,
             style = TextStyle(
-                fontSize = DesignTokens.TypeSize.titleHero,
-                lineHeight = DesignTokens.TypeSize.folderHeadingLineHeight,
+                fontSize = DesignTokens.TypeSize.versionNumber,
+                lineHeight = DesignTokens.TypeSize.versionNumber * 1.1f,
                 fontWeight = FontWeight(650),
-                letterSpacing = DesignTokens.TypeSize.titleHero * -0.02f,
+                letterSpacing = DesignTokens.TypeSize.versionNumber * -0.02f,
                 fontFeatureSettings = "tnum",
             ),
-            modifier = Modifier.heightIn(min = DesignTokens.Layout.dockLensRadiusDp),
         )
         Text(
             text = label,

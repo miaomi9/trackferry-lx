@@ -221,12 +221,12 @@ internal fun StereoPairsSectionCard(
     val cardShape = RoundedCornerShape(DesignTokens.Layout.folderPanelRadiusDp)
     val innerShape = RoundedCornerShape(DesignTokens.Layout.spaceXlDp)
 
-    // 对齐网页 .stereo-sec（实底卡片，同「更多」页的 palette.panel）；窄屏时按钮折行放在说明文字下方
+    // 对齐网页 .stereo-sec（rgb(var(--card-rgb) / .56) 半透明卡片，透出水面）；窄屏时按钮折行放在说明文字下方
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .background(palette.panel)
+            .background(palette.panel.copy(alpha = 0.56f))
             .border(DesignTokens.Layout.hairlineDp, palette.line, cardShape)
             .padding(DesignTokens.Layout.folderTreeToggleDp),
         verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space3xlDp),

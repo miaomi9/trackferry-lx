@@ -11,25 +11,39 @@ namespace TrackFerry.CoreBridge.Data;
 public sealed partial class HttpTrackFerryApiClient
 {
     private bool? _mvAdminSupported;
+    private DateTimeOffset _mvAdminCheckedAt = DateTimeOffset.MinValue;
+
+    /// <summary>测试里可以换成本地时钟。</summary>
+    internal Func<DateTimeOffset> UtcNow { get; set; } = () => DateTimeOffset.UtcNow;
 
     /// <summary>当前服务端是否支持 MV 管理接口；null 表示还没问过。</summary>
     public bool? MvAdminSupported => _mvAdminSupported;
+
+    private static readonly TimeSpan MvAdminRecheck = TimeSpan.FromMinutes(5);
+
+    private void SetMvAdminSupported(bool supported, DateTimeOffset? checkedAt = null)
+    {
+        _mvAdminSupported = supported;
+        _mvAdminCheckedAt = supported ? DateTimeOffset.MinValue : checkedAt ?? UtcNow();
+    }
 
     private static bool IsZeroMvTag(string tag) => tag is "0" or "\"0\"" or "W/\"0\"";
 
     /// <summary>哪些歌有 MV。旧服务端没有这个接口，当作一首都没有。</summary>
     public async Task<MvListAnswer> GetMvListAsync(string tag, CancellationToken ct = default, bool canAdmin = false)
     {
+        var started = UtcNow();
+        var recheck = canAdmin && _mvAdminSupported == false && started - _mvAdminCheckedAt >= MvAdminRecheck;
         var (request, sent) = CreateRequest(HttpMethod.Get, Url("/api/client/v1/mv"));
         using (request)
         {
-            if (tag.Length > 0 && !(canAdmin && _mvAdminSupported is null && !IsZeroMvTag(tag)))
+            if (tag.Length > 0 && !(canAdmin && !IsZeroMvTag(tag) && (_mvAdminSupported is null || recheck)))
                 request.Headers.TryAddWithoutValidation("If-None-Match", tag);
             using var response = await _http.SendAsync(request, ct);
             CheckTokenRejection(response, sent);
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
-                _mvAdminSupported = false;
+                SetMvAdminSupported(false, started);
                 return new("", [], false, false);
             }
             if (response.StatusCode != HttpStatusCode.OK) return new(tag, null, AdminSupported: _mvAdminSupported);
@@ -41,16 +55,17 @@ public sealed partial class HttpTrackFerryApiClient
             var nextTag = response.Headers.ETag?.ToString() ?? "";
             var hasRev = !string.IsNullOrEmpty(rev) && rev != "0";
             var hasVideos = ids.Count > 0;
-            if (canAdmin && _mvAdminSupported != false && (ids.Count == 0 && hasRev || ids.Count > 0 && _mvAdminSupported is null))
+            if (canAdmin && (recheck || _mvAdminSupported != false && (ids.Count == 0 && hasRev || ids.Count > 0 && _mvAdminSupported is null)))
             {
+                if (recheck) _mvAdminCheckedAt = started;
                 var (poolStatus, poolDoc, _) = await SendMvAdminAsync(HttpMethod.Get, "/api/client/v1/mv/pool", null, ct);
                 using (poolDoc)
                 {
                     if (poolStatus == HttpStatusCode.NotFound)
-                        _mvAdminSupported = false;
+                        SetMvAdminSupported(false, started);
                     else if (poolStatus == HttpStatusCode.OK && poolDoc is not null)
                     {
-                        _mvAdminSupported = true;
+                        SetMvAdminSupported(true);
                         if (ids.Count == 0) hasVideos = GetInt(poolDoc.RootElement, "total") > 0;
                     }
                     else if (ids.Count == 0)
@@ -107,11 +122,11 @@ public sealed partial class HttpTrackFerryApiClient
         {
             if (status == HttpStatusCode.NotFound)
             {
-                _mvAdminSupported = false;
+                SetMvAdminSupported(false);
                 return MvFoldersAnswer.Unsupported;
             }
             if (doc is null) return new(null, true, error);
-            _mvAdminSupported = true;
+            SetMvAdminSupported(true);
             return new(ReadMvFolders(doc.RootElement), true, "");
         }
     }
@@ -122,7 +137,7 @@ public sealed partial class HttpTrackFerryApiClient
         using (doc)
         {
             if (doc is null || status != HttpStatusCode.OK) return (false, null, error);
-            _mvAdminSupported = true;
+            SetMvAdminSupported(true);
             return (true, ReadMvFolders(doc.RootElement), "");
         }
     }
@@ -133,9 +148,9 @@ public sealed partial class HttpTrackFerryApiClient
         var (status, doc, error) = await SendMvAdminAsync(HttpMethod.Get, "/api/client/v1/mv/pool" + query, null, ct);
         using (doc)
         {
-            if (status == HttpStatusCode.NotFound) _mvAdminSupported = false;
+            if (status == HttpStatusCode.NotFound) SetMvAdminSupported(false);
             if (doc is null || status != HttpStatusCode.OK) return ([], 0, error);
-            _mvAdminSupported = true;
+            SetMvAdminSupported(true);
             return (ReadMvItems(doc.RootElement, "items"), GetInt(doc.RootElement, "total"), "");
         }
     }

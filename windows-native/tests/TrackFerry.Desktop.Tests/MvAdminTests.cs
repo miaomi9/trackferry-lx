@@ -189,6 +189,50 @@ public sealed class MvAdminTests : IDisposable
     }
 
     [Fact]
+    public async Task OldServerAdminSupportIsProbedAgainAfterFiveMinutes()
+    {
+        var poolHits = 0;
+        var hasAdmin = false;
+        var tracks = "[12]";
+        var rev = "r1";
+        _route = req =>
+        {
+            if (req.RawUrl == "/api/client/v1/mv")
+            {
+                var etag = $"\"{rev}\"";
+                if (req.Headers["If-None-Match"] == etag) return (304, "", etag);
+                return (200, $$"""{"rev":"{{rev}}","tracks":{{tracks}}}""", etag);
+            }
+            if (req.RawUrl!.StartsWith("/api/client/v1/mv/pool", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref poolHits);
+                return hasAdmin
+                    ? (200, """{"items":[],"total":1}""", null)
+                    : (404, """{"error":"not_found"}""", null);
+            }
+            return (403, """{"error":"local_only","message":"当前使用纯听模式"}""", null);
+        };
+
+        var clock = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        using var api = new HttpTrackFerryApiClient(_url, "device-token") { UtcNow = () => clock };
+        var index = new MvIndex(tag => api.GetMvListAsync(tag, canAdmin: true), () => clock);
+        await index.RefreshAsync();
+        Assert.False(index.AdminSupported);
+        Assert.Equal(1, Volatile.Read(ref poolHits));
+
+        await index.RefreshAsync();
+        Assert.False(index.AdminSupported);
+        Assert.Equal(1, Volatile.Read(ref poolHits));
+
+        hasAdmin = true;
+        clock += TimeSpan.FromMinutes(5);
+        await index.RefreshAsync();
+        Assert.True(index.AdminSupported);
+        Assert.Equal(2, Volatile.Read(ref poolHits));
+        Assert.True(index.WantsManageMenu(Song("12"), canSettings: true));
+    }
+
+    [Fact]
     public async Task SavingMvFoldersRefreshesImmediatelyAndAfterScan()
     {
         var refreshes = 0;
@@ -252,6 +296,22 @@ public sealed class MvAdminTests : IDisposable
         await pending;
         Assert.Equal("2", mv.Show!.Track.Id);
         Assert.Equal(2, mv.Show.Item!.Id);
+
+        // 关掉后又打开同一首歌：旧回调也不能改这一次的 MV
+        abilityWait = new TaskCompletionSource<MvAbility>();
+        host.Ability = () => abilityWait.Task;
+        var sameSong = mv.ApplyItemsAsync([new MvItem(4, "四", "mp4", "h264", "aac", 1920, 1080, 90_000, 1000, false)]);
+        mv.Close();
+        host.Ability = () => Task.FromResult<MvAbility>((_, _) => true);
+        mv.Open(Song("1"));
+        Assert.Equal("1", mv.Show!.Track.Id);
+        Assert.Equal(2, mv.Show.Item!.Id);
+        mv.Pause();
+        abilityWait.SetResult((_, _) => true);
+        await sameSong;
+        Assert.Equal("1", mv.Show!.Track.Id);
+        Assert.Equal(2, mv.Show.Item!.Id);
+        Assert.False(mv.Playing);
     }
 
     private sealed class FakeMvHost(List<MvItem> items, Func<Task<MvAbility>> ability) : IMvHost

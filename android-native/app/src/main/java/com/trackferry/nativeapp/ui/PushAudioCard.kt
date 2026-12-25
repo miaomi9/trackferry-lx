@@ -126,7 +126,7 @@ internal fun clockAt(fraction: Float): Int = ((fraction.coerceIn(0f, 1f) * DAY /
 
 /** 推送音频：让别的程序把一个音频网址推到音箱上播（1:1 对齐 PushAudio.tsx）。改一处存一处，没有保存按钮。 */
 @Composable
-internal fun PushAudioCard(app: TrackFerryApp?, expanded: Boolean, onExpand: (Boolean) -> Unit) {
+internal fun PushAudioCard(app: TrackFerryApp?, expanded: Boolean, onExpand: (Boolean) -> Unit, onReport: (SettingReport) -> Unit = {}) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
     val live = AdminApiHelper.isLive(app)
@@ -218,6 +218,7 @@ internal fun PushAudioCard(app: TrackFerryApp?, expanded: Boolean, onExpand: (Bo
 
     val st = status
     val on = st?.enabled == true
+    LaunchedEffect(st?.enabled, st?.hasToken) { if (st != null) onReport(pushReport(st.enabled, st.hasToken)) }
     SettingSwitchedCard(
         title = "推送音频",
         says = "让别的程序把一个音频网址推到音箱上播，比如提醒、门铃、播客",

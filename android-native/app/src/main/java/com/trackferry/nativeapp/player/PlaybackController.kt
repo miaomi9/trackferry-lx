@@ -927,6 +927,13 @@ class PlaybackController(
         pushWidgetState(force = true)
     }
 
+    /** 正在随机时照列表原来的先后从头放，放完接着循环；播放方式也跟着换过去（同网页的“按名次”“按顺序”）。 */
+    fun playInOrder(tracks: List<Track>, playlistId: String? = null) {
+        if (tracks.isEmpty()) return
+        store.setPlayMode(PlayMode.Loop)
+        playQueue(tracks, 0, playlistId = playlistId)
+    }
+
     fun enqueue(track: Track, next: Boolean) {
         if (store.state.value.outputTargetId == "local") {
             if (listening.active) {
@@ -1435,6 +1442,15 @@ class PlaybackController(
         val cur = store.currentPositionMs()
         val exo = player ?: return cur
         return if (isUsingSandboxSynth) cur else exo.currentPosition.coerceAtLeast(0L)
+    }
+
+    /** 清掉这台设备的播放列表：在本机听就停下；正看着音箱或电视时只丢掉切走前留着的那份。 */
+    fun forgetLocalQueue() {
+        if (store.state.value.outputTargetId == "local" || isSandboxMode()) stopAndClear()
+        else {
+            store.dropLocalSession()
+            localPlaylistBeforeRemote = null
+        }
     }
 
     /** 停掉本机播放并清空队列；正在音箱或电视上放的不受影响。可在任意线程调用。 */

@@ -14,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -201,7 +203,9 @@ fun MoreScreen(
     val canSettings = currentMe.canSettings
     val canManageAnyAlarm = currentMe.canManageAnyAlarm
     var activeSubPage by remember { mutableStateOf<MoreSubPage?>(null) }
+    var settingsGroup by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(activeSubPage == null) {
+        if (activeSubPage == null) settingsGroup = null
         if (activeSubPage == null && pendingSubPage == null) {
             onLinkXiaomi(false)
             onHome()
@@ -264,7 +268,12 @@ fun MoreScreen(
                         canSettings = canSettings,
                         canManageAnyAlarm = canManageAnyAlarm,
                         onOpenThemeSheet = { actions?.openThemeSheet() },
-                        onOpenSubPage = { activeSubPage = it },
+                        onOpenSubPage = {
+                            // 纯听模式没有设置页，“关于”单独一页；平时就是设置里的“关于”一组
+                            val about = it == MoreSubPage.About && !localPlayerMode
+                            settingsGroup = if (about) "about" else null
+                            activeSubPage = if (about) MoreSubPage.Settings else it
+                        },
                         needsAttention = needsAttention,
                         onListen = if (localPlayerMode) actions?.openPlayerPanel else null,
                     )
@@ -314,6 +323,7 @@ fun MoreScreen(
                     onOpenQualitySheet = onOpenQualitySheet,
                     onUpdateSimulation = onUpdateSimulation,
                     linkXiaomi = linkXiaomi,
+                    startGroup = settingsGroup,
                     onBack = { activeSubPage = null },
                 )
             }
@@ -321,6 +331,7 @@ fun MoreScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MoreHomeContent(
     themePreset: ThemePreset,
@@ -459,21 +470,23 @@ internal fun MoreHomeContent(
 
         // 紧跟列表：传声（对齐 More.tsx 的 AnnounceButton）
         if (onListen == null) item { AnnounceButton() }
-        // 最下面一行小字入口：诊断日志（网页没有，放在传声之后，不把光球挤到迷你播放器底下）
+        // 最下面一行小字入口：诊断日志和关于（网页没有，放在传声之后，不把光球挤到迷你播放器底下）
         if (onListen == null) item {
-            Box(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
+                horizontalArrangement = Arrangement.Center,
             ) {
-                Text(
-                    text = "诊断日志 · 闪退和报错记录",
-                    color = palette.ink3,
-                    fontSize = DesignTokens.TypeSize.caption,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(DesignTokens.Layout.spaceLgDp))
-                        .clickable { onOpenSubPage(MoreSubPage.Diagnostics) }
-                        .padding(horizontal = DesignTokens.Layout.spaceXlDp, vertical = DesignTokens.Layout.spaceMdDp),
-                )
+                listOf("诊断日志 · 闪退和报错记录" to MoreSubPage.Diagnostics, "关于" to MoreSubPage.About).forEach { (label, page) ->
+                    Text(
+                        text = label,
+                        color = palette.ink3,
+                        fontSize = DesignTokens.TypeSize.caption,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(DesignTokens.Layout.spaceLgDp))
+                            .clickable { onOpenSubPage(page) }
+                            .padding(horizontal = DesignTokens.Layout.spaceXlDp, vertical = DesignTokens.Layout.spaceMdDp),
+                    )
+                }
             }
         }
     }

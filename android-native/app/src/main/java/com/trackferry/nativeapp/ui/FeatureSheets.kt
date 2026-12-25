@@ -126,7 +126,7 @@ private fun TokenTextField(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun NonMusicWordsSettingsTab(app: TrackFerryApp?) {
+internal fun NonMusicWordsSettingsTab(app: TrackFerryApp?, onCount: (Int) -> Unit = {}) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
     val isLive = AdminApiHelper.rememberIsLive(app)
@@ -175,6 +175,8 @@ internal fun NonMusicWordsSettingsTab(app: TrackFerryApp?) {
             }
         loading = false
     }
+
+    LaunchedEffect(loaded, customWords) { if (loaded) onCount(customWords.size) }
 
     val canEdit = canMutateNonMusicWords(loaded = loaded, saving = saving)
 

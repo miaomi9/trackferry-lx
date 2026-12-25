@@ -340,14 +340,25 @@ func (m *Manager) Run(ctx context.Context) {
 	}
 }
 
-// Songs reads one page of the library.
+// Songs reads one page of the library, oldest first.
 func (m *Manager) Songs(ctx context.Context, page, size int) ([]Song, int, error) {
+	return m.songs(ctx, page, size, "createdAt,asc")
+}
+
+// SongsDesc reads one page of the library, newest first.
+func (m *Manager) SongsDesc(ctx context.Context, page, size int) ([]Song, int, error) {
+	return m.songs(ctx, page, size, "createdAt,desc")
+}
+
+func (m *Manager) songs(ctx context.Context, page, size int, sort string) ([]Song, int, error) {
 	c, err := m.client()
 	if err != nil {
 		return nil, 0, err
 	}
-	p, err := c.songs(ctx, page, size)
-	m.note(c, err)
+	p, err := c.songsSorted(ctx, page, size, sort)
+	if !IsParamError(err) {
+		m.note(c, err)
+	}
 	return p.List, p.Total, err
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"trackferry/internal/feiniu"
@@ -183,4 +184,259 @@ func TestFeiniuOffKeepsItsSongs(t *testing.T) {
 	if err := l.Scan(ctx); err != nil || l.Size() != 1 {
 		t.Fatalf("after logging out: %v %d", err, l.Size())
 	}
+}
+
+type pagedFeiniuRemote struct {
+	FeiniuAPI
+	songs       []feiniu.Song
+	maxSize     int  // 0 = honor requested size; >0 = clamp returned count per page
+	rejectAbove int  // >0 = return APIError when requested size > rejectAbove
+	maxPage     int  // >0 = cap page number; beyond it return empty or pageErr
+	pageErr     bool // true = return APIError beyond maxPage instead of empty list
+	shortPage2  int  // >0 = return fewer rows on forward page 2 while keeping offset aligned
+	dupOnPage2  bool // true = repeat the last song of page 1 at the start of page 2 (total stays raw count)
+	enableDesc  bool
+	ascSizes    []int
+	descCalls   int
+}
+
+func (f *pagedFeiniuRemote) Linked() bool { return true }
+func (f *pagedFeiniuRemote) Ready() bool  { return true }
+
+func (f *pagedFeiniuRemote) Songs(_ context.Context, page, size int) ([]feiniu.Song, int, error) {
+	f.ascSizes = append(f.ascSizes, size)
+	if f.rejectAbove > 0 && size > f.rejectAbove {
+		return nil, 0, &feiniu.APIError{Code: 400, Msg: "size too large"}
+	}
+	if f.maxPage > 0 && page > f.maxPage {
+		if f.pageErr {
+			return nil, 0, &feiniu.APIError{Code: 400, Msg: "page out of range"}
+		}
+		return nil, 0, nil
+	}
+	// Use requested size for offset calculation so failing to adapt page size after a clamp
+	// skips songs and gets caught immediately.
+	start := (page - 1) * size
+	if f.shortPage2 > 0 && page > 2 {
+		start -= size - f.shortPage2
+	}
+	if start >= len(f.songs) {
+		return nil, len(f.songs), nil
+	}
+	take := size
+	if f.maxSize > 0 && take > f.maxSize {
+		take = f.maxSize
+	}
+	if f.shortPage2 > 0 && page == 2 && take > f.shortPage2 {
+		take = f.shortPage2
+	}
+	end := min(start+take, len(f.songs))
+	out := slices.Clone(f.songs[start:end])
+	if f.dupOnPage2 && page == 2 && start > 0 && len(out) > 0 {
+		// Simulate same-createdAt tie shifting across page boundary: page 2 starts with the last
+		// song of page 1, so raw rows across all pages still equal len(f.songs) == total.
+		out[0] = f.songs[start-1]
+	}
+	return out, len(f.songs), nil
+}
+
+func (f *pagedFeiniuRemote) SongsDesc(_ context.Context, page, size int) ([]feiniu.Song, int, error) {
+	if !f.enableDesc {
+		return nil, 0, errors.New("desc disabled")
+	}
+	f.descCalls++
+	if f.rejectAbove > 0 && size > f.rejectAbove {
+		return nil, 0, &feiniu.APIError{Code: 400, Msg: "size too large"}
+	}
+	if f.maxPage > 0 && page > f.maxPage {
+		if f.pageErr {
+			return nil, 0, &feiniu.APIError{Code: 400, Msg: "page out of range"}
+		}
+		return nil, 0, nil
+	}
+	start := (page - 1) * size
+	if start >= len(f.songs) {
+		return nil, len(f.songs), nil
+	}
+	take := size
+	if f.maxSize > 0 && take > f.maxSize {
+		take = f.maxSize
+	}
+	n := len(f.songs)
+	out := make([]feiniu.Song, 0, min(take, n-start))
+	for i := start; i < min(start+take, n); i++ {
+		out = append(out, f.songs[n-1-i])
+	}
+	return out, n, nil
+}
+
+func makeSongs(n int) []feiniu.Song {
+	out := make([]feiniu.Song, n)
+	for i := range n {
+		s := song(i, fmt.Sprintf("歌%d", i), "甲", fmt.Sprintf("/vol1/1000/音乐/t%d.flac", i))
+		s.Created = int64(1700000000 + i)
+		out[i] = s
+	}
+	return out
+}
+
+func TestFeiniuAdaptivePaging(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("honors 1000", func(t *testing.T) {
+		l, _ := newLib(t, nil)
+		f := &pagedFeiniuRemote{songs: makeSongs(2300), enableDesc: true}
+		l.Servers = []Server{Feiniu{f}}
+		if err := l.Scan(ctx); err != nil || l.Size() != 2300 {
+			t.Fatalf("scan: err=%v size=%d", err, l.Size())
+		}
+		if len(f.ascSizes) != 3 || f.ascSizes[0] != 1000 || f.descCalls != 0 {
+			t.Fatalf("expected 3 pages of 1000 and 0 desc calls, got asc=%v desc=%d", f.ascSizes, f.descCalls)
+		}
+	})
+
+	t.Run("clamped to 200 or 300 adapts page size", func(t *testing.T) {
+		for _, capSize := range []int{200, 300} {
+			l, _ := newLib(t, nil)
+			f := &pagedFeiniuRemote{songs: makeSongs(750), maxSize: capSize, enableDesc: true}
+			l.Servers = []Server{Feiniu{f}}
+			if err := l.Scan(ctx); err != nil || l.Size() != 750 {
+				t.Fatalf("cap=%d: err=%v size=%d asc=%v", capSize, err, l.Size(), f.ascSizes)
+			}
+			if len(f.ascSizes) < 2 || f.ascSizes[0] != 1000 || f.ascSizes[1] != capSize || f.descCalls != 0 {
+				t.Fatalf("cap=%d: expected [1000, %d, ...] and 0 desc calls, got asc=%v desc=%d", capSize, capSize, f.ascSizes, f.descCalls)
+			}
+		}
+	})
+
+	t.Run("rejects oversized page and falls back to 200", func(t *testing.T) {
+		l, _ := newLib(t, nil)
+		f := &pagedFeiniuRemote{songs: makeSongs(520), rejectAbove: 200, enableDesc: true}
+		l.Servers = []Server{Feiniu{f}}
+		if err := l.Scan(ctx); err != nil || l.Size() != 520 {
+			t.Fatalf("fallback: err=%v size=%d asc=%v", err, l.Size(), f.ascSizes)
+		}
+		if len(f.ascSizes) != 4 || f.ascSizes[0] != 1000 || f.ascSizes[1] != 200 || f.descCalls != 0 {
+			t.Fatalf("expected [1000 200 200 200] and 0 desc calls, got asc=%v desc=%d", f.ascSizes, f.descCalls)
+		}
+	})
+
+	t.Run("short middle page does not stop early", func(t *testing.T) {
+		l, _ := newLib(t, nil)
+		f := &pagedFeiniuRemote{songs: makeSongs(520), rejectAbove: 200, shortPage2: 120, enableDesc: true}
+		l.Servers = []Server{Feiniu{f}}
+		if err := l.Scan(ctx); err != nil || l.Size() != 520 {
+			t.Fatalf("short middle page: err=%v size=%d asc=%v", err, l.Size(), f.ascSizes)
+		}
+		if f.descCalls != 0 {
+			t.Fatalf("unexpected desc calls: %d", f.descCalls)
+		}
+	})
+
+	t.Run("cross-page duplicate still completes when raw reaches total", func(t *testing.T) {
+		l, _ := newLib(t, nil)
+		songs := makeSongs(450)
+		// Seed with the 449 unique tracks that will appear plus one deleted track that must be cleaned up.
+		seed := append(append(slices.Clone(songs[:200]), songs[201:]...), song(9999, "已删", "甲", "/vol1/1000/音乐/gone.flac"))
+		f := &pagedFeiniuRemote{songs: seed, enableDesc: false}
+		l.Servers = []Server{Feiniu{f}}
+		if err := l.Scan(ctx); err != nil || l.Size() != 450 {
+			t.Fatalf("seed: err=%v size=%d", err, l.Size())
+		}
+
+		// Server clamps to 200 and repeats one boundary song on page 2: raw rows = 450 == total,
+		// unique songs = 449. No page limit was hit, so sync must succeed without tail backfill
+		// and clean up the deleted track.
+		f.songs = songs
+		f.maxSize = 200
+		f.dupOnPage2 = true
+		f.ascSizes = nil
+		f.descCalls = 0
+		if err := l.Scan(ctx); err != nil {
+			t.Fatalf("cross-page duplicate should succeed: %v", err)
+		}
+		if f.descCalls != 0 {
+			t.Fatalf("should not enter tail backfill when raw reached total, got descCalls=%d", f.descCalls)
+		}
+		if st := l.Status().Last; st.Removed != 1 {
+			t.Fatalf("expected removed track to be cleaned up, got removed=%d", st.Removed)
+		}
+		if l.Size() != 449 {
+			t.Fatalf("expected 449 unique tracks, got %d", l.Size())
+		}
+	})
+}
+
+func TestFeiniuTailBackfillAndPartialRead(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("tail backfill finishes sync after page cap", func(t *testing.T) {
+		for _, pageErr := range []bool{false, true} {
+			l, _ := newLib(t, nil)
+			songs := makeSongs(520)
+			// Put a skipped .dsf track in the overlap window and tie timestamps at the boundary.
+			songs[395] = song(395, "跳过", "甲", "/vol1/1000/音乐/skip.dsf")
+			songs[395].Created = 1700000399
+			for i := 396; i <= 405; i++ {
+				songs[i].Created = 1700000399
+			}
+			// Seed one old song that was later deleted from 飞牛; it must be removed once complete.
+			f := &pagedFeiniuRemote{songs: append(slices.Clone(songs), song(9999, "已删", "甲", "/vol1/1000/音乐/gone.flac")), enableDesc: true}
+			l.Servers = []Server{Feiniu{f}}
+			if err := l.Scan(ctx); err != nil || l.Size() != 520 {
+				t.Fatalf("seed: err=%v size=%d", err, l.Size())
+			}
+
+			// Now simulate 飞牛 clamping to 200 and capping at 2 pages (400 songs per direction).
+			f.songs = songs
+			f.maxSize = 200
+			f.maxPage = 2
+			f.pageErr = pageErr
+			f.ascSizes = nil
+			f.descCalls = 0
+			if err := l.Scan(ctx); err != nil || l.Size() != 519 {
+				t.Fatalf("pageErr=%v: err=%v size=%d desc=%d", pageErr, err, l.Size(), f.descCalls)
+			}
+			st := l.Status().Last
+			if st.Removed != 1 || st.Skipped != 1 || f.descCalls == 0 {
+				t.Fatalf("pageErr=%v: removed=%d skipped=%d desc=%d", pageErr, st.Removed, st.Skipped, f.descCalls)
+			}
+		}
+	})
+
+	t.Run("still incomplete keeps existing songs and exposes read tracks", func(t *testing.T) {
+		l, _ := newLib(t, nil)
+		// First sync 1 existing track that is absent from the capped read window later.
+		f := &pagedFeiniuRemote{songs: []feiniu.Song{song(8888, "老歌", "甲", "/vol1/1000/音乐/old.flac")}, enableDesc: true}
+		l.Servers = []Server{Feiniu{f}}
+		if err := l.Scan(ctx); err != nil || l.Size() != 1 {
+			t.Fatalf("seed: err=%v size=%d", err, l.Size())
+		}
+
+		// Library now has 900 songs, capped to 200 × 2 pages = 400 per direction (800 total < 900).
+		f.songs = makeSongs(900)
+		f.maxSize = 200
+		f.maxPage = 2
+		f.pageErr = true
+		err := l.Scan(ctx)
+		if err == nil {
+			t.Fatal("expected partial read error")
+		}
+		if got := err.Error(); !strings.Contains(got, "900") || !strings.Contains(got, "800") {
+			t.Fatalf("error should state total and read counts, got: %s", got)
+		}
+		// Existing track was not deleted, and the 800 newly read tracks are immediately usable.
+		if _, ok := l.ByPath("fn:g8888"); !ok {
+			t.Fatal("existing track must not be deleted on incomplete sync")
+		}
+		if _, ok := l.ByPath("fn:g0"); !ok {
+			t.Fatal("forward-read track must be usable immediately")
+		}
+		if _, ok := l.ByPath("fn:g899"); !ok {
+			t.Fatal("tail-read track must be usable immediately")
+		}
+		if l.Size() != 801 {
+			t.Fatalf("expected 801 usable tracks (1 kept + 800 read), got %d", l.Size())
+		}
+	})
 }

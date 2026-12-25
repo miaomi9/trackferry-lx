@@ -20,6 +20,7 @@ func write(t *testing.T, body string) string {
 }
 
 func TestMissingFileUsesDefaults(t *testing.T) {
+	t.Parallel()
 	cfg, err := Load(filepath.Join(t.TempDir(), "nope.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -30,6 +31,7 @@ func TestMissingFileUsesDefaults(t *testing.T) {
 }
 
 func TestLegacyDevicesListIsIgnored(t *testing.T) {
+	t.Parallel()
 	cfg, err := Load(write(t, "devices:\n  - alias: study\n    mode: takeover\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -40,6 +42,7 @@ func TestLegacyDevicesListIsIgnored(t *testing.T) {
 }
 
 func TestValidationErrors(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"bad listen":      "listen: localhost\n",
 		"port range":      "listen: ':70000'\n",
@@ -57,6 +60,7 @@ func TestValidationErrors(t *testing.T) {
 }
 
 func TestListenPort(t *testing.T) {
+	t.Parallel()
 	if p, err := ListenPort("0.0.0.0:8080"); err != nil || p != 8080 {
 		t.Fatalf("got %d, %v", p, err)
 	}
@@ -83,6 +87,7 @@ func TestEnvironmentWins(t *testing.T) {
 }
 
 func TestTakeoverAllowedMatchesAliasOrStableName(t *testing.T) {
+	t.Parallel()
 	c := Config{TakeoverSpeakers: []string{"Redmi小爱触屏音箱8"}}
 	if !c.TakeoverAllowed("Redmi小爱触屏音箱8", "") {
 		t.Fatal("alias-only speaker was not released")
@@ -96,6 +101,7 @@ func TestTakeoverAllowedMatchesAliasOrStableName(t *testing.T) {
 }
 
 func TestLocalURL(t *testing.T) {
+	t.Parallel()
 	for listen, want := range map[string]string{
 		":18561":             "http://127.0.0.1:18561",
 		"0.0.0.0:18561":      "http://127.0.0.1:18561",
@@ -110,6 +116,7 @@ func TestLocalURL(t *testing.T) {
 }
 
 func TestHolidayURLNeedsYearPlaceholder(t *testing.T) {
+	t.Parallel()
 	for url, ok := range map[string]bool{
 		"":                                   true,
 		"https://example.com/hc/{year}.json": true,
@@ -125,6 +132,7 @@ func TestHolidayURLNeedsYearPlaceholder(t *testing.T) {
 }
 
 func TestListenNetwork(t *testing.T) {
+	t.Parallel()
 	for addr, want := range map[string]string{
 		"0.0.0.0:18561": "tcp4",
 		"[::]:18561":    "tcp",
@@ -140,6 +148,7 @@ func TestListenNetwork(t *testing.T) {
 
 // 0.0.0.0 must not answer on IPv6: that is what kept a NAS's ports open to the internet.
 func TestListenIPv4OnlyHasNoIPv6(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen(ListenNetwork("0.0.0.0:0"), "0.0.0.0:0")
 	if err != nil {
 		t.Fatal(err)

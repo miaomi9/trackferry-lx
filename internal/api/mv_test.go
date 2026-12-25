@@ -140,6 +140,7 @@ func squeeze(w *httptest.ResponseRecorder) string {
 }
 
 func TestMVReading(t *testing.T) {
+	t.Parallel()
 	f := newMV(t)
 	h := f.Handler()
 	for _, d := range f.doors() {
@@ -215,6 +216,7 @@ func TestMVReading(t *testing.T) {
 }
 
 func TestMVFolderLogCount(t *testing.T) {
+	t.Parallel()
 	f := newMV(t)
 	var buf bytes.Buffer
 	f.Log = slog.New(slog.NewJSONHandler(&buf, nil))
@@ -248,6 +250,7 @@ func TestMVFolderLogCount(t *testing.T) {
 }
 
 func TestMVChanges(t *testing.T) {
+	t.Parallel()
 	f := newMV(t)
 	h := f.Handler()
 	admin := http.Header{"Authorization": {"Bearer " + f.admin}}
@@ -329,6 +332,7 @@ func TestMVChanges(t *testing.T) {
 
 // 原生端的管理接口：管理员设备令牌能用，普通成员 403，字段和网页一致。
 func TestMVClientAdminEndpoints(t *testing.T) {
+	t.Parallel()
 	f := newMV(t)
 	ctx := t.Context()
 	adminUser, err := f.Store.AdminUser(ctx)
@@ -507,6 +511,7 @@ func TestMVKeepsToOneLogin(t *testing.T) {
 
 // 文件在扫描之后没了：说明白，不是 500。
 func TestMVFileGone(t *testing.T) {
+	t.Parallel()
 	f := newMV(t)
 	h, d := f.Handler(), f.doors()[0]
 	if err := os.Remove(filepath.Join(f.root, "歌手甲 - 远山.mp4")); err != nil {
@@ -519,6 +524,7 @@ func TestMVFileGone(t *testing.T) {
 
 // 很多人开着 MV、有的还暂停着，音箱照样马上取到歌：两边没有共用的名额和锁。
 func TestMVDoesNotHoldUpSpeakers(t *testing.T) {
+	t.Parallel()
 	f := newMV(t)
 	f.Stream = stream.New("http://nas", f.root)
 	srv := httptest.NewServer(f.Handler())
@@ -586,6 +592,7 @@ func (b *blockingMVServer) Rows(ctx context.Context, page, _ int) ([]library.Row
 
 // /api/mv/folders 的 scanning 字段：扫描中为 true，扫完（有视频、无视频）或中止后不再为 true。
 func TestMVFoldersScanning(t *testing.T) {
+	t.Parallel()
 	f := newMV(t)
 	srv := &blockingMVServer{}
 	f.Library.Servers = []library.Server{srv}

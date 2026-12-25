@@ -43,6 +43,7 @@ func song(id int, title, artist, file string) feiniu.Song {
 }
 
 func TestRemoteReplacesFiles(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, map[string][]byte{"a/甲 - 旧歌.mp3": id3("旧歌", "甲")})
 	if err := l.Scan(ctx); err != nil || l.Size() != 1 {
@@ -81,6 +82,7 @@ func TestRemoteReplacesFiles(t *testing.T) {
 }
 
 func TestUnchangedSyncWritesNothingAndCutShortSyncHeals(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, nil)
 	f := &fakeRemote{linked: true}
@@ -113,6 +115,7 @@ func TestUnchangedSyncWritesNothingAndCutShortSyncHeals(t *testing.T) {
 
 // A 飞牛 song left out says why; one without a title comes in under its file's name.
 func TestRemoteSaysWhyASongIsLeftOut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, nil)
 	cue := song(1, "第一轨", "甲", "/vol1/1000/音乐/专辑.flac")
@@ -144,6 +147,7 @@ func TestRemoteSaysWhyASongIsLeftOut(t *testing.T) {
 // brings back the same rows, IDs and all. Only logging out drops them, and the folder scan in
 // between never touches them.
 func TestFeiniuOffKeepsItsSongs(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, map[string][]byte{"a/甲 - 本地.mp3": id3("本地", "甲")})
 	f := &fakeRemote{linked: true, songs: []feiniu.Song{song(1, "一", "乙", "/vol1/1000/音乐/x.flac"), song(2, "二", "乙", "/vol1/1000/音乐/x.flac")}, total: 2}
@@ -295,6 +299,7 @@ func makeSongs(n int) []feiniu.Song {
 }
 
 func TestFeiniuAdaptivePaging(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("honors 1000", func(t *testing.T) {
@@ -407,6 +412,7 @@ func TestFeiniuAdaptivePaging(t *testing.T) {
 }
 
 func TestFeiniuTailBackfillAndPartialRead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("tail backfill finishes sync after page cap", func(t *testing.T) {

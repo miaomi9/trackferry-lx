@@ -15,6 +15,7 @@ import (
 // The fnOS settings once wrote an empty music folder whenever any other setting was saved,
 // and the start after it took that as a new folder and dropped the one set on the page.
 func TestDeployMusicDirKeepsThePageFolder(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -38,6 +39,7 @@ func TestDeployMusicDirKeepsThePageFolder(t *testing.T) {
 }
 
 func TestFnosMVDirWizardScripts(t *testing.T) {
+	t.Parallel()
 	fnosDir, err := filepath.Abs(filepath.Join("..", "..", "fnos-app"))
 	if err != nil {
 		t.Fatal(err)

@@ -61,6 +61,7 @@ func fakeNavidrome(t *testing.T, starred *[]string) *httptest.Server {
 }
 
 func TestNavidrome(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var starred []string
 	srv := fakeNavidrome(t, &starred)
@@ -117,6 +118,7 @@ func TestNavidrome(t *testing.T) {
 }
 
 func TestNavidromeWrongPassword(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Wrong username or password"}}}`)
 	}))
@@ -209,6 +211,7 @@ func (f *fakeJellyfin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestJellyfin(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := &fakeJellyfin{}
 	srv := httptest.NewServer(f)
@@ -254,6 +257,7 @@ func TestJellyfin(t *testing.T) {
 }
 
 func TestEmby(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := &fakeJellyfin{emby: true}
 	srv := httptest.NewServer(f)
@@ -281,6 +285,7 @@ func TestEmby(t *testing.T) {
 }
 
 func TestJellyfinKey(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := &fakeJellyfin{}
 	srv := httptest.NewServer(f)
@@ -318,6 +323,7 @@ func TestJellyfinKey(t *testing.T) {
 
 // The servers' 416 tells the player that the song ends there. Other refusals stay errors.
 func TestServersTellWhereTheSongEnds(t *testing.T) {
+	t.Parallel()
 	code := http.StatusRequestedRangeNotSatisfiable
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")

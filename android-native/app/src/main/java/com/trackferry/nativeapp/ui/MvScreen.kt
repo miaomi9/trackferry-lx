@@ -1469,6 +1469,8 @@ private fun MvPortraitDeck(
     val maxDeckWidth = DesignTokens.Layout.folderListMaxDp + DesignTokens.Layout.announceRowDp
     val comments = talkState.items
     val hasTalkArea = on && talkState.status == TalkLoadStatus.Ready && comments.isNotEmpty() && showComments
+    val titlePadStart = maxOf(DesignTokens.Layout.gutterDp, safeStart)
+    val titlePadEnd = maxOf(DesignTokens.Layout.gutterDp, safeEnd)
 
     Column(
         modifier = Modifier
@@ -1476,8 +1478,8 @@ private fun MvPortraitDeck(
             .widthIn(max = maxDeckWidth)
             .fillMaxWidth()
             .padding(
-                start = maxOf(DesignTokens.Layout.gutterDp, safeStart),
-                end = maxOf(DesignTokens.Layout.gutterDp, safeEnd),
+                start = titlePadStart,
+                end = titlePadEnd,
                 bottom = metrics.bottomPad,
             ),
     ) {
@@ -1493,6 +1495,8 @@ private fun MvPortraitDeck(
                 .then(
                     if (hasTalkArea) {
                         Modifier.drawBehind {
+                            val startPadPx = titlePadStart.toPx()
+                            val endPadPx = titlePadEnd.toPx()
                             drawRect(
                                 brush = Brush.verticalGradient(
                                     0.00f to Color.Transparent,
@@ -1500,6 +1504,8 @@ private fun MvPortraitDeck(
                                     0.78f to palette.bg.copy(alpha = 0.42f),
                                     1.00f to Color.Transparent,
                                 ),
+                                topLeft = Offset(-startPadPx, 0f),
+                                size = Size(size.width + startPadPx + endPadPx, size.height),
                             )
                         }
                     } else Modifier

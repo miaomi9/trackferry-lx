@@ -664,9 +664,10 @@ async function broken() {
   try {
     const r = await fetch(url(x), { headers: { Range: 'bytes=0-1' }, credentials: 'same-origin' });
     if (!r.ok) {
-      let body: { message?: string } | null = null;
+      let body: { error?: string; message?: string } | null = null;
       try { body = await r.json(); } catch { /* 非 JSON 多为反代或网关异常 */ }
       if (r.status === 401) { why = body?.message || '登录已过期，请重新登录'; stop = true; }
+      else if (body?.error === 'source_unavailable') why = body.message ?? why; // 只是这一家音源不通，后面的歌多半能放：照常跳过，连着几首都这样才停
       else if (r.status === 429 || r.status === 503 || r.status === 504 || (r.status >= 500 && !body?.message)) {
         why = body?.message || '连不上 TrackFerry';
         stop = true;

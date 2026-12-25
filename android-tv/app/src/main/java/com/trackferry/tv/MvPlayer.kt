@@ -221,7 +221,7 @@ internal class ExoVideo(context: Context, private val show: MvShow, item: MvItem
         override fun isCommandAvailable(command: Int) = more.contains(command) || super.isCommandAvailable(command)
         override fun seekToNext() = say { next() }
         override fun seekToPrevious() = player.seekTo(0)
-        override fun stop() = say { close() }
+        override fun stop() = pause() // 关掉 MV 的话歌会接着响
         // 离开前台后还收得到这些键，由 MvShow 决定理不理
         override fun play() = say { hold(true) }
         override fun pause() = say { hold(false) }

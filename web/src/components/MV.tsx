@@ -402,7 +402,9 @@ function useKeys(song: MVSong, video: HTMLVideoElement, playing: boolean, mine: 
     const was = ms.metadata, art = coverURL(song.cover, 600);
     const meta = ms.metadata = new MediaMetadata({ title: song.title, artist: singer(song.artist), album: 'MV', artwork: art ? [{ src: new URL(art, location.href).href, sizes: '600x600' }] : [] });
     set('play', () => { show?.leave?.want(true); void video.play().catch(() => {}); });
-    set('pause', () => { show?.leave?.want(false); video.pause(); });
+    const pause = () => { show?.leave?.want(false); video.pause(); };
+    set('pause', pause);
+    set('stop', pause); // 不能关掉 MV：关掉后歌会接着响
     set('seekto', (d) => { if (d.seekTime !== undefined) video.currentTime = d.seekTime; });
     set('previoustrack', () => { video.currentTime = 0; });
     set('nexttrack', () => { // 关掉 MV，放下一首
@@ -411,7 +413,6 @@ function useKeys(song: MVSong, video: HTMLVideoElement, playing: boolean, mine: 
       close('away');
       if (p && (p.track !== song.id || p.count > 1)) here.next();
     });
-    set('stop', () => close());
     return () => {
       if (ms.metadata === meta) ms.metadata = was;
       songKeys();

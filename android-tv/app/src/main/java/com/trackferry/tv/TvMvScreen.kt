@@ -191,7 +191,6 @@ internal fun TvMvScreen(show: MvShow, nas: NasConnection?) {
                     MvDo.Show -> go(MvMode.Buttons)
                     MvDo.Hide -> go(MvMode.Stage)
                     MvDo.Next -> show.next()
-                    MvDo.Close -> show.close()
                     MvDo.SongToggle -> show.songHold(null)
                     MvDo.SongPlay -> show.songHold(true)
                     MvDo.SongPause -> show.songHold(false)

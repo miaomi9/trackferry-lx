@@ -381,7 +381,7 @@ internal class MvShow(
 /** Stage：只有画面；Buttons：按钮打开着；Pick：在挑另一个视频；Notice：停下来说原因。 */
 internal enum class MvMode { Stage, Buttons, Pick, Notice }
 /** Pass 交给焦点自己走；None 是吃掉不做事，不让它漏给后面的歌。 */
-internal enum class MvDo { Pass, None, Toggle, Play, Pause, Rewind, Forward, Restart, Show, Hide, Next, Close, SongToggle, SongPlay, SongPause }
+internal enum class MvDo { Pass, None, Toggle, Play, Pause, Rewind, Forward, Restart, Show, Hide, Next, SongToggle, SongPlay, SongPause }
 
 /**
  * 现在是哪一种。画面出来之前按钮一直在，焦点有看得见的地方落；出来以后没打开过按钮就只剩画面。
@@ -410,8 +410,7 @@ internal fun mvKey(code: Int, mode: MvMode, down: Boolean, repeat: Int = 0): MvD
     when (code) {
         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> return once(MvDo.Toggle)
         KeyEvent.KEYCODE_MEDIA_PLAY -> return once(MvDo.Play)
-        KeyEvent.KEYCODE_MEDIA_PAUSE -> return once(MvDo.Pause)
-        KeyEvent.KEYCODE_MEDIA_STOP -> return lift(MvDo.Close)
+        KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> return once(MvDo.Pause) // 停止不能关掉 MV：关掉后歌会接着响
         KeyEvent.KEYCODE_MEDIA_NEXT -> return lift(MvDo.Next)
         KeyEvent.KEYCODE_MEDIA_PREVIOUS -> return once(MvDo.Restart)
         KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD, KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD -> return if (down) MvDo.Rewind else MvDo.None

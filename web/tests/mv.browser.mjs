@@ -470,6 +470,26 @@ const checks = {
     await t.page.waitForFunction(() => navigator.mediaSession.playbackState === 'playing');
     await t.close();
   },
+  async 停止键只停住MV不放歌() {
+    const t = await open('#/home');
+    await playSong(t.page);
+    await tag(t.page, 1).click();
+    await t.page.locator('.mv[data-phase=on]').waitFor();
+    await t.video('!v.paused && v.currentTime > .1');
+    await press(t.page, 'stop');
+    await t.video('v.paused');
+    await t.page.waitForTimeout(500);
+    assert.equal(await t.page.locator('.mv[data-phase=on]').count(), 1, 'MV 还开着');
+    assert.equal((await audio(t.page)).paused, true, '按了停止，歌不能响起来');
+    await press(t.page, 'play');
+    await t.video('!v.paused');
+    await press(t.page, 'stop');
+    await t.page.locator('.mv-x').click();
+    await closed(t.page);
+    await t.page.waitForTimeout(300);
+    assert.equal((await audio(t.page)).paused, true, '和按暂停一样，关掉后也不自己响');
+    await t.close();
+  },
   async 切到后台键还给歌小窗除外() {
     const t = await open('#/home');
     await playSong(t.page);

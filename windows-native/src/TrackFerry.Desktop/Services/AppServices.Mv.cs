@@ -133,9 +133,10 @@ public sealed partial class AppServices
 
     public Task NextTrackAsync() => MvTakes(Mv.Skip) ? Task.CompletedTask : PlaybackStore.NextAsync();
     public Task PreviousTrackAsync() => MvTakes(() => Mv.SeekTo(0)) ? Task.CompletedTask : PlaybackStore.PreviousAsync();
+    /// <summary>看 MV 时停止键当暂停：关掉 MV 的话歌会接着响。</summary>
     public Task StopPlaybackAsync()
     {
-        if (MvTakes(Mv.Close)) return Task.CompletedTask;
+        if (MvTakes(Mv.Pause)) return Task.CompletedTask;
         if (Mv.Show is not null) OnUi(() => Mv.SongKey(play: false));
         return PlaybackStore.StopAsync();
     }

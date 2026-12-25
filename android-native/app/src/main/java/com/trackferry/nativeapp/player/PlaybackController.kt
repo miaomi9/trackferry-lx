@@ -1450,6 +1450,20 @@ class PlaybackController(
             store.dropLocalSession()
             localPlaylistBeforeRemote = null
             listening.forgetQueue()
+            // 本机播放器里还留着切去音箱/电视前暂停的旧歌，一并清掉，切回本机不带上旧进度；
+            // 只动本机播放器，不停远端、不清远端队列、不停远端同步，也不动远端在用的播放列表记号
+            scope.launch {
+                cancelPendingRecovery()
+                playRequest++
+                loadJob?.cancel()
+                activeTrackId = null
+                isUsingSandboxSynth = false
+                player?.run {
+                    stop()
+                    clearMediaItems()
+                }
+                pushWidgetState(force = true)
+            }
         }
     }
 

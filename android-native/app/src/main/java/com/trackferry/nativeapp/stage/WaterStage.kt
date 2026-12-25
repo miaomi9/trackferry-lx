@@ -380,9 +380,9 @@ fun WaterStageBackground(
         var shownKey: String? = null
         var shownToken: String? = null
         // 同网页 water.ts：过渡没结束时只记下最新的那张，等这次过渡完再切，不硬跳
-        snapshotFlow { latestPicture.key to latestToken }.collect { (key, tok) ->
+        snapshotFlow { latestPicture to latestToken }.collect { (want, tok) ->
+            val key = want.key
             if (key == shownKey && tok == shownToken) return@collect
-            val want = latestPicture
             val next = WaterFields.load(context.applicationContext, want, tok)
             shownKey = key
             shownToken = tok
@@ -395,9 +395,10 @@ fun WaterStageBackground(
             }
             val first = fields.to === PlainWater
             if (!first && useAgsl) {
-                fields = WaterFieldPair(fields.to, next)
                 mix.snapTo(0f)
+                fields = WaterFieldPair(fields.to, next)
                 mix.animateTo(1f, tween(1700, easing = LinearEasing))
+                fields = WaterFieldPair(next, next)
             } else {
                 // 省电档和旧系统不渐变，直接换上，不空跑 1.7 秒动画
                 mix.snapTo(1f)

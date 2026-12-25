@@ -488,6 +488,11 @@ func serve() error {
 	}
 	streams.SetMusicDir(musicDir)
 	lib := library.New(musicDir, st, log)
+	if cfg.MVDir != "" {
+		if err := lib.SetDeployMVDir(cfg.MVDir); err != nil {
+			log.Warn("MV　启动时指定的 MV 文件夹没有使用", "目录", cfg.MVDir, "原因", err)
+		}
+	}
 	if err := lib.LoadExtraFolders(ctx); err != nil {
 		log.Warn("曲库　另加的音乐文件夹没有读上", "原因", err)
 	}

@@ -24,7 +24,7 @@ func TestMissingFileUsesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Listen != ":18561" || cfg.DataDir != "/data" || cfg.MusicDir != "/music" {
+	if cfg.Listen != ":18561" || cfg.DataDir != "/data" || cfg.MusicDir != "/music" || cfg.MVDir != "" {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 }
@@ -65,13 +65,14 @@ func TestListenPort(t *testing.T) {
 func TestEnvironmentWins(t *testing.T) {
 	t.Setenv("TRACKFERRY_URL", "http://192.0.2.1:18561/")
 	t.Setenv("TRACKFERRY_FEINIU_URL", "https://[fd00::1]:8443/music")
+	t.Setenv("TRACKFERRY_MV_DIR", "/mv")
 	t.Setenv("TRACKFERRY_TAKEOVER", "书房，客厅, ")
 	t.Setenv("TRACKFERRY_UPDATE_CHECK", "off")
 	cfg, err := Load(write(t, "public_base_url: http://192.0.2.9:1\nfeiniu_url: https://nas:5667\ntakeover_speakers: [\"*\"]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.PublicBaseURL != "http://192.0.2.1:18561" || cfg.FeiniuURL != "https://[fd00::1]:8443/music" ||
+	if cfg.PublicBaseURL != "http://192.0.2.1:18561" || cfg.FeiniuURL != "https://[fd00::1]:8443/music" || cfg.MVDir != "/mv" ||
 		len(cfg.TakeoverSpeakers) != 2 || cfg.TakeoverAllowed("主卧") || !cfg.TakeoverAllowed("书房音箱") || cfg.UpdateCheck {
 		t.Fatalf("%+v", cfg)
 	}

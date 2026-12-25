@@ -908,3 +908,42 @@ func TestMVScanningStopsOnErrorAndEmpty(t *testing.T) {
 		t.Fatal("扫完为空后不应处于 scanning")
 	}
 }
+
+func TestDeployMVDir(t *testing.T) {
+	ctx := t.Context()
+	clip := mp4(200, "avc1", "mp4a", 1920, 1080)
+	l, _ := newLib(t, map[string][]byte{"歌/a.flac": flac("远山", "歌手甲", 200)})
+	scan(t, l, 1)
+	// 老用户没设 TRACKFERRY_MV_DIR：列表为空、行为不变。
+	if added, _, err := l.MVFolders(ctx); err != nil || len(added) != 0 {
+		t.Fatalf("未设置时不应有 MV 文件夹：%v %+v", err, added)
+	}
+	// 目录不存在时报错且不启用，不影响已有状态。
+	if err := l.SetDeployMVDir(filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Fatal("不存在的目录不应生效")
+	}
+	// 填了有效目录后生效，并标明 deploy；网页另加、移除其他目录互不影响。
+	deployDir := filepath.Join(t.TempDir(), "install-mv")
+	put(t, deployDir, "歌手甲 - 远山.mp4", clip)
+	if err := l.SetDeployMVDir(deployDir); err != nil {
+		t.Fatal(err)
+	}
+	scan(t, l, 1)
+	wantMV(t, l, "歌/a.flac", "歌手甲 - 远山")
+	added, _, err := l.MVFolders(ctx)
+	if err != nil || len(added) != 1 || added[0].Dir != deployDir || !added[0].Deploy || added[0].Videos != 1 {
+		t.Fatalf("安装指定的 MV 文件夹返回不对：%v %+v", err, added)
+	}
+	extraDir := filepath.Join(t.TempDir(), "web-mv")
+	put(t, extraDir, "歌手甲 - 远山 4K.mkv", mkv(200))
+	if covered, err := l.SetMVFolders(ctx, []string{deployDir, extraDir}); err != nil || len(covered) != 1 || covered[0] != deployDir {
+		t.Fatalf("重复提交安装目录应标为 covered：%v %+v", err, covered)
+	}
+	scan(t, l, 1)
+	wantMV(t, l, "歌/a.flac", "歌手甲 - 远山", "歌手甲 - 远山 4K")
+	if _, err := l.SetMVFolders(ctx, []string{}); err != nil {
+		t.Fatal(err)
+	}
+	scan(t, l, 1)
+	wantMV(t, l, "歌/a.flac", "歌手甲 - 远山")
+}

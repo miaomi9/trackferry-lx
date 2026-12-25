@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -1560,8 +1561,10 @@ fun SaySubPage(
                         ) {
                             activeWay.parts.forEach { part ->
                                 Column(
-                                    horizontalAlignment = Alignment.Start,
-                                    modifier = Modifier.padding(horizontal = DesignTokens.Layout.dockCapsulePaddingDp / 2),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .width(IntrinsicSize.Max)
+                                        .padding(horizontal = DesignTokens.Layout.dockCapsulePaddingDp / 2),
                                 ) {
                                     Text(
                                         text = part.text,
@@ -1571,18 +1574,20 @@ fun SaySubPage(
                                         fontWeight = FontWeight(480),
                                     )
                                     if (part.role != null) {
-                                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                                        Spacer(Modifier.height(DesignTokens.Layout.spaceXlDp))
                                         Box(
                                             modifier = Modifier
-                                                .width(DesignTokens.Layout.nowBarCoverSizeDp)
+                                                .fillMaxWidth()
+                                                .padding(horizontal = DesignTokens.Layout.space2xsDp)
                                                 .height(DesignTokens.Glass.borderWidth * 1.8f)
                                                 .background(palette.ink3),
                                         )
-                                        Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
+                                        Spacer(Modifier.height(DesignTokens.Layout.spaceMdDp))
                                         Text(
                                             text = part.role,
                                             color = palette.ink3,
                                             fontSize = DesignTokens.TypeSize.caption,
+                                            textAlign = TextAlign.Center,
                                         )
                                     }
                                 }

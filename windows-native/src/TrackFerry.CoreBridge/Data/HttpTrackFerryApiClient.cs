@@ -158,6 +158,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         _bearerToken = string.IsNullOrWhiteSpace(bearerToken) ? null : bearerToken.Trim();
         Interlocked.Exchange(ref _revocationNotified, 0);
         _mvAdminSupported = null;
+        _mvAdminCheckedAt = DateTimeOffset.MinValue;
     }
 
     /// <summary>

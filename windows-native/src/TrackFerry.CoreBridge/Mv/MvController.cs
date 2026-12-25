@@ -277,8 +277,9 @@ public sealed class MvController(IMvHost host)
             return;
         }
         var trackId = before.Track.Id;
+        var run = _run;
         var can = await host.AbilityAsync();
-        if (_show is null || _show.Track.Id != trackId) return;
+        if (run != _run || _show is null || _show.Track.Id != trackId) return;
         var current = _show.Item;
         var same = current is not null ? items.FirstOrDefault(x => x.Id == current.Id) : null;
         var next = same is not null && MvRules.Verdict(same, can).Fit != MvFit.No ? same : MvRules.Choose(items, can);

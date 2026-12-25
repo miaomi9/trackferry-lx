@@ -23,7 +23,7 @@ const songs = [1, 2, 3].map((id) => ({ id, title: `虚构歌曲${id}`, artist: '
 const talk = { on: true, matched: 'original', total: 4321, more: false, items: ['第一条虚构热评', '这一条特别长，'.repeat(24), '第三条', '第四条虚构热评', '第五条'].map((text, i) => ({ id: i + 1, user: `听众${i + 1}`, text, likes: 100 * i, at: Date.UTC(2020, 1, 1) })) };
 const fresh = () => ({
   mvs: { 1: [mv(11)], 2: [mv(21, { video: 'hevc', audio: 'ac3', container: 'mkv' })] },
-  old: false, gone: false, stopFails: false, stopDelay: 0, playDelay: 0, infoDelay: 0, noNext: false, runs: [], tv: null, session, folders: { folders: [], auto: [] }, calls: [], asked: [],
+  old: false, gone: false, stopFails: false, stopDelay: 0, playDelay: 0, infoDelay: 0, noNext: false, talkFails: false, runs: [], tv: null, session, folders: { folders: [], auto: [] }, calls: [], asked: [],
   nas: Object.assign(new NAS(), { library: songs.length, names: Object.fromEntries(songs.map((x) => [x.id, x])) }), // 本机的播放列表存在这里
 });
 const session = { authenticated: true, user: { id: 1, name: '测试', role: 'admin' }, server_id: 'fake', experience: { mode: 'home_control', policy: 'switchable', can_change_mode: true }, can: { settings: true, alarm_devices: '*', manage_lists: 'all' }, build: { version: 'test', commit: 'test' } };
@@ -66,7 +66,10 @@ const server = http.createServer(async (req, res) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') state.calls.push([req.method, p, body]);
   else state.asked.push(p);
   if (p === '/api/here/audio') return bytes(req, res, wav, 'audio/wav');
-  if (p === '/api/comments' && state.talk) return json(state.talk);
+  if (p === '/api/comments') {
+    if (state.talkFails) return json({ error: 'internal', message: '暂时取不到' }, 500);
+    if (state.talk) return json(state.talk);
+  }
   if (p.startsWith('/api/mv')) {
     if (state.old) return json({ error: 'not_found', message: '没有这个接口' }, 404);
     const [, track, stream] = /^\/api\/mv\/(\d+)(\/stream)?$/.exec(p) ?? [], items = state.mvs[track] ?? [];
@@ -489,6 +492,22 @@ const checks = {
     await t.page.waitForTimeout(300);
     assert.equal((await audio(t.page)).paused, true, '和按暂停一样，关掉后也不自己响');
     await t.close();
+    // 还没放到时按停止：缓冲完不自动播，关掉后歌也不自己响，本机列表还在
+    state = { ...fresh(), infoDelay: 500 };
+    const t2 = await open('#/home');
+    await playSong(t2.page);
+    await tag(t2.page, 1).evaluate((b) => b.click());
+    await t2.page.locator('.mv[data-phase=opening]').waitFor();
+    await press(t2.page, 'stop');
+    await t2.page.locator('.mv[data-phase=on]').waitFor();
+    await t2.page.waitForTimeout(200);
+    assert.equal(await t2.page.evaluate(() => document.querySelector('.mv-video video').paused), true, '缓冲完不自动播');
+    await t2.page.getByRole('button', { name: '关闭 MV' }).click();
+    await closed(t2.page);
+    await t2.page.waitForTimeout(300);
+    assert.equal((await audio(t2.page)).paused, true, '关掉后歌不响');
+    assert.equal(await t2.page.locator('.words h1').textContent(), '虚构歌曲1', '本机列表没被清空');
+    await t2.close();
   },
   async 切到后台键还给歌小窗除外() {
     const t = await open('#/home');
@@ -1072,6 +1091,26 @@ const checks = {
       assert.equal(await btn.getAttribute('aria-label'), label);
       await close();
     }
+  },
+  async 热评失败后点一下再试() {
+    state = { ...fresh(), talk, talkFails: true };
+    const { page, video, close } = await open('#/library/tracks', phoneOn);
+    await tag(page, 1).tap();
+    await video('!v.paused && v.currentTime > .1');
+    const btn = page.locator('.mv .foot-talk');
+    await page.waitForFunction(() => document.querySelector('.mv .foot-talk')?.dataset.talk === 'failed');
+    assert.equal(await btn.getAttribute('aria-label'), '热评没取到，点一下再试');
+    assert.equal(await btn.getAttribute('title'), '热评没取到，点一下再试');
+    assert.equal(await btn.getAttribute('aria-disabled'), null);
+    assert.equal((await btn.innerText()).trim(), '热评');
+    assert.equal(await page.locator('.mv .bubbles').count(), 0);
+    state.talkFails = false;
+    await btn.tap();
+    await page.waitForFunction(() => document.querySelector('.mv .foot-talk')?.dataset.talk === 'loading');
+    await page.waitForFunction(() => document.querySelector('.mv .foot-talk')?.dataset.talk === 'ready');
+    await page.locator('.mv .bub').first().waitFor();
+    assert.equal(await btn.getAttribute('aria-label'), '收起热评气泡');
+    await close();
   },
   async 减少动态效果时弹幕不飘() {
     state.talk = talk;
@@ -1806,6 +1845,7 @@ const checks = {
         const t = await openShape(vw, vh, { phone: true, size: { width, height } });
         const m = await measure(t.page);
         assert.equal(m.hasToggle, true, `${width}×${height} ${label} 底栏有铺满切换`);
+        assert.equal(await t.page.locator('.mv-acts .mv-fit').getAttribute('aria-pressed'), null, '铺满按钮不带 aria-pressed');
         assert.equal(m.deckOverflow, false, `${width}×${height} ${label} 底栏不溢出`);
         if (label === '16:9') {
           assert.equal(m.crop, true, `${width}×${height} 16:9 默认铺满`);
@@ -1854,6 +1894,39 @@ const checks = {
         await t.close();
       }
     }
+  },
+  async 电脑拉矮窗口不裁切不出现铺满() {
+    state = { ...fresh(), talk };
+    const measure = (page) => page.evaluate(() => {
+      const f = document.querySelector('.mv-frame').getBoundingClientRect();
+      return {
+        crop: document.querySelector('.mv').classList.contains('mv-crop'),
+        fit: getComputedStyle(document.querySelector('.mv-video video')).objectFit,
+        toggle: !!document.querySelector('.mv-acts .mv-fit'),
+        width: f.width,
+        touch: matchMedia('(pointer: coarse)').matches,
+      };
+    });
+    const t = await open('#/library/tracks', { size: { width: 1000, height: 450 } });
+    await tag(t.page, 1).click();
+    await t.video('!v.paused && v.currentTime > .1');
+    const m = await measure(t.page);
+    assert.equal(m.crop, false, '电脑拉矮不裁切');
+    assert.equal(m.fit, 'contain');
+    assert.equal(m.toggle, false, '不出现铺满按钮');
+    assert.ok(m.width < 1000, '画面按自身比例显示');
+    await t.close();
+    // 平板横放是触屏但高度超过手机范围：仍按完整画面，不出现铺满按钮
+    state = { ...fresh(), talk };
+    const tablet = await open('#/library/tracks', { phone: true, size: { width: 1180, height: 820 } });
+    await tag(tablet.page, 1).tap();
+    await tablet.video('!v.paused && v.currentTime > .1');
+    const p = await measure(tablet.page);
+    assert.equal(p.touch, true, '平板是触屏');
+    assert.equal(p.crop, false, '平板默认完整画面');
+    assert.equal(p.fit, 'contain');
+    assert.equal(p.toggle, false, '平板不出现铺满按钮');
+    await tablet.close();
   },
   async 按钮第一帧就在且位置不跳() {
     const snap = (page) => page.evaluate(() => {

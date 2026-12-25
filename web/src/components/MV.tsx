@@ -430,14 +430,30 @@ function Glow({ video, water = false, sky = false }: { video: HTMLVideoElement; 
 }
 
 const setKey = (a: MediaSessionAction, f: MediaSessionActionHandler | null) => { try { navigator.mediaSession?.setActionHandler(a, f); } catch { /* 这个浏览器没有 */ } };
-/** 播放、暂停键归歌。MV 还开着时也记下按的是哪个，关掉后照着办；还没开始放的 MV 跟着停。 */
+/** 播放、暂停、停止键归歌。MV 还开着时也记下按的是哪个，关掉后照着办；还没开始放的 MV 跟着停。 */
 function songKeys() {
+  const hold = () => { show?.leave?.want(false); show?.video.pause(); if (hereNow().on) here.toggle(); };
   setKey('play', () => { show?.leave?.want(true); if (!hereNow().on) here.toggle(); });
-  setKey('pause', () => { show?.leave?.want(false); show?.video.pause(); if (hereNow().on) here.toggle(); });
+  setKey('pause', hold);
+  setKey('stop', hold);
+}
+/** 把媒体键还给歌，MV 关掉后照旧。 */
+function hereKeys() {
+  setKey('play', () => { if (!hereNow().on) here.toggle(); });
+  setKey('pause', () => { if (hereNow().on) here.toggle(); });
+  setKey('seekto', (d) => { if (d.seekTime !== undefined) here.seek(d.seekTime * 1000); });
+  setKey('previoustrack', here.previous);
+  setKey('nexttrack', here.next);
+  setKey('stop', here.stop);
 }
 /** 耳机和键盘上的播放键、锁屏信息，MV 真能放的时候归 MV，其余都还给歌。 */
 function useKeys(song: MVSong, video: HTMLVideoElement, playing: boolean, mine: boolean) {
-  useEffect(songKeys, []);
+  const alive = useRef(true);
+  useEffect(() => {
+    songKeys();
+    alive.current = true;
+    return () => { alive.current = false; hereKeys(); };
+  }, []);
   useEffect(() => {
     const ms = navigator.mediaSession;
     if (!ms || !mine) return;
@@ -458,11 +474,12 @@ function useKeys(song: MVSong, video: HTMLVideoElement, playing: boolean, mine: 
     });
     return () => {
       if (ms.metadata === meta) ms.metadata = was;
-      songKeys();
-      set('seekto', (d) => { if (d.seekTime !== undefined) here.seek(d.seekTime * 1000); });
-      set('previoustrack', here.previous);
-      set('nexttrack', here.next);
-      set('stop', here.stop);
+      if (alive.current) {
+        songKeys();
+        set('seekto', (d) => { if (d.seekTime !== undefined) here.seek(d.seekTime * 1000); });
+        set('previoustrack', here.previous);
+        set('nexttrack', here.next);
+      } else hereKeys();
       ms.playbackState = hereNow().on ? 'playing' : hereSong(hereNow()) ? 'paused' : 'none';
     };
   }, [song, video, mine]);
@@ -489,7 +506,7 @@ function Screen({ s }: { s: Showing }) {
   const [lain, setLain] = useState(false);
   const portrait = useUpright(), wide = !portrait || full || !!lay, turned = lay === 'turn' && portrait;
   const vp = useViewport(), viewW = turned ? vp.h : vp.w, viewH = turned ? vp.w : vp.h;
-  const phoneWide = wide && viewW > viewH && (turned || (finger.matches && viewH <= 520) || viewH <= 480);
+  const phoneWide = wide && viewW > viewH && viewH <= 520 && (turned || finger.matches);
   const fit = useFitPref();
   const [fitOver, setFitOver] = useState<FitPref | null>(null);
   const [tip, setTip] = useState('');
@@ -831,10 +848,10 @@ function Screen({ s }: { s: Showing }) {
             </>}
             {hasActs && <div className={`mv-acts${wide ? '' : ' glass'}`}>
               {on && wide && h.canVolume && <div className="ctl-vol mv-vol"><button type="button" className="foot-btn" aria-label={h.volume ? '静音' : '打开声音'} title={h.volume ? '静音' : '打开声音'} onClick={hush}>{h.volume ? icons.volume : icons.mute}</button><input type="range" min={0} max={100} value={h.volume} style={{ '--v': `${h.volume}%` } as CSSProperties} aria-label="音量" onChange={(e) => here.volume(Number(e.target.value))} /></div>}
-              {on && <TalkButton what={wide ? '热评弹幕' : undefined} status={talkState.status} off={talkState.off} onEmpty={hint}><span className="mv-lab" aria-hidden="true">{talkState.status === 'empty' ? (talkState.off ? '已关闭' : '无热评') : '热评'}</span></TalkButton>}
+              {on && <TalkButton what={wide ? '热评弹幕' : undefined} status={talkState.status} off={talkState.off} onEmpty={hint} onRetry={talkState.retry}><span className="mv-lab" aria-hidden="true">{talkState.status === 'empty' ? (talkState.off ? '已关闭' : '无热评') : '热评'}</span></TalkButton>}
               {change && act(swap, draw(swapSign), change)}
               {on && ours && act('小窗播放', draw('M4 5.5h16v13H4zM12 12h5.5v4H12z'), float, '', '小窗')}
-              {on && phoneWide && <button type="button" className="foot-btn mv-fit" aria-pressed={cropped} aria-label={cropped ? '完整画面' : '铺满画面'} title={cropped ? '完整画面' : '铺满画面'} onClick={toggleFit}>{draw(cropped ? fitSign : cropSign)}<span className="mv-lab" aria-hidden="true">{cropped ? '完整' : '铺满'}</span></button>}
+              {on && phoneWide && <button type="button" className="foot-btn mv-fit" aria-label={cropped ? '完整画面' : '铺满画面'} title={cropped ? '完整画面' : '铺满画面'} onClick={toggleFit}>{draw(cropped ? fitSign : cropSign)}<span className="mv-lab" aria-hidden="true">{cropped ? '完整' : '铺满'}</span></button>}
               {on && canGrow && act(grow, draw(lain && big ? standSign : big ? shrinkSign : grow === '横屏' ? turnSign : fillSign), toggleGrow)}
             </div>}
           </footer>

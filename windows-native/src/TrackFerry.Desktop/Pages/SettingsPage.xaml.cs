@@ -74,6 +74,8 @@ public sealed partial class SettingsPage : Page
             _services.MediaAudioEngine.DevicesRefreshed -= OnAudioDevicesRefreshed;
             _services.MediaAudioEngine.DevicesRefreshed += OnAudioDevicesRefreshed;
             _services.NativeUpdates.Changed += OnNativeUpdateStatusChanged;
+            _services.RepositoryModeChanged -= OnMvFoldersModeChanged;
+            _services.RepositoryModeChanged += OnMvFoldersModeChanged;
             BrandAssets.BrandChanged += OnBrandChanged;
             SyncEqControlsFromShared();
             RenderNativeUpdateVersion();
@@ -87,10 +89,11 @@ public sealed partial class SettingsPage : Page
             _services.EqualizerChanged -= OnExternalEqChanged;
             _services.MediaAudioEngine.DevicesRefreshed -= OnAudioDevicesRefreshed;
             _services.NativeUpdates.Changed -= OnNativeUpdateStatusChanged;
+            _services.RepositoryModeChanged -= OnMvFoldersModeChanged;
             BrandAssets.BrandChanged -= OnBrandChanged;
             StopLogStream();
             StopUpdatePoll();
-            _mvFolderWatch?.Stop();
+            StopMvFoldersWatch();
         };
     }
 
@@ -551,6 +554,7 @@ public sealed partial class SettingsPage : Page
         HighlightSection(canAdmin ? NavLibraryBtn : NavPlayBtn);
         RefreshModeChoice();
         await RefreshMultiUserCardAsync();
+        if (!canAdmin) StopMvFoldersWatch();
         if (!canAdmin || version != _settingsVersion) return;
         _ = PushAudioSettings.LoadAsync();
         _ = RefreshNonMusicWordsAsync();

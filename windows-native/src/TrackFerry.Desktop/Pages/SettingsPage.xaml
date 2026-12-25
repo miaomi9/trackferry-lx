@@ -334,6 +334,7 @@
                         <TextBlock x:Name="MvFolderAutoNoteText" Text="" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" TextWrapping="Wrap" Visibility="Collapsed" />
                         <StackPanel x:Name="MvFolderRows" Spacing="8" />
                         <Button x:Name="MvFolderAddBtn" Content="添加文件夹" Click="OnAddMvFolderClick" CornerRadius="10" Padding="12,7" HorizontalAlignment="Left" />
+                        <TextBlock x:Name="MvFolderDeployNoteText" Text="" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" TextWrapping="Wrap" Visibility="Collapsed" />
                         <TextBlock x:Name="MvFolderNoteText" Text="" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
                         <TextBlock x:Name="MvFolderErrorText" Text="" FontSize="12" Foreground="{ThemeResource TfBadBrush}" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive" />
                     </StackPanel>

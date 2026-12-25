@@ -120,6 +120,7 @@ components:
         dir: { type: string, description: 文件夹路径 }
         videos: { type: integer, description: 这个文件夹里认出的视频数 }
         error: { type: string, description: 'missing 现在找不到、denied 没有读取权限、empty 是空的、covered 已经会自动找或包含在另一个 MV 文件夹里' }
+        deploy: { type: boolean, description: 安装或启动配置里指定的目录，客户端不能直接移除，保存列表时不要带它 }
     MVFolders:
       type: object
       required: [folders, auto]

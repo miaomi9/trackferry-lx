@@ -157,6 +157,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         _serverOrigin = ServerAuthGuard.TryParseOrigin(BaseUrl);
         _bearerToken = string.IsNullOrWhiteSpace(bearerToken) ? null : bearerToken.Trim();
         Interlocked.Exchange(ref _revocationNotified, 0);
+        _mvAdminSupported = null;
     }
 
     /// <summary>

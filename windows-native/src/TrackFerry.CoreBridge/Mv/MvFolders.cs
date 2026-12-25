@@ -2,8 +2,8 @@ using System.Globalization;
 
 namespace TrackFerry.CoreBridge.Mv;
 
-/// <summary>一个 MV 文件夹。Error：missing 找不到、denied 没权限、empty 是空的、covered 已经会自动找或包含在别的里面。</summary>
-public sealed record MvFolderInfo(string Dir, int Videos, string Error = "");
+/// <summary>一个 MV 文件夹。Error：missing 找不到、denied 没权限、empty 是空的、covered 已经会自动找或包含在别的里面。Deploy 表示安装或启动配置里指定的目录。</summary>
+public sealed record MvFolderInfo(string Dir, int Videos, string Error = "", bool Deploy = false);
 
 /// <summary>「MV 文件夹」和不用添加、自动会找的音乐文件夹。</summary>
 public sealed record MvFoldersState(
@@ -44,11 +44,21 @@ public static class MvFolderRules
     public static string Status(MvFolderInfo folder, IReadOnlyList<MvFolderInfo> auto, bool scanning)
     {
         if (folder.Error == "covered")
-            return auto.Any(a => Inside(folder.Dir, a.Dir)) ? "这里已经会自动找，可以移除" : "没有单独扫描，可以移除";
+            return auto.Any(a => Inside(folder.Dir, a.Dir))
+                ? (folder.Deploy ? "这里已经会自动找" : "这里已经会自动找，可以移除")
+                : (folder.Deploy ? "没有单独扫描" : "没有单独扫描，可以移除");
         if (folder.Error.Length > 0) return Trouble(folder.Error);
         if (scanning && folder.Videos == 0) return "正在找视频…";
         return $"{folder.Videos.ToString("N0", CultureInfo.InvariantCulture)} 个视频";
     }
+
+    /// <summary>有安装时指定的 MV 文件夹时，底部补一句说明来源，与网页逐字一致。</summary>
+    public static string DeployNote(IEnumerable<MvFolderInfo> folders, bool packaged) =>
+        folders.Any(f => f.Deploy)
+            ? packaged
+                ? "标着「安装时指定」的目录来自飞牛「应用设置 → MV 文件夹」，改它要去那里；在网页上添加或移除其他文件夹不受影响。"
+                : "标着「安装时指定」的目录来自启动配置（TRACKFERRY_MV_DIR）；在网页上添加或移除其他文件夹不受影响。"
+            : "";
 
     /// <summary>要加的目录没有单独保存时，按各自的原因说。</summary>
     public static string CoveredWhy(string dir, IReadOnlyList<string> auto, IReadOnlyList<string> before, IReadOnlyList<string> after)
@@ -170,13 +180,13 @@ public sealed class MvFolderWatch : IDisposable
                 var count = CountOf(state);
                 var grew = count != _prevCount;
                 _prevCount = count;
+                if (!state.Scanning) _waiting = false;
                 Updated?.Invoke(state);
                 if (state.Scanning)
                 {
                     if (grew) _onRefresh();
                     continue;
                 }
-                _waiting = false;
                 _onRefresh();
                 return;
             }

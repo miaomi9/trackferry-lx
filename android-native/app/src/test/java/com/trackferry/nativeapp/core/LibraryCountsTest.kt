@@ -1,7 +1,9 @@
 package com.trackferry.nativeapp.core
 
+import com.trackferry.nativeapp.model.Album
 import com.trackferry.nativeapp.model.Artist
 import com.trackferry.nativeapp.model.LibrarySnapshot
+import com.trackferry.nativeapp.stage.waterArtwork
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -34,5 +36,26 @@ class LibraryCountsTest {
         assertEquals(65, sourceTracks(last, "files"))
         assertEquals(9, sourceTracks(last, "feiniu"))
         assertNull(sourceTracks(last, "emby"))
+    }
+
+    @Test
+    fun headUsesTheServersArtistCountAndNamesTheSource() {
+        // 服务端把合唱拆开逐个算，网页显示的就是这个数；不能换成本地镜像的行数
+        assertEquals(2434, libraryArtists(JSONObject("""{"library":{"artists":2434}}""")))
+        assertNull(libraryArtists(JSONObject("""{"library":{}}""")))
+        val two = JSONObject("""{"use":{"order":["navidrome","files"],"servers":[{"kind":"navidrome","name":"Navidrome"}]}}""")
+        assertEquals("Navidrome、音乐文件夹", libraryFrom(two, 5))
+        assertEquals("飞牛音乐", libraryFrom(JSONObject("""{"feiniu":{"linked":true}}"""), 5))
+        assertNull(libraryFrom(null, 5))
+        assertEquals("1,200 张专辑，2,434 位歌手，来自飞牛音乐", librarySubtitle(1200, 2434, "飞牛音乐"))
+        assertEquals("正在从 Navidrome 同步", librarySubtitle(0, 0, "Navidrome", running = true))
+    }
+
+    @Test
+    fun coverWallDoesNotRepeatACover() {
+        val albums = List(24) { Album("a$it", "专辑$it", "歌手", "r", 2020, emptyList(), waterArtwork(null)) }
+        val shown = coverWallRows(albums).flatten().map { it.id }
+        assertEquals(24, shown.toSet().size)
+        assertEquals(shown.size, shown.toSet().size)
     }
 }

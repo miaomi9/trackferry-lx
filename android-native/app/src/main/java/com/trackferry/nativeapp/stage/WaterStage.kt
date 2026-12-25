@@ -3,6 +3,9 @@ package com.trackferry.nativeapp.stage
 import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.annotation.RequiresApi
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -25,8 +28,28 @@ import com.trackferry.nativeapp.design.LocalPalette
 import com.trackferry.nativeapp.design.ThemePreset
 import com.trackferry.nativeapp.model.ArtworkPalette
 import com.trackferry.nativeapp.model.PerformanceTier
+import com.trackferry.nativeapp.model.Track
 
 private data class RipplePoint(val x: Float, val y: Float, val bornTime: Float)
+
+/** 没放歌时的水面配色：网页用品牌小鱼那张图上色（`Stage.tsx` 的 brandPicture），这里取它上下两端的底色。 */
+internal val BrandWater = ArtworkPalette(
+    primary = Color(red = 34, green = 58, blue = 70),
+    secondary = Color(red = 82, green = 92, blue = 68),
+    accent = Color(red = 82, green = 92, blue = 68),
+)
+
+/** 水面用谁的颜色。没有歌也一定有背景，不能退回纯底色。 */
+internal fun waterArtwork(track: Track?): ArtworkPalette = track?.artwork ?: BrandWater
+
+/**
+ * 水线的高度，同网页 `Stage.tsx`：此刻页贴着封面（没歌时是小鱼）的底边，其他页退到 86% 处，把上面留给内容。
+ * [away] 从 0（此刻）到 1（其他页）；横屏矮窗没有封面，沿用原来的 18.5%。
+ */
+internal fun waterlineAt(height: Float, raftBottom: Float?, away: Float): Float {
+    val home = raftBottom?.takeIf { it > 0f && it < height } ?: (height * 0.185f)
+    return home + (height * 0.86f - home) * away
+}
 
 /**
  * 精确对齐 `web/src/stage/shader.ts` 与 PWA 真实截图的 AGSL 水面着色器（API 33+）：
@@ -203,6 +226,8 @@ private fun Api33WaterStageCanvas(
     baseB: Float,
     artwork: ArtworkPalette,
     ripples: List<RipplePoint>,
+    lineProvider: (height: Float) -> Float,
+    ferrying: Boolean,
 ) {
     val shader = remember { runCatching { RuntimeShader(WATER_AGSL) }.getOrNull() }
     val brush = remember(shader) { shader?.let { ShaderBrush(it) } }
@@ -211,7 +236,9 @@ private fun Api33WaterStageCanvas(
     Canvas(modifier = Modifier.fillMaxSize()) {
         val w = size.width.coerceAtLeast(1f)
         val h = size.height.coerceAtLeast(1f)
-        val waterLine = h * 0.185f
+        val waterLine = lineProvider(h)
+        // 月影和封面光晕只跟着此刻页正在放的歌；其他时候移出画面，等于没有
+        val far = -w * 100f
 
         shader.setFloatUniform("uRes", w, h)
         shader.setFloatUniform("uT", elapsedSecProvider())
@@ -221,8 +248,8 @@ private fun Api33WaterStageCanvas(
         shader.setFloatUniform("uBase", baseR, baseG, baseB)
         shader.setFloatUniform("uCoverA", artwork.primary.red, artwork.primary.green, artwork.primary.blue)
         shader.setFloatUniform("uCoverB", artwork.secondary.red, artwork.secondary.green, artwork.secondary.blue)
-        shader.setFloatUniform("uStone", w * 0.032f, waterLine - 14f)
-        shader.setFloatUniform("uCoverCenter", w * 0.145f, waterLine - 34f)
+        shader.setFloatUniform("uStone", if (ferrying) w * 0.032f else far, waterLine - 14f)
+        shader.setFloatUniform("uCoverCenter", if (ferrying) w * 0.145f else far, waterLine - 34f)
 
         val r0 = ripples.getOrNull(0)
         val r1 = ripples.getOrNull(1)
@@ -242,8 +269,23 @@ fun WaterStageBackground(
     performanceTier: PerformanceTier,
     modifier: Modifier = Modifier,
     enableRippleTap: Boolean = true,
+    /** 此刻页封面底边在屏幕里的位置（像素），没有封面时为空。 */
+    raftBottom: Float? = null,
+    /** 不在此刻页。 */
+    away: Boolean = false,
+    /** 有歌在放或停着：画月影和封面的光。 */
+    hasSong: Boolean = true,
 ) {
     val palette = LocalPalette.current
+    // 只在换页、换布局的那一下动，停下后不再要帧
+    val awayness = animateFloatAsState(if (away) 1f else 0f, tween(420), label = "WaterlineAway")
+    val raft = remember { Animatable(raftBottom ?: 0f) }
+    LaunchedEffect(raftBottom) {
+        val to = raftBottom ?: 0f
+        if (to <= 0f || raft.value <= 0f) raft.snapTo(to) else raft.animateTo(to, tween(420))
+    }
+    val lineAt = { height: Float -> waterlineAt(height, raft.value, awayness.value) }
+    val ferrying = hasSong && !away
     var elapsedSec by remember { mutableFloatStateOf(0f) }
     val ripples = remember { mutableStateListOf<RipplePoint>() }
 
@@ -278,9 +320,9 @@ fun WaterStageBackground(
     // 严格对齐 web/src/theme.ts 的 shader 参数
     val (baseR, baseG, baseB, skyMix) = remember(palette.preset) {
         when (palette.preset) {
-            ThemePreset.Night -> floatArrayOf(0.045f, 0.115f, 0.135f, 0.74f)
-            ThemePreset.Obsidian -> floatArrayOf(0.012f, 0.016f, 0.022f, 0.38f)
-            ThemePreset.Mist -> floatArrayOf(0.925f, 0.960f, 0.956f, 0.24f)
+            ThemePreset.Night -> floatArrayOf(0.012f, 0.016f, 0.021f, 0.74f)
+            ThemePreset.Obsidian -> floatArrayOf(0.003f, 0.004f, 0.006f, 0.38f)
+            ThemePreset.Mist -> floatArrayOf(0.937f, 0.957f, 0.953f, 0.24f)
             ThemePreset.Paper -> floatArrayOf(0.969f, 0.953f, 0.922f, 0.22f)
         }
     }
@@ -297,10 +339,15 @@ fun WaterStageBackground(
                 baseB = baseB,
                 artwork = artwork,
                 ripples = ripples,
+                lineProvider = lineAt,
+                ferrying = ferrying,
             )
         } else {
             // API < 33 或省电档位：细腻双层深青 / 晨雾渐变 + 水天线微光 + 左侧柔和光晕
+            // 不逐帧重画，只在换页时跟着水线动一下
             Canvas(modifier = Modifier.fillMaxSize()) {
+                val waterlineY = lineAt(size.height)
+                val line = (waterlineY / size.height).coerceIn(0.05f, 0.95f)
                 val topBlend = if (palette.isDark) {
                     Color(
                         red = (palette.waterTop.red * 0.62f + artwork.primary.red * 0.38f).coerceIn(0f, 1f),
@@ -314,13 +361,12 @@ fun WaterStageBackground(
                 drawRect(
                     brush = Brush.verticalGradient(
                         0f to topBlend,
-                        0.22f to if (palette.isDark) palette.waterTop else Color.White.copy(alpha = 0.85f),
-                        0.58f to palette.waterBot,
+                        line to if (palette.isDark) palette.waterTop else Color.White.copy(alpha = 0.85f),
+                        line + (1f - line) * 0.46f to palette.waterBot,
                         1f to palette.bg,
                     )
                 )
-                val waterlineY = size.height * 0.185f
-                drawCircle(
+                if (ferrying) drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
                             (if (palette.isDark) palette.stone else Color.White).copy(alpha = if (palette.isDark) 0.28f else 0.55f),

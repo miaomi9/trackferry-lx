@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -105,7 +106,24 @@ import com.trackferry.nativeapp.model.Playlist
 import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.stage.CoverArtwork
 import com.trackferry.nativeapp.stage.formatDuration
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.trackferry.nativeapp.core.coverWallRows
+import com.trackferry.nativeapp.core.librarySubtitle
+import com.trackferry.nativeapp.core.totalArtists
+import com.trackferry.nativeapp.design.SvgPathIcon
 import kotlin.math.roundToInt
+
+/**
+ * 单行大标题按写的行高占位（同网页）。中文字体自己的高度要高出一截：照它占位会把下面的内容往下推，
+ * 定死高度又会把字裁掉，所以只占行高、字照样画全；跟着系统字号一起变大。
+ */
+@Composable
+internal fun Modifier.wholeLine(style: TextStyle): Modifier =
+    height(with(LocalDensity.current) { style.lineHeight.toDp() }).wrapContentHeight(unbounded = true)
 
 /** 在线专辑或在线歌手：id 形如 `album:来源:平台 id`，服务端按歌单接口 `/api/lists/{id}` 给曲目。 */
 @androidx.compose.runtime.Immutable
@@ -584,6 +602,7 @@ private fun LibraryHomeContent(
         val (loaded, _) = loadMissingTracks(app)
         missingCount = loaded.size
     }
+    val head = rememberLibraryHead(app, isLive, library.catalogRevision, listen)
     val bottomClearance = contentBottomClearance(hasNowBar = currentTrackId != null)
     var favorites by remember(mirrorRepository) { mutableStateOf(library.tracks.filter { it.isFavorite }) }
     var favoriteTotal by remember(mirrorRepository) { mutableStateOf<Int?>(null) }
@@ -733,28 +752,33 @@ private fun LibraryHomeContent(
                     RandomPlay(app, count > 0)
                 } else Box(
                     modifier = Modifier
-                        .height(36.dp)
+                        .heightIn(min = DesignTokens.Layout.folderGlyphLargeDp)
                         .spec(id = "library.title", font = titleStyle),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Text(
-                        text = "$count 首歌",
+                        text = "%,d 首歌".format(java.util.Locale.CHINA, count),
                         color = palette.inkBright,
                         style = titleStyle,
+                        modifier = Modifier.wholeLine(titleStyle),
                     )
                 }
-                Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
+                Spacer(Modifier.height(DesignTokens.Layout.spaceLgDp))
                 Box(
-                    modifier = Modifier.height(DesignTokens.Layout.chipRadiusDp),
+                    modifier = Modifier.heightIn(min = DesignTokens.Layout.controlSecondaryIconDp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    val subText = if (library.tracks.isNotEmpty()) {
-                        buildString {
-                            if (library.albums.isNotEmpty()) append("${library.albumCount ?: library.albums.size} 张专辑，")
-                            append(if (library.isSyncing && library.artists.isEmpty()) "正在同步，歌手和专辑稍后出现" else "${library.artistCount ?: library.artists.size} 位歌手")
-                        }
-                    } else {
-                        "0 位歌手"
+                    val subText = when {
+                        library.tracks.isEmpty() -> "0 位歌手"
+                        // 这台手机自己的首次同步，网页没有这一步
+                        library.isSyncing && library.artists.isEmpty() -> "正在同步，歌手和专辑稍后出现"
+                        else -> librarySubtitle(
+                            albums = library.albumCount ?: library.albums.size,
+                            artists = head?.artists ?: library.totalArtists(),
+                            from = head?.from,
+                            running = head?.running == true,
+                            listening = listen,
+                        )
                     }
                     Text(
                         text = subText,
@@ -821,17 +845,17 @@ private fun LibraryHomeContent(
             }
         }
 
-        // 倾斜 -2.2° 三行缓慢横向自动漂移专辑封面墙 + 「换一批」（对齐 Library.tsx:519-520；沙盒/正常有收藏曲库直接展示）
-        val showWall = wallAlbums.size > 11 || (wallAlbums.isNotEmpty() && favorites.isNotEmpty())
+        // 倾斜 -2.2° 三行缓慢横向自动漂移专辑封面墙 + 「换一批」（同网页：不到 12 张不摆墙）
+        val showWall = wallAlbums.size > 11
         if (showWall) {
             item(key = "library_cover_wall") {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Spacer(Modifier.height(DesignTokens.Layout.controlSecondaryIconDp))
+                    Spacer(Modifier.height(DesignTokens.Layout.space7xlDp))
                     DriftingCoverWall(
                         albums = wallAlbums,
                         onOpenAlbum = onOpenAlbum,
                     )
-                    Spacer(Modifier.height(DesignTokens.Layout.gutterDp))
+                    Spacer(Modifier.height(DesignTokens.Layout.folderRowIconDp))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -843,25 +867,7 @@ private fun LibraryHomeContent(
                             count = missingCount,
                             onClick = onOpenMissing,
                         )
-                        Row(
-                            modifier = Modifier
-                                .height(DesignTokens.Layout.chipHeightDp)
-                                .clip(CircleShape)
-                                .background(palette.ink.copy(alpha = 0.10f))
-                                .border(DesignTokens.Glass.borderWidth * 0.65f, palette.ink.copy(alpha = 0.16f), CircleShape)
-                                .clickable { drawRequest += 1 }
-                                .padding(horizontal = DesignTokens.Layout.gutterDp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                        ) {
-                            TfVectorIcon(icon = TfIcon.Refresh, tint = palette.ink2, size = DesignTokens.Layout.gutterDp - DesignTokens.Layout.dockCapsulePaddingDp / 2)
-                            Text(
-                                text = "换一批",
-                                color = palette.ink,
-                                fontSize = DesignTokens.TypeSize.body,
-                                fontWeight = FontWeight(520),
-                            )
-                        }
+                        RedrawPill(onClick = { drawRequest += 1 })
                     }
                 }
             }
@@ -889,53 +895,35 @@ private fun LibraryHomeContent(
         // 「收藏的」货架（4 行一页横滑分页）
         item {
             Column(modifier = Modifier.fillMaxWidth()) {
-                Spacer(Modifier.height(DesignTokens.Layout.chipHeightDp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(36.dp)
-                        .padding(horizontal = DesignTokens.Layout.gutterDp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                // 上面有“换一批”时，网页的留白小一些
+                Spacer(Modifier.height(if (showWall) DesignTokens.Layout.folderRowIconDp else DesignTokens.Layout.chipHeightDp))
+                ShelfHead(more = { ShelfMoreLink(text = "看全部", onClick = onOpenFavorites) }) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                            .clickable(onClick = onOpenFavorites)
-                            .padding(end = 6.dp),
+                            .clickable(onClick = onOpenFavorites),
                     ) {
                         CoverArtwork(
                             artwork = favorites.firstOrNull()?.artwork
                                 ?: library.tracks.firstOrNull()?.artwork
                                 ?: ArtworkPalette(palette.waterTop, palette.waterBot, palette.teal),
-                            size = 36.dp,
+                            size = DesignTokens.Layout.folderGlyphLargeDp,
                             cornerRadius = DesignTokens.Layout.trackCoverRadiusDp,
                             coverUrl = favorites.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
                                 ?: library.tracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl,
                         )
-                        Spacer(Modifier.width(DesignTokens.Layout.playerCoverRadiusDp))
-                        Text(
-                            text = "收藏的",
-                            color = palette.inkBright,
-                            fontSize = DesignTokens.TypeSize.titleHero,
-                            fontWeight = FontWeight(520),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = favoriteTotal?.toString() ?: "离线",
-                            color = palette.ink3,
-                            fontSize = DesignTokens.TypeSize.dockLabelLineHeight,
-                        )
+                        Spacer(Modifier.width(DesignTokens.Layout.spaceLgDp))
+                        ShelfTitle("收藏的", favoriteTotal?.toString() ?: "离线")
                     }
-                    Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
                     if (favorites.isNotEmpty()) {
                         Row(
                             modifier = Modifier
-                                .height(DesignTokens.Layout.sheetHandleWidthDp - DesignTokens.Layout.dockCapsulePaddingDp / 2)
+                                .heightIn(min = DesignTokens.Layout.folderGlyphLargeDp)
                                 .clip(CircleShape)
                                 .background(palette.ink.copy(alpha = if (palette.isDark) 0.15f else 0.10f))
                                 .clickable { playFavorites(favorites.indexOfFirst { it.sourceKey != "missing" }) }
-                                .padding(horizontal = DesignTokens.Layout.gutterDp - DesignTokens.Layout.dockCapsulePaddingDp / 2),
+                                .padding(horizontal = DesignTokens.Layout.space3xlDp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
                         ) {
@@ -947,17 +935,16 @@ private fun LibraryHomeContent(
                             Text(
                                 text = "播放收藏",
                                 color = palette.ink,
-                                fontSize = DesignTokens.TypeSize.caption,
+                                fontSize = DesignTokens.TypeSize.folderNote,
                                 fontWeight = FontWeight(520),
+                                maxLines = 1,
                             )
                         }
                     }
-                    Spacer(Modifier.weight(1f))
-                    ShelfMoreLink(text = "看全部", onClick = onOpenFavorites)
                 }
 
+                Spacer(Modifier.height(DesignTokens.Layout.space2xlDp))
                 if (favorites.isNotEmpty()) {
-                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
                     val pages = remember(favorites) { favorites.take(12).chunked(4) }
                     val pagerState = rememberPagerState(pageCount = { pages.size })
                     HorizontalPager(
@@ -988,51 +975,39 @@ private fun LibraryHomeContent(
         // 「歌单」货架（library.shelfTitle y=382.5, library.listTile x=18 y=436 w=136 h=172）
         item {
             Column(modifier = Modifier.fillMaxWidth()) {
-                Spacer(Modifier.height(68.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(30.dp)
-                        .padding(horizontal = DesignTokens.Layout.gutterDp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Spacer(Modifier.height(DesignTokens.Layout.chipHeightDp))
+                var importOpen by remember { mutableStateOf(false) }
+                val importScope = rememberCoroutineScope()
+                ShelfHead(
+                    more = { ShelfMoreLink(text = "看全部", onClick = onOpenPlaylistsCatalog) },
+                    gap = DesignTokens.Layout.spaceLgDp,
                 ) {
-                    val shelfStyle = TextStyle(
-                        fontSize = DesignTokens.TypeSize.titleHero,
-                        fontWeight = FontWeight(520),
-                    )
-                    Text(
+                    ShelfTitle(
                         text = "歌单",
-                        color = palette.inkBright,
-                        style = shelfStyle,
-                        modifier = Modifier.spec(
-                            id = "library.shelfTitle",
-                            font = shelfStyle,
-                        ),
+                        count = (library.playlists.size + library.neteasePlaylists.size).toString(),
+                        specId = "library.shelfTitle",
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = (library.playlists.size + library.neteasePlaylists.size).toString(),
-                        color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.dockLabelLineHeight,
-                    )
-                    Spacer(Modifier.width(DesignTokens.Layout.dockBottomMarginDp))
-                    Text(
-                        text = "新建本地歌单",
-                        color = palette.ink2,
-                        fontSize = DesignTokens.TypeSize.caption,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                            .clickable(onClick = onOpenCreatePlaylist)
-                            .padding(horizontal = 6.dp, vertical = DesignTokens.Layout.dockCapsulePaddingDp),
-                    )
-                    Spacer(Modifier.weight(1f))
-                    ShelfMoreLink(text = "看全部", onClick = onOpenPlaylistsCatalog)
+                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp)) {
+                        ShelfQuietButton("新建本地歌单", onOpenCreatePlaylist)
+                        ShelfQuietButton("导入") { importOpen = true }
+                    }
                 }
-                Spacer(Modifier.height(DesignTokens.Layout.gutterDp + DesignTokens.Layout.dockBottomMarginDp))
+                if (importOpen) {
+                    PlaylistImportDialog(
+                        app = app,
+                        onImported = { importScope.launch { app?.networkRepository?.refreshPlaylists() } },
+                        onDismiss = { importOpen = false },
+                    )
+                }
+                Spacer(Modifier.height(DesignTokens.Layout.gutterDp))
                 val homeScope = rememberCoroutineScope()
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = DesignTokens.Layout.gutterDp),
-                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
+                    contentPadding = PaddingValues(
+                        start = DesignTokens.Layout.gutterDp,
+                        end = DesignTokens.Layout.gutterDp,
+                        bottom = DesignTokens.Layout.spaceXlDp,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xlDp),
                 ) {
                     keyedItemsIndexed(library.playlists, key = { _, it -> it.id }) { idx, pl ->
                         PlaylistSquareTile(
@@ -1069,52 +1044,30 @@ private fun LibraryHomeContent(
         if (pickTracks.isNotEmpty()) {
             item(key = "library_picks") {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Spacer(Modifier.height(32.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = DesignTokens.Layout.gutterDp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "随手翻到的",
-                            color = palette.inkBright,
-                            fontSize = DesignTokens.TypeSize.titleHero,
-                            fontWeight = FontWeight(520),
-                        )
-                        if (!showWall) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                LibraryMissingPill(
-                                    count = missingCount,
-                                    onClick = onOpenMissing,
-                                )
+                    Spacer(Modifier.height(DesignTokens.Layout.chipHeightDp))
+                    if (showWall) {
+                        // 没有按钮的标题行，网页只有字高
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = DesignTokens.Layout.space6xlDp)
+                                .padding(horizontal = DesignTokens.Layout.gutterDp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) { ShelfTitle("随手翻到的") }
+                        Spacer(Modifier.height(DesignTokens.Layout.gutterDp))
+                    } else {
+                        ShelfHead(
+                            more = {
                                 Row(
-                                    modifier = Modifier
-                                        .height(DesignTokens.Layout.chipHeightDp)
-                                        .clip(CircleShape)
-                                        .background(palette.ink.copy(alpha = 0.10f))
-                                        .border(DesignTokens.Glass.borderWidth * 0.65f, palette.ink.copy(alpha = 0.16f), CircleShape)
-                                        .clickable { drawRequest += 1 }
-                                        .padding(horizontal = DesignTokens.Layout.gutterDp),
+                                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
                                 ) {
-                                    TfVectorIcon(icon = TfIcon.Refresh, tint = palette.ink2, size = DesignTokens.Layout.gutterDp - DesignTokens.Layout.dockCapsulePaddingDp / 2)
-                                    Text(
-                                        text = "换一批",
-                                        color = palette.ink,
-                                        fontSize = DesignTokens.TypeSize.body,
-                                        fontWeight = FontWeight(520),
-                                    )
+                                    LibraryMissingPill(count = missingCount, onClick = onOpenMissing)
+                                    RedrawPill(onClick = { drawRequest += 1 }, compact = true)
                                 }
-                            }
-                        }
+                            },
+                        ) { ShelfTitle("随手翻到的") }
+                        Spacer(Modifier.height(DesignTokens.Layout.space2xlDp))
                     }
-                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
                     val pickPages = remember(pickTracks) { pickTracks.chunked(4) }
                     val pickPagerState = rememberPagerState(pageCount = { pickPages.size })
                     HorizontalPager(
@@ -1145,31 +1098,24 @@ private fun LibraryHomeContent(
         // 「新到的专辑」货架（对齐 Library.tsx:529）
         item {
             Column(modifier = Modifier.fillMaxWidth()) {
-                Spacer(Modifier.height(32.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = DesignTokens.Layout.gutterDp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "新到的专辑",
-                        color = palette.inkBright,
-                        fontSize = DesignTokens.TypeSize.titleHero,
-                        fontWeight = FontWeight(520),
-                    )
-                    ShelfMoreLink(text = "看全部", onClick = onOpenAlbumsCatalog)
-                }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(DesignTokens.Layout.chipHeightDp))
+                ShelfHead(
+                    more = { ShelfMoreLink("看全部", label = "看全部专辑", arrow = true, onClick = onOpenAlbumsCatalog) },
+                ) { ShelfTitle("新到的专辑") }
+                Spacer(Modifier.height(DesignTokens.Layout.space3xlDp))
+                val newest = remember(library.albums) { library.albums.take(15) }
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = DesignTokens.Layout.gutterDp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(
+                        start = DesignTokens.Layout.gutterDp,
+                        end = DesignTokens.Layout.gutterDp,
+                        bottom = DesignTokens.Layout.spaceMdDp,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xlDp),
                 ) {
-                    keyedItems(library.albums, key = { it.id }) { album ->
+                    keyedItems(newest, key = { it.id }) { album ->
                         AlbumSquareTile(
                             album = album,
-                            size = 136.dp,
+                            size = DesignTokens.Layout.albumTileDp,
                             onClick = { onOpenAlbum(album.id) },
                         )
                     }
@@ -1177,47 +1123,41 @@ private fun LibraryHomeContent(
             }
         }
 
-        // 「歌手」货架（圆形 3 列网格）
+        // 「歌手」货架：手机两行横滑（同网页），平板保留按宽度排的网格
         item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = DesignTokens.Layout.gutterDp),
-            ) {
-                Spacer(Modifier.height(32.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "歌手",
-                        color = palette.inkBright,
-                        fontSize = DesignTokens.TypeSize.titleHero,
-                        fontWeight = FontWeight(520),
-                    )
-                    ShelfMoreLink(text = "看全部", onClick = onOpenArtistsCatalog)
-                }
-                Spacer(Modifier.height(12.dp))
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Spacer(Modifier.height(DesignTokens.Layout.chipHeightDp))
+                ShelfHead(
+                    more = { ShelfMoreLink("看全部", label = "看全部歌手", arrow = true, onClick = onOpenArtistsCatalog) },
+                ) { ShelfTitle("歌手") }
+                Spacer(Modifier.height(DesignTokens.Layout.space3xlDp))
                 val artistCols = adaptiveGridColumns(phone = 3, tablet = 5, largeTablet = 6)
-                val artistRows = remember(library.artists, artistCols) {
-                    library.artists.take(if (artistCols <= 3) 9 else artistCols * 2).chunked(artistCols)
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space3xlDp)) {
-                    artistRows.forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXlDp),
-                        ) {
-                            rowItems.forEach { artist ->
-                                ArtistCircleTile(
-                                    artist = artist,
-                                    onClick = { onOpenArtist(artist.id) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            repeat(artistCols - rowItems.size) {
-                                Spacer(Modifier.weight(1f))
+                if (artistCols <= 3) {
+                    ArtistRail(library.artists, onOpenArtist)
+                } else {
+                    val artistRows = remember(library.artists, artistCols) {
+                        library.artists.take(artistCols * 2).chunked(artistCols)
+                    }
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space3xlDp),
+                        modifier = Modifier.padding(horizontal = DesignTokens.Layout.gutterDp),
+                    ) {
+                        artistRows.forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXlDp),
+                            ) {
+                                rowItems.forEach { artist ->
+                                    ArtistCircleTile(
+                                        artist = artist,
+                                        coverSize = 78.dp,
+                                        onClick = { onOpenArtist(artist.id) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                repeat(artistCols - rowItems.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
                             }
                         }
                     }
@@ -1388,7 +1328,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(
     item(key = "all_songs_head") {
         val palette = LocalPalette.current
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = DesignTokens.Layout.gutterDp)) {
-            Spacer(Modifier.height(DesignTokens.Layout.space3xlDp * 2))
+            Spacer(Modifier.height(DesignTokens.Layout.chipHeightDp))
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "全部歌曲",
@@ -1538,6 +1478,7 @@ private fun AllSongsPager(state: AllSongsState, onTurnPage: (Int) -> Unit) {
 
 /**
  * 倾斜 -2.2° 三行缓慢横向自动漂移专辑封面墙（对齐 Library.tsx 的 Wall）。
+ * 每行各摆自己的一批，同一张封面只为接上循环才在行尾重复；屏上最多三十来张，不随曲库变大。
  */
 @Composable
 private fun DriftingCoverWall(
@@ -1546,95 +1487,91 @@ private fun DriftingCoverWall(
 ) {
     val palette = LocalPalette.current
     val density = LocalDensity.current
-    val tileSizeDp = 96.dp
-    val spacingDp = 10.dp
+    val tileSizeDp = DesignTokens.Layout.coverWallTileDp
+    val spacingDp = DesignTokens.Layout.space2xlDp
     val stepPx = with(density) { (tileSizeDp + spacingDp).toPx() }
-
-    // 固定均匀抽样 8 张封面（3 行 × 双份 16 张 = 48 张封顶），既保证任意屏宽严丝合缝，又杜绝大曲库塞进上千非 Lazy 节点引发掉帧与 OOM
-    val baseList = remember(albums) {
-        if (albums.isEmpty()) emptyList()
-        else List(8) { idx -> albums[(idx * albums.size / 8).coerceIn(0, albums.lastIndex)] }
-    }
+    val rows = remember(albums) { coverWallRows(albums) }
     val tabActive = LocalTabActive.current
-    val progressState = if (tabActive) {
-        val infinite = rememberInfiniteTransition(label = "CoverWallDrift")
-        infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 42000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "CoverWallOffset",
-        )
-    } else {
-        null
-    }
+    val infinite = if (tabActive) rememberInfiniteTransition(label = "CoverWallDrift") else null
 
-    Box(
+    androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .height(318.dp)
+            .height(DesignTokens.Layout.coverWallHeightDp)
             .clipToBounds(),
     ) {
+        val wallWidth = maxWidth
         Column(
-            verticalArrangement = Arrangement.spacedBy(spacingDp),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceLgDp),
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.Center)
                 .graphicsLayer {
                     rotationZ = -2.2f
-                    scaleX = 1.08f
-                    scaleY = 1.08f
+                    scaleX = 1.03f
+                    scaleY = 1.03f
                 },
         ) {
-            repeat(3) { rowIndex ->
-                val rowAlbums = remember(baseList, rowIndex) {
-                    val shifted = baseList.indices.map { i -> baseList[(i + rowIndex * 2) % baseList.size] }
-                    shifted + shifted
-                }
-                val cyclePx = stepPx * baseList.size
+            rows.forEachIndexed { rowIndex, rowAlbums ->
+                // 每张走 6 秒，和网页一样快
+                val progress = infinite?.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = rowAlbums.size * 6000, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart,
+                    ),
+                    label = "CoverWallOffset",
+                )
+                val cyclePx = stepPx * rowAlbums.size
+                val copies = kotlin.math.ceil(wallWidth / ((tileSizeDp + spacingDp) * rowAlbums.size)).toInt() + 1
                 val reverse = rowIndex % 2 == 1
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(spacingDp),
                     modifier = Modifier
                         .wrapContentWidth(align = Alignment.Start, unbounded = true)
                         .graphicsLayer {
-                            val p = progressState?.value ?: 0f
+                            val p = progress?.value ?: 0f
                             translationX = if (reverse) -(1f - p) * cyclePx else -p * cyclePx
                         },
                 ) {
-                    rowAlbums.forEach { album ->
-                        Box(
-                            modifier = Modifier
-                                .requiredSize(tileSizeDp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onOpenAlbum(album.id) },
-                        ) {
-                            CoverArtwork(
-                                artwork = album.artwork,
-                                size = tileSizeDp,
-                                cornerRadius = 10.dp,
-                                coverUrl = album.coverUrl,
-                            )
+                    repeat(copies) { copy ->
+                        rowAlbums.forEach { album ->
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .align(Alignment.BottomCenter)
-                                    .background(
-                                        Brush.verticalGradient(
-                                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)),
-                                        ),
-                                    )
-                                    .padding(horizontal = 5.dp, vertical = 3.dp),
+                                    .requiredSize(tileSizeDp)
+                                    .clip(RoundedCornerShape(DesignTokens.Layout.spaceXsDp))
+                                    // 接循环用的那几份不重复念
+                                    .then(if (copy > 0) Modifier.clearAndSetSemantics {} else Modifier)
+                                    .semantics { contentDescription = "${album.title}，${album.artist}" }
+                                    .clickable { onOpenAlbum(album.id) },
                             ) {
-                                Text(
-                                    text = album.title,
-                                    color = Color.White.copy(alpha = 0.92f),
-                                    fontSize = 9.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                CoverArtwork(
+                                    artwork = album.artwork,
+                                    size = tileSizeDp,
+                                    cornerRadius = DesignTokens.Layout.spaceXsDp,
+                                    coverUrl = album.coverUrl,
                                 )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .align(Alignment.BottomCenter)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)),
+                                            ),
+                                        )
+                                        .padding(horizontal = 5.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        text = album.title,
+                                        color = Color.White.copy(alpha = 0.92f),
+                                        fontSize = 9.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.clearAndSetSemantics {},
+                                    )
+                                }
                             }
                         }
                     }
@@ -1673,10 +1610,10 @@ private fun LibraryPagedTrackRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 62.dp)
+                .heightIn(min = DesignTokens.Layout.dockHeightDp)
                 .clip(RoundedCornerShape(12.dp))
                 .clickable(onClick = onClick)
-                .padding(vertical = 7.dp, horizontal = 2.dp),
+                .padding(vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(modifier = Modifier.size(DesignTokens.Layout.trackCoverSizeDp)) {
@@ -1723,7 +1660,7 @@ private fun LibraryPagedTrackRow(
                     )
                 }
             }
-            Spacer(Modifier.width(11.dp))
+            Spacer(Modifier.width(DesignTokens.Layout.spaceLgDp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = track.title,
@@ -1746,7 +1683,7 @@ private fun LibraryPagedTrackRow(
             }
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(DesignTokens.Layout.folderGlyphLargeDp)
                     .clip(CircleShape)
                     .clickable(onClick = onToggleFavorite),
                 contentAlignment = Alignment.Center,
@@ -1759,7 +1696,7 @@ private fun LibraryPagedTrackRow(
             }
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(DesignTokens.Layout.folderSearchHeightDp)
                     .clip(CircleShape)
                     .clickable(onClick = onOpenMenu),
                 contentAlignment = Alignment.Center,
@@ -1767,14 +1704,9 @@ private fun LibraryPagedTrackRow(
                 TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = 18.dp)
             }
         }
-        if (showDivider) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 59.dp)
-                    .height(0.5.dp)
-                    .background(palette.lineSoft),
-            )
+        // 分隔线占 1，最后一行也留着，和网页每行一样高
+        Box(modifier = Modifier.fillMaxWidth().height(DesignTokens.Layout.hairlineDp)) {
+            if (showDivider) Box(Modifier.fillMaxWidth().height(DesignTokens.Layout.folderDividerDp).background(palette.lineSoft))
         }
     }
 }
@@ -1792,7 +1724,7 @@ internal fun PlaylistSquareTile(
     Column(
         modifier = modifier
             .width(136.dp)
-            .height(172.dp)
+            .heightIn(min = 172.dp)
             .then(if (markSpec) Modifier.spec(id = "library.listTile") else Modifier)
             .clickable(onClick = onOpen),
     ) {
@@ -1806,14 +1738,14 @@ internal fun PlaylistSquareTile(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(8.dp)
-                    .size(32.dp)
+                    .size(DesignTokens.Layout.folderSearchHeightDp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .border(0.7.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                    .background(palette.bg.copy(alpha = 0.72f))
+                    .semantics { contentDescription = "播放歌单${playlist.name}" }
                     .clickable(onClick = onPlay),
                 contentAlignment = Alignment.Center,
             ) {
-                TfVectorIcon(icon = TfIcon.Play, tint = Color.White, size = 14.dp)
+                TfVectorIcon(icon = TfIcon.Play, tint = palette.ink, size = 14.dp)
             }
         }
         Spacer(Modifier.height(DesignTokens.Layout.spaceLgDp))
@@ -1841,8 +1773,8 @@ private fun AlbumSquareTile(
             .width(size)
             .clickable(onClick = onClick),
     ) {
-        CoverArtwork(artwork = album.artwork, size = size, cornerRadius = 14.dp, coverUrl = album.coverUrl)
-        Spacer(Modifier.height(7.dp))
+        CoverArtwork(artwork = album.artwork, size = size, cornerRadius = DesignTokens.Layout.spaceXsDp, coverUrl = album.coverUrl)
+        Spacer(Modifier.height(DesignTokens.Layout.spaceXlDp))
         Text(
             text = album.title,
             color = palette.inkBright,
@@ -1854,60 +1786,191 @@ private fun AlbumSquareTile(
         Text(
             text = album.artist,
             color = palette.ink2,
-            fontSize = DesignTokens.TypeSize.micro,
+            fontSize = DesignTokens.TypeSize.caption,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/** 歌手两行横滑：先上后下、再往右；不到 7 位时一屏三列，多了露出半个提示还能划。 */
+@Composable
+private fun ArtistRail(artists: List<Artist>, onOpenArtist: (String) -> Unit) {
+    val shown = remember(artists) { artists.take(24) }
+    val columns = remember(shown) { if (shown.size <= 3) shown.map(::listOf) else shown.chunked(2) }
+    val gap = DesignTokens.Layout.space3xlDp
+    val room = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp - DesignTokens.Layout.gutterDp * 2
+    val tile = if (shown.size > 6) (room - gap * 3) / 3.4f else (room - gap * 2) / 3
+    LazyRow(
+        contentPadding = PaddingValues(
+            start = DesignTokens.Layout.gutterDp,
+            end = DesignTokens.Layout.gutterDp,
+            bottom = DesignTokens.Layout.spaceMdDp,
+        ),
+        horizontalArrangement = Arrangement.spacedBy(gap),
+    ) {
+        keyedItems(columns, key = { it.first().id }) { pair ->
+            Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.gutterDp)) {
+                pair.forEach { artist ->
+                    ArtistCircleTile(artist, tile, { onOpenArtist(artist.id) }, Modifier.width(tile))
+                }
+            }
+        }
     }
 }
 
 @Composable
 private fun ArtistCircleTile(
     artist: Artist,
+    coverSize: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
+        modifier = modifier.clickable(onClick = onClick),
     ) {
-        CoverArtwork(artwork = artist.artwork, size = 78.dp, cornerRadius = 39.dp, coverUrl = artist.coverUrl)
-        Spacer(Modifier.height(7.dp))
+        CoverArtwork(artwork = artist.artwork, size = coverSize, cornerRadius = coverSize / 2, coverUrl = artist.coverUrl)
+        Spacer(Modifier.height(DesignTokens.Layout.spaceMdDp))
         Text(
             text = artist.name,
             color = palette.inkBright,
-            fontSize = DesignTokens.TypeSize.caption,
+            fontSize = DesignTokens.TypeSize.body,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
         )
         Text(
-            text = "${artist.trackCount} 首",
+            text = "%,d 首".format(java.util.Locale.CHINA, artist.trackCount),
             color = palette.ink3,
-            fontSize = 11.sp,
+            fontSize = DesignTokens.TypeSize.folderSmall,
             maxLines = 1,
         )
     }
 }
 
+/** 货架标题行：左边标题和按钮，右边「看全部」。大字号下左边换行，右边的入口始终在屏内。 */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun ShelfMoreLink(text: String, onClick: () -> Unit) {
+private fun ShelfHead(
+    more: @Composable () -> Unit,
+    gap: Dp = DesignTokens.Layout.space2xlDp,
+    content: @Composable androidx.compose.foundation.layout.FlowRowScope.() -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = DesignTokens.Layout.chipHeightDp)
+            .padding(horizontal = DesignTokens.Layout.gutterDp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(gap),
+    ) {
+        androidx.compose.foundation.layout.FlowRow(
+            modifier = Modifier.weight(1f),
+            itemVerticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            content = content,
+        )
+        more()
+    }
+}
+
+@Composable
+private fun ShelfTitle(text: String, count: String? = null, specId: String? = null) {
+    val palette = LocalPalette.current
+    val style = TextStyle(
+        fontSize = DesignTokens.TypeSize.titleHero,
+        fontWeight = FontWeight(520),
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = text,
+            color = palette.inkBright,
+            style = style,
+            // 字盒和网页一样 27 高，换字体也不挪位置
+            modifier = Modifier
+                .then(if (specId != null) Modifier.spec(id = specId, font = style) else Modifier)
+                .heightIn(min = DesignTokens.Layout.dockLensRadiusDp)
+                .wrapContentHeight(),
+        )
+        if (count != null) {
+            Spacer(Modifier.width(DesignTokens.Layout.spaceLgDp))
+            Text(text = count, color = palette.ink3, fontSize = DesignTokens.TypeSize.body, maxLines = 1)
+        }
+    }
+}
+
+/** 标题行里没有底色的小按钮（网页 .btn-quiet.btn-small）。 */
+@Composable
+private fun ShelfQuietButton(text: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .heightIn(min = DesignTokens.Layout.folderGlyphLargeDp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = DesignTokens.Layout.space3xlDp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = LocalPalette.current.ink2,
+            fontSize = DesignTokens.TypeSize.folderNote,
+            fontWeight = FontWeight(520),
+            maxLines = 1,
+        )
+    }
+}
+
+/** 「换一批」。放在标题行里时用小一号的 [compact]，和网页一样。 */
+@Composable
+private fun RedrawPill(onClick: () -> Unit, compact: Boolean = false) {
     val palette = LocalPalette.current
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .heightIn(min = if (compact) DesignTokens.Layout.folderSearchHeightDp else DesignTokens.Layout.chipHeightDp)
+            .clip(CircleShape)
+            .background(palette.ink.copy(alpha = 0.10f))
+            .border(DesignTokens.Glass.borderWidth * 0.65f, palette.ink.copy(alpha = 0.16f), CircleShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 3.dp),
+            .padding(horizontal = if (compact) DesignTokens.Layout.folderGlyphSmallDp else DesignTokens.Layout.gutterDp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(
+            if (compact) DesignTokens.Layout.spaceSmDp else DesignTokens.Layout.folderIndentDp,
+        ),
     ) {
-        Text(text = text, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
-        Spacer(Modifier.width(2.dp))
-        TfVectorIcon(icon = TfIcon.ChevronRight, tint = palette.ink3, size = 13.dp)
+        TfVectorIcon(icon = TfIcon.Refresh, tint = palette.ink2, size = DesignTokens.Layout.space3xlDp)
+        Text(
+            text = "换一批",
+            color = palette.ink,
+            fontSize = if (compact) DesignTokens.TypeSize.folderNote else DesignTokens.TypeSize.body,
+            fontWeight = FontWeight(520),
+            maxLines = 1,
+        )
+    }
+}
+
+/** 按得到的范围有 44 高，看得见的只有字。 */
+@Composable
+private fun ShelfMoreLink(text: String, label: String = text, arrow: Boolean = false, onClick: () -> Unit) {
+    val palette = LocalPalette.current
+    Row(
+        modifier = Modifier
+            .heightIn(min = DesignTokens.Layout.chipHeightDp)
+            .semantics { contentDescription = label }
+            .clickable(onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXsDp),
+    ) {
+        Text(
+            text = text,
+            color = palette.ink2,
+            fontSize = DesignTokens.TypeSize.body,
+            maxLines = 1,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
+        if (arrow) TfVectorIcon(icon = TfIcon.ChevronRight, tint = palette.ink2, size = DesignTokens.Layout.space3xlDp)
     }
 }
 
@@ -2090,33 +2153,42 @@ fun OutputPillBadge(
     }
     val palette = LocalPalette.current
     LiquidGlassSurface(
-        shape = RoundedCornerShape(22.dp),
-        elevation = 4.dp,
+        shape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp),
+        elevation = DesignTokens.Layout.spaceXsDp,
         modifier = Modifier
-            .height(DesignTokens.Layout.folderToolbarHeightDp)
-            .clickable(onClick = onClick),
+            .height(DesignTokens.Layout.chipHeightDp)
+            .semantics { contentDescription = "播放到：${activeOutput.name}" }
+            .clickable(role = Role.Button, onClick = onClick),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxHeight()
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = DesignTokens.Layout.space3xlDp)
+                .clearAndSetSemantics {},
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.folderIndentDp),
         ) {
             OutputDeviceGlyph(
                 kind = activeOutput.kind,
                 tint = palette.ink2,
-                iconSize = DesignTokens.Layout.gutterDp - DesignTokens.Layout.dockCapsulePaddingDp,
+                iconSize = DesignTokens.Layout.deviceIconDp,
             )
-            Spacer(Modifier.width(6.dp))
-            Text(text = "播放到 ", color = palette.ink2, fontSize = DesignTokens.TypeSize.micro)
+            Text(text = "播放到", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption, maxLines = 1)
             Text(
                 text = activeOutput.name,
                 color = palette.inkBright,
-                fontSize = DesignTokens.TypeSize.caption,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = DesignTokens.TypeSize.body,
+                fontWeight = FontWeight(520),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                // 音箱名字很长时收住，不把整个按钮顶出屏幕
+                modifier = Modifier.widthIn(max = DesignTokens.Layout.albumTileDp),
             )
-            Spacer(Modifier.width(3.dp))
-            TfVectorIcon(icon = TfIcon.ChevronDown, tint = palette.ink3, size = 13.dp)
+            SvgPathIcon(
+                pathData = "M2 7l10 10 10-10",
+                tint = palette.ink2.copy(alpha = 0.6f),
+                size = DesignTokens.Layout.folderPillRadiusDp,
+            )
         }
     }
 }

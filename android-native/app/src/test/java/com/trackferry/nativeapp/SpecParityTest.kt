@@ -286,7 +286,9 @@ class SpecParityTest {
     }
 
     private fun renderHome(listen: Boolean) {
-        check("home", listening = listen) { HomeFixture(listen, PlaybackSnapshot(), emptyList()) }
+        // 基准截图里网页顶上多一条“还没有关联小米账号”，把小鱼和下面两行字压低了 56；安卓没有这条，比平时的位置
+        val lift = mapOf("home.cover" to 56f, "home.hint" to 56f, "home.title" to 56f)
+        check("home", listening = listen, lift = lift) { HomeFixture(listen, PlaybackSnapshot(), emptyList()) }
     }
 
     @Composable
@@ -475,6 +477,7 @@ class SpecParityTest {
         page: String,
         skipIds: Set<String> = emptySet(),
         listening: Boolean = false,
+        lift: Map<String, Float> = emptyMap(),
         content: @Composable () -> Unit,
     ) {
         rule.setContent { content() }
@@ -523,7 +526,7 @@ class SpecParityTest {
                     wrong += "$id.$k：原生端没带出这个值"
                     continue
                 }
-                val w = want.getDouble(k).toFloat()
+                val w = want.getDouble(k).toFloat() - (if (k == "y") lift[id] ?: 0f else 0f)
                 val allow = tol[k] ?: 0f
                 if (abs(v - w) > allow) {
                     wrong += "$id.$k：网页 $w，原生 $v（差 ${"%.1f".format(v - w)}，容差 ±$allow）"

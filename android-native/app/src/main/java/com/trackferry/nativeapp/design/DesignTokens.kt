@@ -311,6 +311,14 @@ object DesignTokens {
         val flowRailDp = 22.dp
         val flowNameDropDp = 36.dp
         val flowAsideDp = 58.dp
+        val raftDp = 247.dp
+        val controlIconDp = 25.dp
+        val controlMainGlyphDp = 42.dp
+        val deviceIconDp = 20.dp
+        val sheetCloseDp = 36.dp
+        val coverWallTileDp = 104.dp
+        val coverWallHeightDp = 384.dp
+        val albumTileDp = 150.dp
     }
 
     object Glass {
@@ -385,6 +393,8 @@ object DesignTokens {
         val folderHeadingLineHeight = 27.sp
         val folderMicro = 11.sp
         val folderMicroLineHeight = 14.sp
+        val pickTitle = 16.sp
+        val pickTitleLineHeight = 22.sp
     }
 
     object FolderArt {

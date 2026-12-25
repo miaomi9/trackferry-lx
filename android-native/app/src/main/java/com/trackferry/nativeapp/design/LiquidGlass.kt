@@ -1,5 +1,8 @@
 package com.trackferry.nativeapp.design
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -346,6 +349,8 @@ fun GlassBottomSheet(
     headerAction: (@Composable () -> Unit)? = null,
     showBack: Boolean = false,
     onBack: (() -> Unit)? = null,
+    /** 内容离抽屉两边的距离。选项行自己带内边距的抽屉（播放列表、播放设备）用网页的 10。 */
+    bodyPadding: Dp = DesignTokens.Layout.gutterDp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val p = LocalPalette.current
@@ -451,7 +456,7 @@ fun GlassBottomSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateContentSize(animationSpec = TfMotion.sheetSpring())
-                            .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = 12.dp),
+                            .padding(top = DesignTokens.Layout.spaceMdDp, bottom = DesignTokens.Layout.spaceXlDp),
                     ) {
                         // 顶部手势条
                         Box(
@@ -466,18 +471,23 @@ fun GlassBottomSheet(
                                     .background(p.ink3.copy(alpha = 0.45f)),
                             )
                         }
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(DesignTokens.Layout.nowBarCoverRadiusDp))
+                        // 标题左边离屏幕 32，关闭按钮右边 28（网页 `.sheet-head`）
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = DesignTokens.Layout.sheetCloseDp)
+                                .padding(start = DesignTokens.Layout.controlSecondaryIconDp, end = DesignTokens.Layout.deviceIconDp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (showBack) {
                                 Box(
                                     modifier = Modifier
-                                        .size(34.dp)
+                                        .size(DesignTokens.Layout.sheetCloseDp)
                                         .clip(CircleShape)
                                         .background(p.ink.copy(alpha = 0.11f))
-                                        .clickable { (onBack ?: onDismiss).invoke() },
+                                        .semantics { contentDescription = "返回" }
+                                        .clickable(role = Role.Button) { (onBack ?: onDismiss).invoke() },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     TfVectorIcon(icon = TfIcon.Back, tint = p.ink, size = 16.dp)
@@ -511,23 +521,25 @@ fun GlassBottomSheet(
                                 headerAction()
                             }
                             Spacer(Modifier.width(8.dp))
-                            // 右侧 34dp 圆形关闭按钮（关闭整个弹窗栈）
+                            // 右侧 36dp 圆形关闭按钮（关闭整个弹窗栈）
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(DesignTokens.Layout.sheetCloseDp)
                                     .clip(CircleShape)
                                     .background(p.ink.copy(alpha = 0.11f))
-                                    .clickable(onClick = onDismiss),
+                                    .semantics { contentDescription = "关闭" }
+                                    .clickable(role = Role.Button, onClick = onDismiss),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 TfVectorIcon(icon = TfIcon.Close, tint = p.ink2, size = 15.dp)
                             }
                         }
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(DesignTokens.Layout.spaceLgDp))
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .weight(1f, fill = false),
+                                .weight(1f, fill = false)
+                                .padding(horizontal = bodyPadding),
                         ) {
                             content()
                         }

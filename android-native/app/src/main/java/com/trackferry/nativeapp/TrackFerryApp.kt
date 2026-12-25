@@ -326,6 +326,7 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
             initialQueue = initialTracks,
             initialLyricOffsetMs = preferences.loadLyricOffsetMs(),
             initialShowTranslation = preferences.loadShowTranslation(),
+            initialPlayMode = com.trackferry.nativeapp.model.PlayMode.Loop, // 同网页：没选过时是顺序循环
         )
         networkRepository.onFavoriteConfirmed = playbackStore::setFavorite
         networkRepository.onWriteError = playbackStore::setErrorMessage

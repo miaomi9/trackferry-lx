@@ -20,6 +20,7 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -96,6 +97,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -132,6 +134,7 @@ import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.stage.CoverArtwork
 import com.trackferry.nativeapp.stage.LocalCoverAuthToken
 import com.trackferry.nativeapp.stage.WaterStageBackground
+import com.trackferry.nativeapp.stage.waterArtwork
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
@@ -211,6 +214,8 @@ fun TrackFerryRoot(
     val simulation by app.repository.simulation.collectAsState()
     val playHistory by app.repository.playHistory.collectAsState()
     val eqState by app.audioDsp.eqState.collectAsState()
+    // 此刻页封面底边的位置，水线贴着它
+    var raftBottom by remember { mutableStateOf<Float?>(null) }
     val serverConfig by app.serverConfig.collectAsState()
     val currentMe by app.currentMe.collectAsState()
     val listen = currentMe.isLocalPlayer
@@ -469,24 +474,44 @@ fun TrackFerryRoot(
                         .then(if (enableHaze && hazeState != null) Modifier.hazeSource(state = hazeState) else Modifier)
                         .background(palette.bg),
                 ) {
-                    if (currentTrack != null) {
-                        WaterStageBackground(
-                            artwork = currentTrack.artwork,
-                            isActive = isForeground && activeTab == RootTab.Home && !mvOpen,
-                            performanceTier = performanceTier,
-                            enableRippleTap = activeTab == RootTab.Home,
-                        )
-                    }
-                    // 非「此刻」页覆盖一层柔暗/柔雾可读性遮罩，切 Tab 时丝滑渐变
+                    // 没放歌时也有完整的水面，同网页；其他页水线退到 86% 处，不再整页压暗
+                    WaterStageBackground(
+                        artwork = waterArtwork(currentTrack),
+                        isActive = isForeground && activeTab == RootTab.Home && !mvOpen,
+                        performanceTier = performanceTier,
+                        enableRippleTap = activeTab == RootTab.Home,
+                        raftBottom = raftBottom,
+                        away = activeTab != RootTab.Home,
+                        hasSong = currentTrack != null,
+                    )
+                    // 「此刻」页下半截压一层渐暗，播放键和文字才清楚（网页 `.scene::after`）
                     AnimatedVisibility(
-                        visible = activeTab != RootTab.Home,
+                        visible = activeTab == RootTab.Home,
                         enter = fadeIn(tween(240, easing = FastOutSlowInEasing)),
                         exit = fadeOut(tween(200, easing = FastOutSlowInEasing)),
                     ) {
+                        val playing = currentTrack != null
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(palette.scrimPlayer.copy(alpha = if (palette.isDark) 0.52f else 0.42f)),
+                                .drawBehind {
+                                    val top = size.height * if (playing) 0.36f else 0.46f
+                                    val (mid, end) = when {
+                                        palette.isDark -> if (playing) 0.20f to 0.26f else 0.34f to 0.30f
+                                        else -> if (playing) 0.25f to 0.48f else 0.38f to 0.60f
+                                    }
+                                    drawRect(
+                                        brush = Brush.verticalGradient(
+                                            0f to palette.scrimPlayer.copy(alpha = 0f),
+                                            0.5f to palette.scrimPlayer.copy(alpha = mid),
+                                            1f to palette.scrimPlayer.copy(alpha = end),
+                                            startY = top,
+                                            endY = size.height,
+                                        ),
+                                        topLeft = Offset(0f, top),
+                                        size = Size(size.width, size.height - top),
+                                    )
+                                },
                         )
                     }
 
@@ -511,6 +536,7 @@ fun TrackFerryRoot(
                                 }
                                 HomeScreen(
                                     dockClearance = measuredDockClearance,
+                                    onRaftBottom = { raftBottom = it },
                                     playback = playback,
                                     lyrics = lyrics,
                                     comments = comments,
@@ -919,6 +945,10 @@ fun TrackFerryRoot(
                     onDismiss = { if (listen || displayRoute == SheetRoute.PlaybackMembers) popSheet() else clearSheets() },
                     headerAction = sheetHeaderAction,
                     showBack = sheetStack.size > 1,
+                    bodyPadding = when (displayRoute) {
+                        SheetRoute.Queue, SheetRoute.Output, SheetRoute.SwitchOutput -> DesignTokens.Layout.spaceLgDp
+                        else -> DesignTokens.Layout.gutterDp
+                    },
                     onBack = {
                         app.haptics.lightTick()
                         popSheet()

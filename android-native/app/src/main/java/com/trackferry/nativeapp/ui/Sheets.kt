@@ -1,5 +1,8 @@
 package com.trackferry.nativeapp.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
@@ -219,7 +222,7 @@ internal fun SheetOptionRow(
     content: @Composable RowScope.() -> Unit,
 ) {
     val palette = LocalPalette.current
-    val shape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp)
+    val shape = RoundedCornerShape(DesignTokens.Layout.controlSecondaryIconDp)
     val bgColor = if (selected) {
         if (palette.isDark) palette.ink.copy(alpha = 0.11f) else palette.sheetSolid.copy(alpha = 0.88f)
     } else {
@@ -238,12 +241,12 @@ internal fun SheetOptionRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = DesignTokens.Layout.dockHeightDp)
+            .heightIn(min = DesignTokens.Layout.listenOptionHeightDp)
             .clip(shape)
             .background(bgColor)
             .then(borderMod)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.trackCoverRadiusDp),
+            .padding(horizontal = DesignTokens.Layout.space2xlDp, vertical = DesignTokens.Layout.trackCoverRadiusDp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         content()
@@ -275,6 +278,7 @@ fun QueueBottomSheet(
     GlassBottomSheet(
         visible = visible,
         title = "播放列表",
+        bodyPadding = DesignTokens.Layout.spaceLgDp,
         onDismiss = onDismiss,
         showBack = showBack,
         onBack = onBack,
@@ -351,42 +355,26 @@ internal fun QueueSheetContent(
     val upcomingEntries = comingAll.take(shown)
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        // 顶行：左侧 `本机　歌单名`，右侧 `顺序播放　N 首`
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = listOf(outputName, playlistName).filter { it.isNotBlank() }.joinToString("　"),
-                color = palette.ink2,
-                fontSize = DesignTokens.TypeSize.caption,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = "${playback.playMode.label}　${playback.queue.size} 首",
-                color = palette.ink3,
-                fontSize = DesignTokens.TypeSize.caption,
-            )
-        }
+        QueueHead(outputName, playlistName, playback.playMode.label, playback.queue.size)
         if (playback.outputTargetId == "local" && playback.queue.isNotEmpty()) {
-            Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-            ListAboutBlock(remember(outputName, playlistName, playback.playMode) { hereAbout(outputName, playlistName, playback.playMode.wire) })
+            ListAboutBlock(
+                remember(outputName, playlistName, playback.playMode) { hereAbout(outputName, playlistName, playback.playMode.wire) },
+                Modifier.padding(horizontal = DesignTokens.Layout.space3xlDp),
+            )
         }
 
         // 工具栏（1:1 复刻 app.css:1115-1119 .q-tools：7dp 微圆角浅底无边框按钮，不用垃圾药丸胶囊）
         if (playback.queue.size > 1 && playback.outputTargetId == "local") {
             Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = DesignTokens.Layout.space3xlDp),
                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
             ) {
                 if (upcomingEntries.size > 1) {
                     Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
+                            .heightIn(min = DesignTokens.Layout.folderResumeHeightDp)
                             .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
                             .background(palette.ink.copy(alpha = if (editingOrder) 0.15f else 0.07f))
                             .clickable { editingOrder = !editingOrder }
@@ -400,7 +388,9 @@ internal fun QueueSheetContent(
                     }
                 }
                 Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
+                        .heightIn(min = DesignTokens.Layout.folderResumeHeightDp)
                         .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
                         .background(palette.ink.copy(alpha = 0.07f))
                         .clickable {
@@ -416,224 +406,277 @@ internal fun QueueSheetContent(
                     )
                 }
             }
+            Spacer(Modifier.height(DesignTokens.Layout.spaceLgDp))
         }
-
-        Spacer(Modifier.height(12.dp))
 
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 310.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .weight(1f, fill = false)
+                .heightIn(max = DesignTokens.Layout.controlPlayMaxWidthDp + DesignTokens.Layout.chipHeightDp),
         ) {
             if (currentTrack != null) {
-                item(key = "section-now") {
-                    Text(
-                        text = "正在播放",
-                        color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.micro,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(bottom = 2.dp),
-                    )
-                }
                 item(key = "current-${currentTrack.id}") {
-                    SheetOptionRow(
-                        selected = true,
-                        showCheckWhenSelected = false,
-                    ) {
-                        CoverArtwork(artwork = currentTrack.artwork, size = 40.dp, cornerRadius = 10.dp, coverUrl = currentTrack.coverUrl)
-                        Spacer(Modifier.width(12.dp))
-                        if (playback.isPlaying) {
-                            QueueEqBars(tint = palette.stone)
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = currentTrack.title,
-                                color = palette.stone,
-                                fontSize = DesignTokens.TypeSize.body,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val curSrc = currentTrack.sourceKey.trim()
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp),
-                            ) {
-                                if (curSrc.isNotBlank() && curSrc != "library" && curSrc != "missing") {
-                                    SourceBadgeIcon(
-                                        source = curSrc,
-                                        origin = currentTrack.origin.ifBlank { null },
-                                        size = DesignTokens.Layout.dockBottomMarginDp,
-                                    )
-                                }
-                                Text(
-                                    text = currentTrack.artist,
-                                    color = palette.ink2,
-                                    fontSize = DesignTokens.TypeSize.micro,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                            }
-                        }
-                        if (playback.queue.size > 1) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onRemoveItem(playback.currentIndex) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                TfVectorIcon(icon = TfIcon.Close, tint = palette.ink3, size = 15.dp)
-                            }
-                        }
-                    }
+                    QueueSongRow(
+                        artwork = currentTrack.artwork,
+                        coverUrl = currentTrack.coverUrl,
+                        title = currentTrack.title,
+                        note = currentTrack.artist,
+                        source = currentTrack.sourceKey.trim().takeUnless { it == "library" || it == "missing" }.orEmpty(),
+                        origin = currentTrack.origin,
+                        current = true,
+                        playing = playback.isPlaying,
+                        onRemove = if (playback.queue.size > 1) ({ onRemoveItem(playback.currentIndex) }) else null,
+                    )
                 }
             }
 
             if (upcomingEntries.isNotEmpty()) {
-                item(key = "section-next") {
-                    Text(
-                        text = "接下来",
-                        color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.micro,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
-                    )
-                }
+                item(key = "section-next") { QueueHeading("接下来") }
                 keyedItemsIndexed(upcomingEntries, key = { pos, (origIdx, t) -> "${t.id}_${origIdx}_$pos" }) { pos, (origIdx, track) ->
-                    SheetOptionRow(
-                        selected = false,
-                        onClick = { onSelectIndex(origIdx) },
+                    QueueSongRow(
+                        artwork = track.artwork,
+                        coverUrl = track.coverUrl,
+                        title = track.title,
+                        note = listOf(track.artist, formatTrackDurationText(track.durationMs)).filter { it.isNotBlank() }.joinToString("　"),
+                        source = track.sourceKey.trim().takeUnless { it == "library" || it == "missing" }.orEmpty(),
+                        origin = track.origin,
+                        onPlay = { onSelectIndex(origIdx) },
+                        onRemove = { onRemoveItem(origIdx) },
                     ) {
-                        CoverArtwork(artwork = track.artwork, size = 40.dp, cornerRadius = 10.dp, coverUrl = track.coverUrl)
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = track.title,
-                                color = palette.ink,
-                                fontSize = DesignTokens.TypeSize.body,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val dur = formatTrackDurationText(track.durationMs)
-                            val rowSrc = track.sourceKey.trim()
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp),
-                            ) {
-                                if (rowSrc.isNotBlank() && rowSrc != "library" && rowSrc != "missing") {
-                                    SourceBadgeIcon(
-                                        source = rowSrc,
-                                        origin = track.origin.ifBlank { null },
-                                        size = DesignTokens.Layout.dockBottomMarginDp,
-                                    )
-                                }
-                                Text(
-                                    text = listOf(track.artist, dur).filter { it.isNotBlank() }.joinToString("　"),
-                                    color = palette.ink2,
-                                    fontSize = DesignTokens.TypeSize.micro,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                            }
-                        }
                         if (editingOrder) {
-                            val canUp = pos > 0
-                            val canDown = pos < upcomingEntries.lastIndex
-                            Text(
-                                text = "↑",
-                                color = if (canUp) palette.ink else palette.ink3.copy(alpha = 0.35f),
-                                fontSize = 15.sp,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable(enabled = canUp) {
-                                        val targetOrig = upcomingEntries[pos - 1].first
-                                        onMoveItem(origIdx, targetOrig)
-                                    }
-                                    .padding(horizontal = 7.dp, vertical = 4.dp),
-                            )
-                            Text(
-                                text = "↓",
-                                color = if (canDown) palette.ink else palette.ink3.copy(alpha = 0.35f),
-                                fontSize = 15.sp,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable(enabled = canDown) {
-                                        val targetOrig = upcomingEntries[pos + 1].first
-                                        onMoveItem(origIdx, targetOrig)
-                                    }
-                                    .padding(horizontal = 7.dp, vertical = 4.dp),
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .clickable { onRemoveItem(origIdx) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            TfVectorIcon(icon = TfIcon.Close, tint = palette.ink3, size = 15.dp)
+                            QueueMoveButton("↑", "上移${track.title}", pos > 0) { onMoveItem(origIdx, upcomingEntries[pos - 1].first) }
+                            QueueMoveButton("↓", "下移${track.title}", pos < upcomingEntries.lastIndex) { onMoveItem(origIdx, upcomingEntries[pos + 1].first) }
                         }
                     }
                 }
                 if (comingAll.size > shown) item(key = "more-$shown") {
                     LaunchedEffect(Unit) { shown += ListRules.PAGE }
                 }
-            } else if (currentTrack != null) {
-                item(key = "no-more") {
-                    Text(
-                        text = "后面没有歌了",
-                        color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.caption,
-                        modifier = Modifier.padding(vertical = 12.dp),
-                    )
-                }
             } else {
-                item(key = "empty-queue") {
-                    Text(
-                        text = "没有在放的歌",
-                        color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.caption,
-                        modifier = Modifier.padding(vertical = 12.dp),
-                    )
-                }
+                item(key = "empty-queue") { QueueNone(if (currentTrack != null) "后面没有歌了" else "没有在放的歌") }
             }
         }
 
         if (playback.queue.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
+            QueueStopButton {
+                onStopPlayback()
+                onDismiss()
+            }
+        }
+        if (upcomingEntries.isNotEmpty()) QueueTip()
+    }
+}
+
+/** 顶行：左边「本机　歌单名」，右边「顺序循环　N 首」；没有歌时不写首数（网页 `.q-of`）。 */
+@Composable
+private fun QueueHead(where: String, list: String, mode: String, total: Int) {
+    val palette = LocalPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = DesignTokens.Layout.space3xlDp)
+            .padding(bottom = DesignTokens.Layout.spaceLgDp),
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space3xlDp),
+    ) {
+        Text(
+            text = listOf(where, list).filter { it.isNotBlank() }.joinToString("　"),
+            color = palette.ink2,
+            fontSize = DesignTokens.TypeSize.folderNote,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = listOf(mode, if (total > 0) "$total 首" else "").filter { it.isNotBlank() }.joinToString("　"),
+            color = palette.ink2,
+            fontSize = DesignTokens.TypeSize.folderNote,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun QueueHeading(text: String) {
+    Text(
+        text = text,
+        color = LocalPalette.current.ink2,
+        fontSize = DesignTokens.TypeSize.caption,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(
+            start = DesignTokens.Layout.space3xlDp,
+            top = DesignTokens.Layout.spaceLgDp,
+            bottom = DesignTokens.Layout.space2xsDp,
+        ),
+    )
+}
+
+/** 播放列表里的一首：本机和音箱共用（网页 `.q-song` 和 `.q-x`）。 */
+@Composable
+private fun QueueSongRow(
+    artwork: com.trackferry.nativeapp.model.ArtworkPalette,
+    coverUrl: String?,
+    title: String,
+    note: String,
+    source: String = "",
+    origin: String = "",
+    current: Boolean = false,
+    playing: Boolean = false,
+    enabled: Boolean = true,
+    onPlay: (() -> Unit)? = null,
+    onRemove: (() -> Unit)? = null,
+    trailing: @Composable RowScope.() -> Unit = {},
+) {
+    val palette = LocalPalette.current
+    val shape = RoundedCornerShape(DesignTokens.Layout.gutterDp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = DesignTokens.Layout.space2xsDp)
+            .clip(shape)
+            .background(if (current) palette.ink.copy(alpha = 0.12f) else Color.Transparent),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = DesignTokens.Layout.announceRowDp)
+                .clip(shape)
+                .then(if (onPlay != null) Modifier.clickable(enabled = enabled, onClickLabel = "现在放$title", role = Role.Button, onClick = onPlay) else Modifier)
+                .padding(start = DesignTokens.Layout.spaceXlDp, top = DesignTokens.Layout.spaceSmDp, bottom = DesignTokens.Layout.spaceSmDp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                CoverArtwork(
+                    artwork = artwork,
+                    size = DesignTokens.Layout.chipHeightDp,
+                    cornerRadius = DesignTokens.Layout.folderIndentDp,
+                    coverUrl = coverUrl,
+                )
+                if (playing) {
+                    Box(
+                        modifier = Modifier
+                            .size(DesignTokens.Layout.chipHeightDp)
+                            .clip(RoundedCornerShape(DesignTokens.Layout.folderIndentDp))
+                            .background(Color.Black.copy(alpha = 0.5f)),
+                        contentAlignment = Alignment.Center,
+                    ) { QueueEqBars(tint = Color.White) }
+                }
+            }
+            Spacer(Modifier.width(DesignTokens.Layout.folderGlyphSmallDp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = if (current) palette.stone else palette.ink,
+                    fontSize = DesignTokens.TypeSize.pickTitle,
+                    lineHeight = DesignTokens.TypeSize.pickTitleLineHeight,
+                    fontWeight = FontWeight(520),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
+                ) {
+                    if (source.isNotBlank()) {
+                        SourceBadgeIcon(source = source, origin = origin.ifBlank { null }, size = DesignTokens.Layout.folderGlyphDp)
+                    }
+                    Text(
+                        text = note,
+                        color = palette.ink2,
+                        fontSize = DesignTokens.TypeSize.caption,
+                        lineHeight = DesignTokens.TypeSize.captionLineHeight,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+            }
+        }
+        trailing()
+        if (onRemove != null) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(palette.danger.copy(alpha = 0.14f))
-                    .border(1.dp, palette.danger.copy(alpha = 0.32f), RoundedCornerShape(20.dp))
-                    .clickable {
-                        onStopPlayback()
-                        onDismiss()
-                    },
+                    .size(DesignTokens.Layout.folderChildArtDp)
+                    .clip(CircleShape)
+                    .semantics { contentDescription = if (current) "移出$title，放下一首" else "移出$title" }
+                    .clickable(enabled = enabled, role = Role.Button, onClick = onRemove),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = "停止播放",
-                    color = palette.bad,
-                    fontSize = DesignTokens.TypeSize.body,
-                    fontWeight = FontWeight.Medium,
-                )
+                TfVectorIcon(icon = TfIcon.Close, tint = palette.ink2, size = DesignTokens.Layout.folderGlyphDp)
             }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "移出只影响这次播放，不会动歌单和曲库。",
-                color = palette.ink3,
-                fontSize = DesignTokens.TypeSize.micro,
-            )
         }
     }
+}
+
+@Composable
+private fun QueueMoveButton(mark: String, label: String, enabled: Boolean, onClick: () -> Unit) {
+    val palette = LocalPalette.current
+    Box(
+        modifier = Modifier
+            .size(DesignTokens.Layout.folderResumeHeightDp)
+            .clip(CircleShape)
+            .semantics { contentDescription = label }
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(mark, color = if (enabled) palette.ink else palette.ink3.copy(alpha = 0.35f), fontSize = DesignTokens.TypeSize.body)
+    }
+}
+
+/** 列表空着时居中的一句话（网页 `.q-none`）。 */
+@Composable
+private fun QueueNone(text: String) {
+    Text(
+        text = text,
+        color = LocalPalette.current.ink2,
+        fontSize = DesignTokens.TypeSize.body,
+        lineHeight = DesignTokens.TypeSize.bodyLineHeight,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = DesignTokens.Layout.space3xlDp)
+            .padding(top = DesignTokens.Layout.sheetHandleWidthDp, bottom = DesignTokens.Layout.space5xlDp),
+    )
+}
+
+@Composable
+private fun QueueStopButton(onClick: () -> Unit) {
+    val palette = LocalPalette.current
+    val shape = RoundedCornerShape(DesignTokens.Layout.deviceIconDp)
+    Row(
+        modifier = Modifier
+            .padding(top = DesignTokens.Layout.spaceXlDp, start = DesignTokens.Layout.space2xsDp, end = DesignTokens.Layout.space2xsDp)
+            .fillMaxWidth()
+            .heightIn(min = DesignTokens.Layout.trackCoverSizeDp + DesignTokens.Layout.space2xsDp)
+            .clip(shape)
+            .background(palette.ink.copy(alpha = if (palette.isDark) 0.14f else 0.08f))
+            .clickable(role = Role.Button, onClick = onClick),
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(DesignTokens.Layout.spaceXlDp)
+                .clip(RoundedCornerShape(DesignTokens.Layout.space2xsDp))
+                .background(palette.ink),
+        )
+        Text("停止播放", color = palette.ink, fontSize = DesignTokens.TypeSize.pickTitle, fontWeight = FontWeight(560))
+    }
+}
+
+@Composable
+private fun QueueTip() {
+    Text(
+        text = "移出只影响这次播放，不会动歌单和曲库。",
+        color = LocalPalette.current.ink2,
+        fontSize = DesignTokens.TypeSize.folderSmall,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = DesignTokens.Layout.space3xlDp)
+            .padding(top = DesignTokens.Layout.spaceLgDp, bottom = DesignTokens.Layout.spaceXsDp),
+    )
 }
 
 @Composable
@@ -1770,111 +1813,43 @@ private fun SpeakerQueueSheetContent(
 
     val currentTrack = playback.currentTrack
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = listOf(deviceName, listName).filter { it.isNotBlank() }.joinToString("　"),
-                color = palette.ink2,
-                fontSize = DesignTokens.TypeSize.caption,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Spacer(Modifier.width(DesignTokens.Layout.playerCoverRadiusDp))
-            Text(
-                text = listOf(modeLabel, if (total > 0) "$total 首" else "").filter { it.isNotBlank() }.joinToString("　"),
-                color = palette.ink3,
-                fontSize = DesignTokens.TypeSize.caption,
-            )
-        }
+        QueueHead(deviceName, listName, modeLabel, total)
         about?.let {
-            Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-            ListAboutBlock(it)
+            ListAboutBlock(it, Modifier.padding(horizontal = DesignTokens.Layout.space3xlDp))
         }
         if (!errorMsg.isNullOrBlank()) {
             Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-            Text(text = errorMsg.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
+            Text(
+                text = errorMsg.orEmpty(),
+                color = palette.bad,
+                fontSize = DesignTokens.TypeSize.caption,
+                modifier = Modifier.padding(horizontal = DesignTokens.Layout.space3xlDp),
+            )
         }
-        Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
+                .weight(1f, fill = false)
                 .heightIn(max = DesignTokens.Layout.controlPlayMaxWidthDp + DesignTokens.Layout.chipHeightDp),
-            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp),
         ) {
             if (currentTrack != null) {
                 item(key = "remote-now") {
-                    SheetOptionRow(selected = true, showCheckWhenSelected = false, onClick = null) {
-                        CoverArtwork(
-                            artwork = currentTrack.artwork,
-                            size = DesignTokens.Layout.nowBarCoverSizeDp,
-                            cornerRadius = DesignTokens.Layout.trackCoverRadiusDp,
-                            coverUrl = currentTrack.coverUrl,
-                        )
-                        Spacer(Modifier.width(DesignTokens.Layout.dockBottomMarginDp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = currentTrack.title,
-                                color = palette.stone,
-                                fontSize = DesignTokens.TypeSize.body,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val curSrc = currentTrack.sourceKey.trim()
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp),
-                            ) {
-                                if (curSrc.isNotBlank() && curSrc != "library" && curSrc != "missing") {
-                                    SourceBadgeIcon(
-                                        source = curSrc,
-                                        origin = currentTrack.origin.ifBlank { null },
-                                        size = DesignTokens.Layout.dockBottomMarginDp,
-                                    )
-                                }
-                                Text(
-                                    text = currentTrack.artist,
-                                    color = palette.ink2,
-                                    fontSize = DesignTokens.TypeSize.micro,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                            }
-                        }
-                        if (playback.isPlaying) {
-                            Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-                            QueueEqBars(tint = palette.stone)
-                        }
-                        Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-                        Box(
-                            modifier = Modifier
-                                .size(DesignTokens.Layout.sheetHandleWidthDp)
-                                .clip(CircleShape)
-                                .clickable(enabled = busyKey.isEmpty()) {
-                                    sendQueueAction("now", JSONObject().put("action", "remove").put("now", true))
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            TfVectorIcon(icon = TfIcon.Close, tint = palette.ink3, size = DesignTokens.Layout.dockBottomMarginDp)
-                        }
-                    }
+                    QueueSongRow(
+                        artwork = currentTrack.artwork,
+                        coverUrl = currentTrack.coverUrl,
+                        title = currentTrack.title,
+                        note = currentTrack.artist,
+                        source = currentTrack.sourceKey.trim().takeUnless { it == "library" || it == "missing" }.orEmpty(),
+                        origin = currentTrack.origin,
+                        current = true,
+                        playing = playback.isPlaying,
+                        enabled = busyKey.isEmpty(),
+                        onRemove = { sendQueueAction("now", JSONObject().put("action", "remove").put("now", true)) },
+                    )
                 }
             }
             if (wishes.isNotEmpty()) {
-                item(key = "remote-wishes-title") {
-                    Text(
-                        text = "下一首放",
-                        color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.micro,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(top = DesignTokens.Layout.trackCoverRadiusDp, bottom = DesignTokens.Layout.dockCapsulePaddingDp),
-                    )
-                }
+                item(key = "remote-wishes-title") { QueueHeading("下一首放") }
                 keyedItems(wishes, key = { "w-${it.key}" }) { row ->
                     RemoteQueueSongRow(
                         row = row,
@@ -1889,15 +1864,7 @@ private fun SpeakerQueueSheetContent(
                 }
             }
             if (songs.isNotEmpty()) {
-                item(key = "remote-next-title") {
-                    Text(
-                        text = "接下来",
-                        color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.micro,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(top = DesignTokens.Layout.trackCoverRadiusDp, bottom = DesignTokens.Layout.dockCapsulePaddingDp),
-                    )
-                }
+                item(key = "remote-next-title") { QueueHeading("接下来") }
                 keyedItems(songs, key = { "s-${it.key}" }) { row ->
                     RemoteQueueSongRow(
                         row = row,
@@ -1949,46 +1916,17 @@ private fun SpeakerQueueSheetContent(
                 }
             } else if (!loading && songs.isEmpty() && wishes.isEmpty()) {
                 item(key = "remote-empty") {
-                    Text(
-                        text = if (currentTrack != null) "后面没有歌了" else "没有在放的歌",
-                        color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.caption,
-                        modifier = Modifier.padding(vertical = DesignTokens.Layout.gutterDp),
-                    )
+                    QueueNone(if (currentTrack != null) "后面没有歌了" else "没有在放的歌")
                 }
             }
         }
         if (currentTrack != null || songs.isNotEmpty()) {
-            Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
-                    .background(palette.bad.copy(alpha = 0.12f))
-                    .clickable {
-                        onStopPlayback()
-                        onDismiss()
-                    }
-                    .padding(vertical = DesignTokens.Layout.dockBottomMarginDp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "停止播放",
-                    color = palette.bad,
-                    fontSize = DesignTokens.TypeSize.body,
-                    fontWeight = FontWeight.Medium,
-                )
+            QueueStopButton {
+                onStopPlayback()
+                onDismiss()
             }
         }
-        if (songs.isNotEmpty() || wishes.isNotEmpty()) {
-            Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-            Text(
-                text = "移出只影响这次播放，不会动歌单和曲库。",
-                color = palette.ink3,
-                fontSize = DesignTokens.TypeSize.micro,
-            )
-        }
+        if (songs.isNotEmpty() || wishes.isNotEmpty()) QueueTip()
     }
 }
 
@@ -1999,61 +1937,23 @@ private fun RemoteQueueSongRow(
     onPlay: () -> Unit,
     onRemove: () -> Unit,
 ) {
-    val palette = LocalPalette.current
     val art = remember(row.key) { com.trackferry.nativeapp.network.ClientApiService.paletteForSeed(row.key + row.title) }
     val subText = listOf(
         row.artist,
         formatTrackDurationText(row.durationMs),
         if (row.automatic) "随机接上" else "",
     ).filter { it.isNotBlank() }.joinToString("　")
-    SheetOptionRow(selected = false, showCheckWhenSelected = false, onClick = if (busy) null else onPlay) {
-        CoverArtwork(
-            artwork = art,
-            size = DesignTokens.Layout.nowBarCoverSizeDp,
-            cornerRadius = DesignTokens.Layout.trackCoverRadiusDp,
-            coverUrl = row.coverUrl,
-        )
-        Spacer(Modifier.width(DesignTokens.Layout.dockBottomMarginDp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = row.title,
-                color = palette.ink,
-                fontSize = DesignTokens.TypeSize.body,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp),
-            ) {
-                if (row.source.isNotBlank()) {
-                    SourceBadgeIcon(
-                        source = row.source,
-                        origin = row.origin.ifBlank { null },
-                        size = DesignTokens.Layout.dockBottomMarginDp,
-                    )
-                }
-                Text(
-                    text = subText,
-                    color = palette.ink2,
-                    fontSize = DesignTokens.TypeSize.micro,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-        Box(
-            modifier = Modifier
-                .size(DesignTokens.Layout.sheetHandleWidthDp)
-                .clip(CircleShape)
-                .clickable(enabled = !busy, onClick = onRemove),
-            contentAlignment = Alignment.Center,
-        ) {
-            TfVectorIcon(icon = TfIcon.Close, tint = palette.ink3, size = DesignTokens.Layout.dockBottomMarginDp)
-        }
-    }
+    QueueSongRow(
+        artwork = art,
+        coverUrl = row.coverUrl,
+        title = row.title,
+        note = subText,
+        source = row.source,
+        origin = row.origin,
+        enabled = !busy,
+        onPlay = onPlay,
+        onRemove = onRemove,
+    )
 }
 
 @Composable
@@ -3973,16 +3873,18 @@ internal fun OutputSheetContent(
                     }
                     selected && currentTrack != null -> if (isPlaying) currentTrack.title else "停着　${currentTrack.title}"
                     pulse != null -> when (pulse.state) {
+                        "starting" -> "正在连接"
                         "listening" -> "正在听"
-                        "sleep" -> "睡眠时段"
-                        "error" -> "暂时读不到"
+                        "error" -> "读取失败"
+                        "paused" -> "已暂停"
+                        "unsupported" -> "这个型号暂不支持"
                         else -> "没有在听"
                     }
                     else -> target.subtitle.ifBlank { "没有在听" }
                 }
                 OutputKind.Tv, OutputKind.Cast -> when {
                     selected && currentTrack != null -> if (isPlaying) currentTrack.title else "停着　${currentTrack.title}"
-                    else -> target.subtitle.ifBlank { "空闲" }
+                    else -> target.subtitle.ifBlank { "待播" }
                 }
             }
 
@@ -3997,7 +3899,7 @@ internal fun OutputSheetContent(
                         CoverArtwork(
                             artwork = com.trackferry.nativeapp.network.ClientApiService.paletteForSeed("${target.id}-$liveSongTitle"),
                             size = DesignTokens.Layout.chipHeightDp,
-                            cornerRadius = DesignTokens.Layout.dockBottomMarginDp,
+                            cornerRadius = DesignTokens.Layout.space2xlDp,
                             coverUrl = liveCoverUrl,
                         )
                     }
@@ -4005,7 +3907,7 @@ internal fun OutputSheetContent(
                         CoverArtwork(
                             artwork = currentTrack.artwork,
                             size = DesignTokens.Layout.chipHeightDp,
-                            cornerRadius = DesignTokens.Layout.dockBottomMarginDp,
+                            cornerRadius = DesignTokens.Layout.space2xlDp,
                             coverUrl = currentTrack.coverUrl,
                         )
                     }
@@ -4013,24 +3915,26 @@ internal fun OutputSheetContent(
                         Box(
                             modifier = Modifier
                                 .size(DesignTokens.Layout.chipHeightDp)
-                                .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
+                                .clip(RoundedCornerShape(DesignTokens.Layout.space2xlDp))
                                 .background(palette.ink.copy(alpha = 0.09f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             OutputDeviceGlyph(
                                 kind = target.kind,
                                 tint = palette.ink,
+                                iconSize = DesignTokens.Layout.deviceIconDp,
                             )
                         }
                     }
                 }
-                Spacer(Modifier.width(DesignTokens.Layout.dockBottomMarginDp))
+                Spacer(Modifier.width(DesignTokens.Layout.space2xlDp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = target.name,
                         color = palette.ink,
-                        fontSize = DesignTokens.TypeSize.body,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = DesignTokens.TypeSize.pickTitle,
+                        lineHeight = DesignTokens.TypeSize.pickTitleLineHeight,
+                        fontWeight = FontWeight(540),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -4038,7 +3942,8 @@ internal fun OutputSheetContent(
                         Text(
                             text = statusText,
                             color = palette.ink2,
-                            fontSize = DesignTokens.TypeSize.micro,
+                            fontSize = DesignTokens.TypeSize.caption,
+                            lineHeight = DesignTokens.TypeSize.captionLineHeight,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -4084,7 +3989,7 @@ internal fun SwitchOutputSheetContent(
     var doneTargetId by remember { mutableStateOf("") }
     var inlineError by remember { mutableStateOf<String?>(null) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xsDp)) {
         if (choices.isEmpty()) {
             Text(
                 text = "当前没有其他在线的音箱或电视可切换。",
@@ -4132,7 +4037,10 @@ internal fun SwitchOutputSheetContent(
                         } else null,
                     ) {
                         Box(
-                            modifier = Modifier.size(DesignTokens.Layout.sheetHandleWidthDp),
+                            modifier = Modifier
+                                .size(DesignTokens.Layout.chipHeightDp)
+                                .clip(RoundedCornerShape(DesignTokens.Layout.space2xlDp))
+                                .background(palette.ink.copy(alpha = 0.09f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             OutputDeviceGlyph(
@@ -4140,17 +4048,19 @@ internal fun SwitchOutputSheetContent(
                                 tint = when {
                                     isDoneRow -> palette.ok
                                     isBusyRow -> palette.stone
-                                    else -> palette.ink2
+                                    else -> palette.ink
                                 },
+                                iconSize = DesignTokens.Layout.deviceIconDp,
                             )
                         }
-                        Spacer(Modifier.width(DesignTokens.Layout.dockBottomMarginDp))
+                        Spacer(Modifier.width(DesignTokens.Layout.space2xlDp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = target.name,
                                 color = if (isBusyRow || isDoneRow) palette.stone else palette.ink,
-                                fontSize = DesignTokens.TypeSize.body,
-                                fontWeight = FontWeight.SemiBold,
+                                fontSize = DesignTokens.TypeSize.pickTitle,
+                                lineHeight = DesignTokens.TypeSize.pickTitleLineHeight,
+                                fontWeight = FontWeight(540),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -4158,7 +4068,8 @@ internal fun SwitchOutputSheetContent(
                                 Text(
                                     text = activeSub,
                                     color = if (isDoneRow) palette.ok else palette.ink2,
-                                    fontSize = DesignTokens.TypeSize.micro,
+                                    fontSize = DesignTokens.TypeSize.caption,
+                                    lineHeight = DesignTokens.TypeSize.captionLineHeight,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )

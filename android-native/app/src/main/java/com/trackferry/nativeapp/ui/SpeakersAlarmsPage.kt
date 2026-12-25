@@ -778,8 +778,8 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
             contentPadding = PaddingValues(
                 start = DesignTokens.Layout.gutterDp,
                 end = DesignTokens.Layout.gutterDp,
-                // 对齐网页音箱页标题纵坐标（比原 64dp 下移 5dp 到 69dp）
-                top = statusTop + DesignTokens.Layout.updateBadgeDp + DesignTokens.Layout.folderGlyphSmallDp,
+                // 对齐网页 .at-speakers .content 手机版 padding-top: safe-top + 64px
+                top = statusTop + DesignTokens.Layout.updateBadgeDp + DesignTokens.Layout.spaceMdDp,
                 bottom = bottomClearance,
             ),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),

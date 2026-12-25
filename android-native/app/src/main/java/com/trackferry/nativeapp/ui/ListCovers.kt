@@ -60,6 +60,9 @@ internal fun RefreshListCovers(app: TrackFerryApp?) {
             customCovers.update { old ->
                 (0 until (ids?.length() ?: 0)).associate { i -> ids!!.optString(i).let { it to (old?.get(it) ?: 0L) } }
             }
+        }.onFailure {
+            // 同网页：读到失败当空集合，按钮仍可点；已有记录留住，等下次成功再更新
+            customCovers.update { old -> old ?: emptyMap() }
         }
     }
 }

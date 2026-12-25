@@ -144,4 +144,18 @@ class PlaybackStoreTest {
         assertFalse(shouldResumeAfterRoute(cut, 5L, "t-1", "local", isPlayingIntent = true, nowMs = 71_000L))
     }
 
+    @Test
+    fun takingOverRemoteQueueKeepsItWhenLocalSessionWasDropped() {
+        val local = sampleTracks().take(1)
+        val remote = sampleTracks().drop(1)
+        val store = PlaybackStore(initialQueue = local)
+        store.saveLocalSession()
+        store.setOutputTarget("tv-1")
+        store.setQueue(remote, startIndex = 1)
+        store.setOutputTarget("local")
+        store.dropLocalSession()
+        assertFalse(store.restoreLocalSession())
+        assertEquals(remote, store.state.value.queue)
+        assertEquals(1, store.state.value.currentIndex)
+    }
 }

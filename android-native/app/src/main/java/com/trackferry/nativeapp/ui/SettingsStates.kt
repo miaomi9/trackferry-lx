@@ -241,9 +241,10 @@ internal fun storageReport(usedBytes: Long, limitMb: Int, fallback: Boolean, son
 /** 连上服务端时“连接”一项的状态和说明，同网页 `ConnectionCard.tsx`。[route] 是“在家”或“在外”。 */
 internal fun connectionReport(homeUrl: String, awayUrl: String, route: String): Pair<String, String> {
     fun bare(url: String) = url.removePrefix("https://").removePrefix("http://").trimEnd('/')
+    val hasBoth = homeUrl.isNotBlank() && awayUrl.isNotBlank() && homeUrl != awayUrl
     val one = homeUrl.ifBlank { awayUrl }
     return when {
-        homeUrl.isNotBlank() && awayUrl.isNotBlank() -> "现在走：$route" to "在家 ${bare(homeUrl)} · 在外 ${bare(awayUrl)}"
+        hasBoth -> "现在走：$route" to "在家 ${bare(homeUrl)} · 在外 ${bare(awayUrl)}"
         one.isNotBlank() -> bare(one) to "这台设备现在走：$route"
         else -> "还没设置" to "填上地址后，音箱、手机和电脑就能连接这台 TrackFerry"
     }

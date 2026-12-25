@@ -106,6 +106,14 @@ internal class ListeningArchive(root: File, server: String, user: Long) {
         revision = next
     }
 
+    /** 只删存档里的播放队列，保留“最近听过”的历史。 */
+    fun forgetQueue() {
+        position.delete()
+        if (revision.isNotEmpty()) File(directory, "$revision.json").delete()
+        lastQueue = null
+        revision = ""
+    }
+
     fun read(base: String): Snapshot {
         fun decode(value: JSONObject): Track {
             val id = value.getString("id")
@@ -157,14 +165,17 @@ internal class ListeningSession(private val root: File, private val controller: 
     val partition get() = owner
 
     private data class Write(val archive: ListeningArchive, val state: PlaybackSnapshot, val position: Long,
-        val playlist: String?, val history: List<HeardTrack>)
+        val playlist: String?, val history: List<HeardTrack>, val forgetQueue: Boolean = false)
     private val pending = Channel<Write>(Channel.UNLIMITED)
 
     init {
         scope.launch(Dispatchers.IO) {
             for (write in pending) {
                 try {
-                    io.withLock { write.archive.save(write.state, write.position, write.playlist, write.history) }
+                    io.withLock {
+                        if (write.forgetQueue) write.archive.forgetQueue()
+                        else write.archive.save(write.state, write.position, write.playlist, write.history)
+                    }
                 } catch (error: Exception) {
                     withContext(Dispatchers.Main.immediate) { if (archive === write.archive) warn() }
                 }
@@ -223,6 +234,12 @@ internal class ListeningSession(private val root: File, private val controller: 
         if (periodic && now - lastSave < 5_000L) return
         lastSave = now
         pending.trySend(Write(file, state, store.currentPositionMs(), controller.playlist, _recent.value))
+    }
+
+    /** 看着音箱或电视时清掉本机存档里的播放列表；排在已有写盘之后，免得被旧写入盖回来。 */
+    fun forgetQueue() {
+        val file = archive ?: return
+        pending.trySend(Write(file, store.state.value, 0L, null, _recent.value, forgetQueue = true))
     }
 
     fun detach() {

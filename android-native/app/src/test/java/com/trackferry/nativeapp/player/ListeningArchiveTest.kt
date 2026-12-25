@@ -97,4 +97,29 @@ class ListeningArchiveTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun forgettingQueueRemovesSavedListButKeepsRecentHistory() {
+        val root = Files.createTempDirectory("tf-listen-forget").toFile()
+        try {
+            val archive = ListeningArchive(root, "srv-1", 4L)
+            val recent = listOf(HeardTrack(sampleTrack("401", "最近听过"), 1_700_000_000_000L))
+            archive.save(
+                state = PlaybackSnapshot(
+                    queue = listOf(sampleTrack("301", "要清掉的本机列表")),
+                    currentIndex = 0,
+                ),
+                positionMs = 12_000L,
+                playlist = "pl-2",
+                recent = recent,
+            )
+            archive.forgetQueue()
+            val restarted = ListeningArchive(root, "srv-1", 4L).read("http://127.0.0.1:18561")
+            assertTrue(restarted.queue.isEmpty())
+            assertEquals(listOf("401"), restarted.recent.map { it.track.id })
+            assertEquals(1_700_000_000_000L, restarted.recent.single().time)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

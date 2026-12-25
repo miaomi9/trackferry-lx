@@ -509,11 +509,16 @@ class MvTest {
             assertEquals("按住时后面几下会落到歌上，松手才关", MvDo.None, press(KeyEvent.KEYCODE_MEDIA_NEXT, mode, 3))
             assertEquals(MvDo.Next, mvKey(KeyEvent.KEYCODE_MEDIA_NEXT, mode, false))
         }
-        for ((key, act) in listOf(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE to MvDo.SongToggle, KeyEvent.KEYCODE_MEDIA_PLAY to MvDo.SongPlay, KeyEvent.KEYCODE_MEDIA_PAUSE to MvDo.SongPause)) {
-            assertEquals("说原因时 MV 不占声音，播放键归歌", act, press(key, MvMode.Notice))
+        for ((key, act) in listOf(
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE to MvDo.SongToggle,
+            KeyEvent.KEYCODE_MEDIA_PLAY to MvDo.SongPlay,
+            KeyEvent.KEYCODE_MEDIA_PAUSE to MvDo.SongPause,
+            KeyEvent.KEYCODE_MEDIA_STOP to MvDo.SongPause,
+        )) {
+            assertEquals("说原因时 MV 不占声音，播放和停止键都归歌", act, press(key, MvMode.Notice))
             assertEquals(MvDo.None, press(key, MvMode.Notice, 1))
+            assertEquals(MvDo.None, mvKey(key, MvMode.Notice, false))
         }
-        assertEquals("说原因时停止键也归歌", MvDo.Pass, press(KeyEvent.KEYCODE_MEDIA_STOP, MvMode.Notice))
     }
 
     @Test fun thereIsAlwaysAButtonToHoldFocusUntilThePictureIsOut() {

@@ -170,7 +170,7 @@ class SpecParityTest {
             }
         }
         rule.onNodeWithTag("listen.about", useUnmergedTree = true).assertIsDisplayed()
-        rule.onNodeWithText("下载应用").performClick()
+        rule.onNodeWithText("下载客户端").performClick()
         rule.onNodeWithText("安卓手机").assertExists()
         rule.onNodeWithText("madrays ↗").assertExists()
     }

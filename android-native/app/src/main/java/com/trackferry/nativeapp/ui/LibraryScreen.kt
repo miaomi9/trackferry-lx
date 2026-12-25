@@ -609,7 +609,9 @@ private fun LibraryHomeContent(
     val foldersEntry = LocalFoldersEntry.current
     var foldersReady by remember { mutableStateOf(foldersEntry ?: false) }
     val listen = LocalListening.current
-    LaunchedEffect(app, isLive, library.catalogRevision) {
+    RefreshListCovers(app)
+    val folderView by folderViewChanges.collectAsState()
+    LaunchedEffect(app, isLive, library.catalogRevision, folderView) {
         if (isLive && app != null) {
             launch { app.networkRepository.refreshPlaylists() }
         }
@@ -1777,6 +1779,7 @@ internal fun PlaylistSquareTile(
 ) {
     val palette = LocalPalette.current
     val coverRadius = 14.dp
+    val customCover = rememberListCover(LocalContext.current.applicationContext as? TrackFerryApp, playlist.guid.ifBlank { playlist.id })
     Column(
         modifier = modifier
             .width(136.dp)
@@ -1789,7 +1792,7 @@ internal fun PlaylistSquareTile(
                 .size(136.dp)
                 .then(if (markSpec) Modifier.spec(id = "library.listCover", radius = coverRadius) else Modifier),
         ) {
-            CoverArtwork(artwork = playlist.artwork, size = 136.dp, cornerRadius = coverRadius, coverUrl = playlist.coverUrl)
+            CoverArtwork(artwork = playlist.artwork, size = 136.dp, cornerRadius = coverRadius, coverUrl = customCover ?: playlist.coverUrl)
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)

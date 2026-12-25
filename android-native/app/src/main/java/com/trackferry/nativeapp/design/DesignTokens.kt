@@ -245,6 +245,8 @@ object DesignTokens {
         val listenSourceMinWidthDp = 86.dp
         val listenActionWidthDp = 123.dp
         val listenOptionHeightDp = 64.dp
+        val aboutMarkDp = 96.dp
+        val aboutWordDp = 150.dp
         val trackCoverSizeDp = 48.dp
         val trackCoverRadiusDp = 8.dp
         val hairlineDp = 1.dp

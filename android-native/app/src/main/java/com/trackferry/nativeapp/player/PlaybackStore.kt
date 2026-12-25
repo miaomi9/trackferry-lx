@@ -579,12 +579,13 @@ private val PlayMode.coreValue: Int
         PlayMode.Loop -> 3
     }
 
-/** 点一下播放方式会换成哪一种；按钮的读屏名称也用它，说的和做的是同一件事。 */
-internal fun nextPlayMode(mode: PlayMode): PlayMode =
-    TfCoreBridge.queueRule(5, 0, 0, mode.coreValue)?.let { value -> PlayMode.entries.first { it.coreValue == value } }
-        ?: when (mode) {
-            PlayMode.Sequential -> PlayMode.Loop
-            PlayMode.Loop -> PlayMode.Shuffle
-            PlayMode.Shuffle -> PlayMode.RepeatOne
-            PlayMode.RepeatOne -> PlayMode.Sequential
-        }
+/**
+ * 点一下播放方式会换成哪一种；按钮的读屏名称也用它，说的和做的是同一件事。
+ * 先后同网页 `playlistMode.ts`：顺序、循环、单曲、随机。共用核心里的先后 Windows 还在用，这里不问它。
+ */
+internal fun nextPlayMode(mode: PlayMode): PlayMode = when (mode) {
+    PlayMode.Sequential -> PlayMode.Loop
+    PlayMode.Loop -> PlayMode.RepeatOne
+    PlayMode.RepeatOne -> PlayMode.Shuffle
+    PlayMode.Shuffle -> PlayMode.Sequential
+}

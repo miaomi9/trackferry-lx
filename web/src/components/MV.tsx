@@ -506,7 +506,7 @@ function Screen({ s }: { s: Showing }) {
   const [lain, setLain] = useState(false);
   const portrait = useUpright(), wide = !portrait || full || !!lay, turned = lay === 'turn' && portrait;
   const vp = useViewport(), viewW = turned ? vp.h : vp.w, viewH = turned ? vp.w : vp.h;
-  const phoneWide = wide && viewW > viewH && (turned || finger.matches);
+  const phoneWide = wide && viewW > viewH && viewH <= 520 && (turned || finger.matches);
   const fit = useFitPref();
   const [fitOver, setFitOver] = useState<FitPref | null>(null);
   const [tip, setTip] = useState('');

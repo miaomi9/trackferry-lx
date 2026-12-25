@@ -1897,23 +1897,36 @@ const checks = {
   },
   async 电脑拉矮窗口不裁切不出现铺满() {
     state = { ...fresh(), talk };
-    const t = await open('#/library/tracks', { size: { width: 1000, height: 450 } });
-    await tag(t.page, 1).click();
-    await t.video('!v.paused && v.currentTime > .1');
-    const m = await t.page.evaluate(() => {
+    const measure = (page) => page.evaluate(() => {
       const f = document.querySelector('.mv-frame').getBoundingClientRect();
       return {
         crop: document.querySelector('.mv').classList.contains('mv-crop'),
         fit: getComputedStyle(document.querySelector('.mv-video video')).objectFit,
         toggle: !!document.querySelector('.mv-acts .mv-fit'),
         width: f.width,
+        touch: matchMedia('(pointer: coarse)').matches,
       };
     });
+    const t = await open('#/library/tracks', { size: { width: 1000, height: 450 } });
+    await tag(t.page, 1).click();
+    await t.video('!v.paused && v.currentTime > .1');
+    const m = await measure(t.page);
     assert.equal(m.crop, false, '电脑拉矮不裁切');
     assert.equal(m.fit, 'contain');
     assert.equal(m.toggle, false, '不出现铺满按钮');
     assert.ok(m.width < 1000, '画面按自身比例显示');
     await t.close();
+    // 平板横放是触屏但高度超过手机范围：仍按完整画面，不出现铺满按钮
+    state = { ...fresh(), talk };
+    const tablet = await open('#/library/tracks', { phone: true, size: { width: 1180, height: 820 } });
+    await tag(tablet.page, 1).tap();
+    await tablet.video('!v.paused && v.currentTime > .1');
+    const p = await measure(tablet.page);
+    assert.equal(p.touch, true, '平板是触屏');
+    assert.equal(p.crop, false, '平板默认完整画面');
+    assert.equal(p.fit, 'contain');
+    assert.equal(p.toggle, false, '平板不出现铺满按钮');
+    await tablet.close();
   },
   async 按钮第一帧就在且位置不跳() {
     const snap = (page) => page.evaluate(() => {

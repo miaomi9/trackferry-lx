@@ -1,5 +1,6 @@
 package com.trackferry.nativeapp.player
 
+import android.content.pm.ActivityInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -99,5 +100,41 @@ class MvRulesTest {
         assertTrue(MvManagePolicy.showPlayerSwap(itemCount = 2, canManageCurrentTrack = false))
         assertFalse(MvManagePolicy.showPlayerSwap(itemCount = 1, canManageCurrentTrack = false))
         assertTrue(MvManagePolicy.showPlayerSwap(itemCount = 1, canManageCurrentTrack = true))
+    }
+
+    @Test
+    fun pipPolicyDismissesWhenMvEndsAndShowsFailureHint() {
+        assertTrue(MvPipPolicy.shouldDismissPictureInPicture(inPictureInPicture = true, hasActiveMv = false))
+        assertFalse(MvPipPolicy.shouldDismissPictureInPicture(inPictureInPicture = true, hasActiveMv = true))
+        assertFalse(MvPipPolicy.shouldDismissPictureInPicture(inPictureInPicture = false, hasActiveMv = false))
+
+        assertTrue(MvPipPolicy.showFailureHint(inPictureInPicture = true, phase = MvPhase.FAILED))
+        assertTrue(MvPipPolicy.showFailureHint(inPictureInPicture = true, phase = MvPhase.BLOCKED))
+        assertFalse(MvPipPolicy.showFailureHint(inPictureInPicture = true, phase = MvPhase.ON))
+        assertFalse(MvPipPolicy.showFailureHint(inPictureInPicture = false, phase = MvPhase.FAILED))
+    }
+
+    @Test
+    fun orientationPolicyLocksPortraitOnPhoneExitWithoutAffectingTabletOrNaturalRotation() {
+        val orig = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        // 手机（最短边 < 600dp）点过横屏再退出：先固定竖屏，离开 MV 恢复进入前方向
+        assertTrue(MvOrientationPolicy.shouldLockPortraitAfterExit(wasLockedWide = true, tallVideo = false, widthDp = 915f, heightDp = 412f))
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+            MvOrientationPolicy.targetOrientation(orig, lockedWide = false, forcedPortrait = true, tallVideo = false, leaving = false),
+        )
+        assertEquals(
+            orig,
+            MvOrientationPolicy.targetOrientation(orig, lockedWide = false, forcedPortrait = true, tallVideo = false, leaving = true),
+        )
+        // 手机没点过横屏（仅自然旋转）或竖拍全屏退出：不固定竖屏
+        assertFalse(MvOrientationPolicy.shouldLockPortraitAfterExit(wasLockedWide = false, tallVideo = false, widthDp = 915f, heightDp = 412f))
+        assertFalse(MvOrientationPolicy.shouldLockPortraitAfterExit(wasLockedWide = true, tallVideo = true, widthDp = 412f, heightDp = 915f))
+        assertEquals(
+            orig,
+            MvOrientationPolicy.targetOrientation(orig, lockedWide = false, forcedPortrait = false, tallVideo = false, leaving = false),
+        )
+        // 平板（最短边 >= 600dp）维持原状
+        assertFalse(MvOrientationPolicy.shouldLockPortraitAfterExit(wasLockedWide = true, tallVideo = false, widthDp = 1280f, heightDp = 800f))
     }
 }

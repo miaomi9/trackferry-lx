@@ -164,7 +164,9 @@ import com.trackferry.nativeapp.network.MvPoolResult
 import com.trackferry.nativeapp.player.MvController
 import com.trackferry.nativeapp.player.MvItem
 import com.trackferry.nativeapp.player.MvManagePolicy
+import com.trackferry.nativeapp.player.MvOrientationPolicy
 import com.trackferry.nativeapp.player.MvPhase
+import com.trackferry.nativeapp.player.MvPipPolicy
 import com.trackferry.nativeapp.player.MvRules
 import com.trackferry.nativeapp.player.MvShow
 import com.trackferry.nativeapp.stage.CoverArtwork
@@ -174,6 +176,7 @@ import com.trackferry.nativeapp.stage.formatDuration
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -280,6 +283,7 @@ internal fun MvHostLayer(
     mv: MvController,
     showComments: Boolean = true,
     onToggleComments: () -> Unit = {},
+    onRetryComments: (Track) -> Unit = {},
     commentsFor: @Composable (Track) -> List<CommentItem> = { emptyList() },
     talkStateFor: (@Composable (Track) -> TalkUiState)? = null,
     trackOnlineKeyFor: (Track) -> String? = { t ->
@@ -316,7 +320,7 @@ internal fun MvHostLayer(
     AnimatedVisibility(
         visible = show != null,
         enter = if (move) fadeIn(tween(240)) + scaleIn(tween(360), initialScale = 0.96f) else EnterTransition.None,
-        exit = if (move) fadeOut(tween(200)) else ExitTransition.None,
+        exit = if (move && !inPictureInPicture) fadeOut(tween(200)) else ExitTransition.None,
     ) {
         // 关掉时播放器已经放开，淡出那一下只画封面
         val s = show ?: last?.copy(seen = false, playing = false) ?: return@AnimatedVisibility
@@ -338,6 +342,7 @@ internal fun MvHostLayer(
                 talkState = talkState,
                 showComments = showComments,
                 onToggleComments = onToggleComments,
+                onRetryComments = { onRetryComments(s.track) },
                 onlineKey = trackOnlineKeyFor(s.track),
                 canManageCurrent = canManageTrack(s.track),
                 picking = activePickerTrack != null,
@@ -348,6 +353,11 @@ internal fun MvHostLayer(
                 onEnterPictureInPicture = onEnterPictureInPicture,
             )
         }
+    }
+
+    if (inPictureInPicture && show == null) {
+        // 小窗正在收起回后台的过渡帧盖住主界面，避免闪出缩小后的主页
+        Box(Modifier.fillMaxSize().background(Color.Black))
     }
 
     activePickerTrack?.let { targetTrack ->
@@ -373,6 +383,7 @@ private fun MvScreen(
     talkState: TalkUiState,
     showComments: Boolean,
     onToggleComments: () -> Unit,
+    onRetryComments: () -> Unit,
     onlineKey: String?,
     canManageCurrent: Boolean,
     picking: Boolean,
@@ -398,6 +409,7 @@ private fun MvScreen(
     val safeEnd = safeInsets.calculateEndPadding(layoutDirection)
 
     var lockedWide by rememberSaveable { mutableStateOf(false) }
+    var forcedPortrait by rememberSaveable { mutableStateOf(false) }
     var immersive by rememberSaveable { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
     var reading by remember { mutableStateOf<ReadingComments?>(null) }
@@ -436,6 +448,7 @@ private fun MvScreen(
     LaunchedEffect(leaving) {
         if (leaving) {
             lockedWide = false
+            forcedPortrait = false
             immersive = false
         }
     }
@@ -464,12 +477,19 @@ private fun MvScreen(
             dismissLitSignal++
         }
 
+        val exitLockedWide = {
+            if (MvOrientationPolicy.shouldLockPortraitAfterExit(lockedWide, tall, areaWidthDp, areaHeightDp)) {
+                forcedPortrait = true
+            }
+            lockedWide = false
+        }
+
         BackHandler(enabled = !leaving && !picking && !inPictureInPicture) {
             when {
                 reading != null -> reading = null
                 more -> more = false
                 commentLit -> dismissLitSignal++
-                lockedWide -> lockedWide = false
+                lockedWide -> exitLockedWide()
                 immersive -> immersive = false
                 else -> mv.close()
             }
@@ -498,27 +518,23 @@ private fun MvScreen(
                 }
             }
         }
-        DisposableEffect(activity, lockedWide, immersive, tall, inPictureInPicture) {
+        DisposableEffect(activity, lockedWide, forcedPortrait, immersive, tall, leaving, inPictureInPicture) {
             if (activity == null || inPictureInPicture) return@DisposableEffect onDispose {}
             val bars = WindowCompat.getInsetsController(activity.window, view)
-            if (lockedWide) {
-                activity.requestedOrientation = if (tall) {
-                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                } else {
-                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                }
+            if (lockedWide || !activity.isChangingConfigurations) {
+                activity.requestedOrientation = MvOrientationPolicy.targetOrientation(
+                    origOrientation = origOrientation,
+                    lockedWide = lockedWide,
+                    forcedPortrait = forcedPortrait,
+                    tallVideo = tall,
+                    leaving = leaving,
+                )
+            }
+            if (!leaving && (lockedWide || immersive)) {
                 bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 bars.hide(WindowInsetsCompat.Type.systemBars())
             } else {
-                if (!activity.isChangingConfigurations) {
-                    activity.requestedOrientation = origOrientation
-                }
-                if (immersive) {
-                    bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    bars.hide(WindowInsetsCompat.Type.systemBars())
-                } else {
-                    bars.show(WindowInsetsCompat.Type.systemBars())
-                }
+                bars.show(WindowInsetsCompat.Type.systemBars())
             }
             onDispose {}
         }
@@ -761,7 +777,7 @@ private fun MvScreen(
         val onWideGrowClick: () -> Unit = {
             touched++
             when {
-                lockedWide -> lockedWide = false
+                lockedWide -> exitLockedWide()
                 immersive -> immersive = false
                 else -> immersive = true
             }
@@ -865,6 +881,25 @@ private fun MvScreen(
                             loading = loading && !inPictureInPicture,
                             onSurface = { surfaceRef = it },
                         )
+                        if (MvPipPolicy.showFailureHint(inPictureInPicture, s.phase)) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = DesignTokens.Layout.spaceXlDp)
+                                    .testTag("mv.pip.hint"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "放不了，点开看看",
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    fontSize = DesignTokens.TypeSize.caption,
+                                    lineHeight = DesignTokens.TypeSize.captionLineHeight,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
 
                     if (!inPictureInPicture) {
@@ -1096,6 +1131,7 @@ private fun MvScreen(
                                         onAimChange = { aimMs = it },
                                         onToggleComments = act(onToggleComments),
                                         onEmptyComments = showTip,
+                                        onRetryComments = act(onRetryComments),
                                         onOpenAllComments = act { reading = ReadingComments(null) },
                                         onSwap = onSwapClick,
                                         onPip = enterPip,
@@ -1132,11 +1168,15 @@ private fun MvScreen(
                                     onAimChange = { aimMs = it },
                                     onToggleComments = act(onToggleComments),
                                     onEmptyComments = showTip,
+                                    onRetryComments = act(onRetryComments),
                                     onOpenAllComments = { at -> touched++; reading = ReadingComments(at) },
                                     onLitChanged = { commentLit = it },
                                     onSwap = onSwapClick,
                                     onPip = enterPip,
-                                    onGrow = act { lockedWide = true },
+                                    onGrow = act {
+                                        forcedPortrait = false
+                                        lockedWide = true
+                                    },
                                     act = act,
                                 )
                             }
@@ -1416,6 +1456,7 @@ private fun MvPortraitDeck(
     onAimChange: (Long?) -> Unit,
     onToggleComments: () -> Unit,
     onEmptyComments: (String) -> Unit,
+    onRetryComments: () -> Unit,
     onOpenAllComments: (at: String?) -> Unit,
     onLitChanged: (Boolean) -> Unit,
     onSwap: () -> Unit,
@@ -1593,6 +1634,7 @@ private fun MvPortraitDeck(
                 canPip = canPip,
                 onToggleTalk = onToggleComments,
                 onEmptyTalk = onEmptyComments,
+                onRetryTalk = onRetryComments,
                 onLongClickTalk = { onOpenAllComments(null) },
                 onSwap = onSwap,
                 onPip = onPip,
@@ -1616,6 +1658,7 @@ private fun MvPortraitCapsule(
     canPip: Boolean,
     onToggleTalk: () -> Unit,
     onEmptyTalk: (String) -> Unit,
+    onRetryTalk: () -> Unit,
     onLongClickTalk: () -> Unit,
     onSwap: () -> Unit,
     onPip: () -> Unit,
@@ -1654,9 +1697,12 @@ private fun MvPortraitCapsule(
             if (on) {
                 val ready = talkState.status == TalkLoadStatus.Ready
                 val talkLoading = talkState.status == TalkLoadStatus.Loading
+                val talkFailed = talkState.status == TalkLoadStatus.Failed
                 val emptyMsg = if (talkState.off) "热评已在设置中关闭" else "这首歌暂无热评"
+                val failedMsg = "热评没取到，点一下再试"
                 val talkDesc = when {
                     talkLoading -> "热评加载中"
+                    talkFailed -> failedMsg
                     !ready -> if (talkState.off) "热评已关闭" else "暂无热评"
                     talkOn -> "收起热评气泡"
                     else -> "飘出热评气泡"
@@ -1675,11 +1721,17 @@ private fun MvPortraitCapsule(
                         .fillMaxHeight()
                         .clip(itemShape)
                         .background(activeBg)
-                        .alpha(if (ready) 1f else 0.45f)
+                        .alpha(if (ready || talkFailed) 1f else 0.45f)
                         .combinedClickable(
                             enabled = !talkLoading,
                             role = Role.Button,
-                            onClick = { if (ready) onToggleTalk() else onEmptyTalk(emptyMsg) },
+                            onClick = {
+                                when {
+                                    ready -> onToggleTalk()
+                                    talkFailed -> onRetryTalk()
+                                    else -> onEmptyTalk(emptyMsg)
+                                }
+                            },
                             onLongClick = if (ready) onLongClickTalk else null,
                         )
                         .semantics {
@@ -1822,6 +1874,7 @@ private fun MvWideDeck(
     onAimChange: (Long?) -> Unit,
     onToggleComments: () -> Unit,
     onEmptyComments: (String) -> Unit,
+    onRetryComments: () -> Unit,
     onOpenAllComments: () -> Unit,
     onSwap: () -> Unit,
     onPip: () -> Unit,
@@ -1963,9 +2016,12 @@ private fun MvWideDeck(
                 if (on) {
                     val ready = talkState.status == TalkLoadStatus.Ready
                     val talkLoading = talkState.status == TalkLoadStatus.Loading
+                    val talkFailed = talkState.status == TalkLoadStatus.Failed
                     val emptyMsg = if (talkState.off) "热评已在设置中关闭" else "这首歌暂无热评"
+                    val failedMsg = "热评没取到，点一下再试"
                     val talkDesc = when {
                         talkLoading -> "热评加载中"
+                        talkFailed -> failedMsg
                         !ready -> if (talkState.off) "热评已关闭" else "暂无热评"
                         showComments -> "收起热评弹幕"
                         else -> "飘出热评弹幕"
@@ -1974,9 +2030,16 @@ private fun MvWideDeck(
                         label = talkDesc,
                         active = ready && showComments,
                         ready = ready,
+                        failed = talkFailed,
                         loading = talkLoading,
                         width = actBtnWidth,
-                        onClick = { if (ready) onToggleComments() else onEmptyComments(emptyMsg) },
+                        onClick = {
+                            when {
+                                ready -> onToggleComments()
+                                talkFailed -> onRetryComments()
+                                else -> onEmptyComments(emptyMsg)
+                            }
+                        },
                         onLongClick = if (ready) onOpenAllComments else null,
                     ) { tint ->
                         TfVectorIcon(icon = TfIcon.Comment, tint = tint, size = DesignTokens.Layout.space4xlDp)
@@ -2037,6 +2100,7 @@ private fun MvWideLightToggle(
     label: String,
     active: Boolean,
     ready: Boolean,
+    failed: Boolean,
     loading: Boolean,
     width: Dp,
     onClick: () -> Unit,
@@ -2050,7 +2114,7 @@ private fun MvWideLightToggle(
             .width(width)
             .height(DesignTokens.Layout.trackCoverSizeDp)
             .clip(CircleShape)
-            .alpha(if (ready) 1f else 0.45f)
+            .alpha(if (ready || failed) 1f else 0.45f)
             .combinedClickable(
                 enabled = !loading,
                 role = Role.Button,
@@ -2971,6 +3035,7 @@ internal fun MvPickerSheet(
     var query by remember(track.id) { mutableStateOf(track.title.take(100)) }
     var mine by remember(track.id) { mutableStateOf<List<MvItem>?>(null) }
     var found by remember(track.id) { mutableStateOf<MvPoolResult?>(null) }
+    var searchedOnce by remember(track.id) { mutableStateOf(false) }
     var busy by remember(track.id) { mutableStateOf(false) }
     var error by remember(track.id) { mutableStateOf("") }
 
@@ -2983,21 +3048,30 @@ internal fun MvPickerSheet(
             error = "这首歌不能指定 MV。"
             return@LaunchedEffect
         }
-        runCatching { mv.loadItemsForAdmin(trackId) }
-            .onSuccess { mine = it }
-            .onFailure { error = it.message?.ifBlank { null } ?: "读取 MV 失败，请重试。" }
+        try {
+            mine = mv.loadItemsForAdmin(trackId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.message?.ifBlank { null } ?: "读取 MV 失败，请重试。"
+        }
     }
 
     LaunchedEffect(track.id, query) {
-        if (found != null) delay(220L)
-        runCatching { mv.searchPool(query.trim()) }
-            .onSuccess { res ->
-                found = res
-                error = ""
-            }
-            .onFailure {
-                error = it.message?.ifBlank { null } ?: "读取视频列表失败，请重试。"
-            }
+        if (searchedOnce) {
+            delay(220L)
+        } else {
+            searchedOnce = true
+        }
+        try {
+            val res = mv.searchPool(query.trim())
+            found = res
+            error = ""
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.message?.ifBlank { null } ?: "读取视频列表失败，请重试。"
+        }
     }
 
     fun save(video: Long?, toast: String) {
@@ -3005,15 +3079,16 @@ internal fun MvPickerSheet(
         busy = true
         error = ""
         scope.launch {
-            runCatching { mv.updateMvForTrack(trackId, video) }
-                .onSuccess {
-                    busy = false
-                    onSaved(toast)
-                }
-                .onFailure {
-                    busy = false
-                    error = it.message?.ifBlank { null } ?: "保存 MV 失败，请重试。"
-                }
+            try {
+                mv.updateMvForTrack(trackId, video)
+                busy = false
+                onSaved(toast)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                busy = false
+                error = e.message?.ifBlank { null } ?: "保存 MV 失败，请重试。"
+            }
         }
     }
 

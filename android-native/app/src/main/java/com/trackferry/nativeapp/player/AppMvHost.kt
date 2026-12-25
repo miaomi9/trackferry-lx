@@ -30,9 +30,14 @@ internal class AppMvHost(private val app: TrackFerryApp) : MvHost {
         override fun next() = app.playbackController.nextTrack()
     }
 
-    override suspend fun list(etag: String): MvList? = list(etag, canAdmin, null)
+    override suspend fun list(etag: String): MvList? = list(etag, canAdmin, null, false)
 
-    override suspend fun list(etag: String, canAdmin: Boolean, adminSupported: Boolean?): MvList? {
+    override suspend fun list(
+        etag: String,
+        canAdmin: Boolean,
+        adminSupported: Boolean?,
+        recheckAdmin: Boolean,
+    ): MvList? {
         if (!live) return MvList("", emptySet(), rev = "0", anyVideo = false, adminSupported = false)
         val baseUrl = app.activeBaseUrl()
         val got = app.apiService.mvList(baseUrl, token, etag).getOrThrow() ?: return null
@@ -40,15 +45,17 @@ internal class AppMvHost(private val app: TrackFerryApp) : MvHost {
         val hasRev = got.rev.isNotBlank() && got.rev != "0"
         var hasVideos = got.tracks.isNotEmpty()
         var supported = adminSupported
-        // 管理员在扫到视频（rev != "0"）但未配到歌，或尚未核对服务端是否支持管理接口时，探一次视频池
-        if (canAdmin && supported != false && (got.tracks.isEmpty() && hasRev || got.tracks.isNotEmpty() && supported == null)) {
+        // 管理员在扫到视频（rev != "0"）但未配到歌、尚未核对服务端是否支持管理接口，或满 5 分钟重查时，探一次视频池
+        if (canAdmin && (recheckAdmin || supported != false && (got.tracks.isEmpty() && hasRev || got.tracks.isNotEmpty() && supported == null))) {
             val poolRes = app.apiService.mvPool(baseUrl, token, "")
             val pool = poolRes.getOrNull()
             if (pool != null) {
                 supported = pool.supported
                 if (pool.supported && got.tracks.isEmpty()) hasVideos = pool.total > 0
             } else if (got.tracks.isEmpty()) {
-                return got.copy(etag = "", anyVideo = hasVideos, adminSupported = supported)
+                return got.copy(etag = "", anyVideo = hasVideos, adminSupported = if (recheckAdmin) null else supported)
+            } else if (recheckAdmin) {
+                return got.copy(anyVideo = hasVideos, adminSupported = null)
             }
         }
         return got.copy(anyVideo = hasVideos, adminSupported = supported)

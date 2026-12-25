@@ -1426,6 +1426,11 @@ fun TrackFerryRoot(
                         app.haptics.lightTick()
                         app.playbackStore.toggleCommentBubbles()
                     },
+                    onRetryComments = { mvTrack ->
+                        if (!app.switchingRepository.isSandboxMode()) {
+                            app.networkRepository.retryCommentsForTrack(mvTrack)
+                        }
+                    },
                     talkStateFor = { mvTrack ->
                         remember(mvTrack.id, mvTrack.title, mvTrack.artist, dataRevision, serverConfig.isSandboxMode) {
                             if (app.switchingRepository.isSandboxMode()) {

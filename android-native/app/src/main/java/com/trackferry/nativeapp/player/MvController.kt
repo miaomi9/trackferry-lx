@@ -99,7 +99,12 @@ interface MvHost {
     val canAdmin: Boolean get() = false
     /** 哪些歌有 MV；和 [etag] 一样时给 null，读不到时抛出。旧服务端没有接口，给空清单。 */
     suspend fun list(etag: String): MvList?
-    suspend fun list(etag: String, canAdmin: Boolean, adminSupported: Boolean?): MvList? = list(etag)
+    suspend fun list(
+        etag: String,
+        canAdmin: Boolean,
+        adminSupported: Boolean?,
+        recheckAdmin: Boolean = false,
+    ): MvList? = list(etag)
     suspend fun items(track: Long): List<MvItem>
     suspend fun pool(query: String): MvPoolResult = MvPoolResult(emptyList(), 0, supported = false)
     suspend fun setMv(track: Long, video: Long?): List<MvItem> = error("当前连接不支持管理 MV。")
@@ -140,6 +145,7 @@ class MvController(
     private val infos = mutableMapOf<Long, List<MvItem>>()
     private var etag = ""
     private var adminKnown: Boolean? = null
+    private var adminCheckedAtMs = Long.MIN_VALUE
     private var account = 0
     private var listing: Job? = null
     private var listAgain = false
@@ -162,6 +168,12 @@ class MvController(
 
     // ---- 哪些歌有 MV
 
+    private fun setAdminKnown(supported: Boolean, checkedAtMs: Long) {
+        adminKnown = supported
+        _adminSupported.value = supported
+        adminCheckedAtMs = if (supported) Long.MIN_VALUE else checkedAtMs
+    }
+
     /** 进入应用、回到前台、曲库变化时叫一次；清单没变时服务端只回一句没变。 */
     fun refresh() {
         if (listing?.isActive == true) {
@@ -172,13 +184,16 @@ class MvController(
         listing = scope.launch {
             do {
                 listAgain = false
+                val started = host.now()
                 val canAdmin = host.canAdmin
+                val recheck = canAdmin && adminKnown == false &&
+                    (adminCheckedAtMs == Long.MIN_VALUE || started - adminCheckedAtMs >= MV_ADMIN_RECHECK_MS)
                 val isZeroTag = etag == "0" || etag == "\"0\"" || etag == "W/\"0\""
                 val skipEtag = (_owned.value.isEmpty() && _anyVideo.value) ||
-                    (canAdmin && adminKnown == null && !isZeroTag)
+                    (canAdmin && !isZeroTag && (adminKnown == null || recheck))
                 val sendTag = if (skipEtag) "" else etag
                 val got = try {
-                    host.list(sendTag, canAdmin, adminKnown)
+                    host.list(sendTag, canAdmin, adminKnown, recheck)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -190,9 +205,11 @@ class MvController(
                     infos.clear()
                     _owned.value = got.tracks
                     _anyVideo.value = got.anyVideo || got.tracks.isNotEmpty()
-                    got.adminSupported?.let {
-                        adminKnown = it
-                        _adminSupported.value = it
+                    val supported = got.adminSupported
+                    if (supported != null) {
+                        setAdminKnown(supported, started)
+                    } else if (recheck) {
+                        adminCheckedAtMs = started
                     }
                 }
             } while (listAgain)
@@ -206,6 +223,7 @@ class MvController(
         listing = null
         etag = ""
         adminKnown = null
+        adminCheckedAtMs = Long.MIN_VALUE
         infos.clear()
         _owned.value = emptySet()
         _anyVideo.value = false
@@ -222,11 +240,9 @@ class MvController(
     suspend fun searchPool(query: String): MvPoolResult {
         val res = host.pool(query)
         if (!res.supported) {
-            adminKnown = false
-            _adminSupported.value = false
+            setAdminKnown(false, host.now())
         } else if (adminKnown != true) {
-            adminKnown = true
-            _adminSupported.value = true
+            setAdminKnown(true, host.now())
         }
         return res
     }
@@ -599,6 +615,7 @@ class MvController(
 
     private companion object {
         const val TICK_MS = 250L
+        const val MV_ADMIN_RECHECK_MS = 5 * 60_000L
         const val OFFLINE = "连不上 TrackFerry，MV 停在这里了。"
     }
 }

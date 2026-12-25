@@ -477,7 +477,7 @@ data class LibrarySnapshot(
 )
 
 /** 热评加载状态（对齐 web/src/components/Comments.tsx 的 useTalkState）。 */
-enum class TalkLoadStatus { Loading, Ready, Empty }
+enum class TalkLoadStatus { Loading, Ready, Empty, Failed }
 
 /** 歌曲热评当前状态：加载中、已就绪或为空（区分服务端关闭和这首歌无热评）。 */
 @Immutable

@@ -263,12 +263,12 @@ class MvUiTest {
         assertEquals("切横屏不能重新加载播放器", 1, host.players.size)
         assertTrue("切横屏不能停播", host.player.playing)
 
-        // 第一次返回退出横屏回到竖屏
+        // 第一次返回退出横屏回到竖屏；手机先固定竖屏，避免横拿且开自动旋转时退不回来
         rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
         pump(200L)
         rule.onNodeWithTag("mv.root.portrait").assertIsDisplayed()
         rule.onNodeWithContentDescription("横屏").assertIsDisplayed()
-        assertEquals(original, rule.activity.requestedOrientation)
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, rule.activity.requestedOrientation)
 
         // 再点横屏然后直接点关闭，应恢复原始方向
         rule.onNodeWithContentDescription("横屏").performClick()

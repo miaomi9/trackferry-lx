@@ -1,5 +1,6 @@
 package com.trackferry.nativeapp.player
 
+import android.content.pm.ActivityInfo
 import com.trackferry.nativeapp.data.libraryNumber
 import com.trackferry.nativeapp.model.Track
 import java.util.Locale
@@ -122,4 +123,47 @@ object MvManagePolicy {
     /** 看 MV 底部栏是否显示「换一个 / 更换 MV」按钮：多视频时普通成员也能换着看。 */
     fun showPlayerSwap(itemCount: Int, canManageCurrentTrack: Boolean): Boolean =
         itemCount > 1 || canManageCurrentTrack
+}
+
+/** 系统小窗（画中画）里的收起与失败提示规则。 */
+object MvPipPolicy {
+    /** 仍在系统小窗里但已经没有正在看的 MV（放完或因别的原因关掉）时，收起小窗把任务退回后台。 */
+    fun shouldDismissPictureInPicture(inPictureInPicture: Boolean, hasActiveMv: Boolean): Boolean =
+        inPictureInPicture && !hasActiveMv
+
+    /** 小窗里放不了或中途断开时显示一行小字提示，放大后仍看得到完整说明和按钮。 */
+    fun showFailureHint(inPictureInPicture: Boolean, phase: MvPhase): Boolean =
+        inPictureInPicture && (phase == MvPhase.FAILED || phase == MvPhase.BLOCKED)
+}
+
+/** 手机（最短边 < 600dp）主动点「横屏」后点退出时先固定竖屏，关掉 MV 再恢复进入前方向；平板和未点过「横屏」的不改。 */
+object MvOrientationPolicy {
+    const val PHONE_MAX_SHORT_SIDE_DP = 600f
+
+    fun isPhone(widthDp: Float, heightDp: Float): Boolean =
+        minOf(widthDp, heightDp) < PHONE_MAX_SHORT_SIDE_DP
+
+    fun shouldLockPortraitAfterExit(
+        wasLockedWide: Boolean,
+        tallVideo: Boolean,
+        widthDp: Float,
+        heightDp: Float,
+    ): Boolean = wasLockedWide && !tallVideo && isPhone(widthDp, heightDp)
+
+    fun targetOrientation(
+        origOrientation: Int,
+        lockedWide: Boolean,
+        forcedPortrait: Boolean,
+        tallVideo: Boolean,
+        leaving: Boolean,
+    ): Int = when {
+        leaving -> origOrientation
+        lockedWide -> if (tallVideo) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+        forcedPortrait -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        else -> origOrientation
+    }
 }

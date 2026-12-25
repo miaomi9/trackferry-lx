@@ -304,9 +304,9 @@ fun ChartsScreen(
         ) {
             item(key = "charts_header") {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    // 1. 顶部平台切换栏 `.bd-plats`（高级浮雕凹槽 + 浅色纯白柔影/深色顶光液态玻璃滑块）
+                    // 1. 顶部平台切换栏 `.bd-plats`（对齐网页 flex: 1 0 auto 按名字长短分宽 + 放不下整行缩放到 0.72 + 液态玻璃滑块）
             val selectedPlatformIdx = platforms.indexOfFirst { it.key == activePlatform.key }.coerceAtLeast(0)
-            val platBarShape = RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp)
+            val platBarShape = RoundedCornerShape(DesignTokens.Layout.folderGlyphDp)
             val platPillShape = RoundedCornerShape(DesignTokens.Layout.nowBarCoverRadiusDp)
             val trackBg = if (palette.isDark) Color.Black.copy(alpha = 0.24f) else palette.ink.copy(alpha = 0.065f)
             val thumbBrush = if (palette.isDark) {
@@ -314,10 +314,12 @@ fun ChartsScreen(
             } else {
                 Brush.verticalGradient(listOf(Color.White, Color.White.copy(alpha = 0.94f)))
             }
+            val platMeasurer = rememberTextMeasurer()
+            val platDensity = LocalDensity.current
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(DesignTokens.Layout.nowBarCoverSizeDp + DesignTokens.Layout.dockCapsulePaddingDp)
+                    .height(DesignTokens.Layout.chipHeightDp)
                     .clip(platBarShape)
                     .background(trackBg)
                     .border(
@@ -331,19 +333,84 @@ fun ChartsScreen(
                         .fillMaxSize()
                         .padding(DesignTokens.Layout.dockCapsulePaddingDp),
                 ) {
-                    val segW = maxWidth / platforms.size.coerceAtLeast(1)
+                    val platGap = DesignTokens.Layout.space2xsDp
+                    val platBase = DesignTokens.TypeSize.caption
+                    val roomPx = with(platDensity) { maxWidth.toPx() }
+                    val gapPx = with(platDensity) { platGap.toPx() }
+                    val layout = remember(platforms, roomPx, platDensity) {
+                        with(platDensity) {
+                            fun itemWidthAt(name: String, scale: Float): Float {
+                                val fs = platBase * scale
+                                val textW = platMeasurer.measure(
+                                    text = name,
+                                    style = TextStyle(fontSize = fs, fontWeight = FontWeight(560)),
+                                    maxLines = 1,
+                                ).size.width.toFloat()
+                                val iconW = fs.toPx() * 1.38f
+                                val innerGap = fs.toPx() * 0.40f
+                                val sidePad = fs.toPx() * 0.60f * 2f
+                                return iconW + innerGap + textW + sidePad
+                            }
+                            fun totalAt(scale: Float): Float =
+                                platforms.sumOf { itemWidthAt(it.name, scale).toDouble() }.toFloat() +
+                                    gapPx * (platforms.size - 1).coerceAtLeast(0)
+                            val scale = if (totalAt(1f) <= roomPx + 1f) {
+                                1f
+                            } else {
+                                var lo = TAB_MIN_SCALE
+                                var hi = 1f
+                                if (totalAt(lo) <= roomPx + 1f) {
+                                    repeat(10) {
+                                        val mid = (lo + hi) * 0.5f
+                                        if (totalAt(mid) > roomPx + 1f) hi = mid else lo = mid
+                                    }
+                                }
+                                lo
+                            }
+                            val intrinsics = platforms.map { itemWidthAt(it.name, scale) }
+                            val totalNeeded = intrinsics.sum() + gapPx * (platforms.size - 1).coerceAtLeast(0)
+                            val extraEach = ((roomPx - totalNeeded) / platforms.size.coerceAtLeast(1)).coerceAtLeast(0f)
+                            val widthsPx = if (totalNeeded > roomPx && totalNeeded > 0f) {
+                                val k = (roomPx - gapPx * (platforms.size - 1).coerceAtLeast(0)).coerceAtLeast(1f) /
+                                    intrinsics.sum().coerceAtLeast(1f)
+                                intrinsics.map { it * k }
+                            } else {
+                                intrinsics.map { it + extraEach }
+                            }
+                            val widths = widthsPx.map { it.toDp() }
+                            val offsets = buildList {
+                                var x = 0f
+                                widthsPx.forEach { w ->
+                                    add(x.toDp())
+                                    x += w + gapPx
+                                }
+                            }
+                            Triple(scale, widths, offsets)
+                        }
+                    }
+                    val platScale = layout.first
+                    val slotWidths = layout.second
+                    val slotOffsets = layout.third
+                    val platFontSize = platBase * platScale
+                    val platIconSize = with(platDensity) { (platFontSize * 1.38f).toDp() }
+                    val platIconGap = with(platDensity) { (platFontSize * 0.40f).toDp() }
                     val sliderOffsetState = animateDpAsState(
-                        targetValue = segW * selectedPlatformIdx,
+                        targetValue = slotOffsets.getOrElse(selectedPlatformIdx) { DesignTokens.Layout.space2xsDp * 0f },
                         animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f),
-                        label = "ChartPlatformSlider",
+                        label = "ChartPlatformSliderOffset",
+                    )
+                    val sliderWidthState = animateDpAsState(
+                        targetValue = slotWidths.getOrElse(selectedPlatformIdx) { maxWidth / platforms.size.coerceAtLeast(1) },
+                        animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f),
+                        label = "ChartPlatformSliderWidth",
                     )
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(sliderOffsetState.value.roundToPx(), 0) }
-                            .width(segW)
+                            .width(sliderWidthState.value)
                             .fillMaxHeight()
                             .shadow(
-                                elevation = if (palette.isDark) 4.dp else 3.dp,
+                                elevation = if (palette.isDark) DesignTokens.Layout.spaceXsDp else DesignTokens.Layout.folderBarDp,
                                 shape = platPillShape,
                                 ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.30f else 0.09f),
                                 spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.36f else 0.12f),
@@ -358,9 +425,10 @@ fun ChartsScreen(
                     )
                     Row(
                         modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(platGap),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        platforms.forEach { spec ->
+                        platforms.forEachIndexed { idx, spec ->
                             val selected = spec.key == activePlatform.key
                             val labelColor by animateColorAsState(
                                 targetValue = if (selected) palette.inkBright else palette.ink3,
@@ -369,7 +437,7 @@ fun ChartsScreen(
                             )
                             Row(
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .width(slotWidths[idx])
                                     .fillMaxHeight()
                                     .clip(platPillShape)
                                     .clickable {
@@ -378,8 +446,7 @@ fun ChartsScreen(
                                         onlyLibrary = false
                                         savedNotice = null
                                         boardError = null
-                                    }
-                                    .padding(horizontal = DesignTokens.Layout.dockCapsulePaddingDp),
+                                    },
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center,
                             ) {
@@ -390,16 +457,17 @@ fun ChartsScreen(
                                     colorFilter = if (selected) null else dimIconFilter,
                                     alpha = if (selected) 1f else 0.68f,
                                     modifier = Modifier
-                                        .size(DesignTokens.Layout.gutterDp)
+                                        .size(platIconSize)
                                         .clip(RoundedCornerShape(DesignTokens.Layout.sheetHandleHeightDp)),
                                 )
-                                Spacer(Modifier.width(DesignTokens.Layout.sheetHandleHeightDp))
+                                Spacer(Modifier.width(platIconGap))
                                 Text(
                                     text = spec.name,
                                     color = labelColor,
-                                    fontSize = DesignTokens.TypeSize.caption,
+                                    fontSize = platFontSize,
                                     fontWeight = if (selected) FontWeight(560) else FontWeight.Normal,
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Clip,
                                 )
                             }
@@ -802,10 +870,13 @@ fun ChartsScreen(
                                         Text(
                                             text = rankText,
                                             color = rankColor,
-                                            fontSize = DesignTokens.TypeSize.caption,
+                                            style = TextStyle(
+                                                fontSize = if (item.rank <= 3) DesignTokens.TypeSize.body else DesignTokens.TypeSize.caption,
+                                                fontFeatureSettings = "tnum",
+                                            ),
                                             maxLines = 1,
                                             softWrap = false,
-                                            modifier = Modifier.widthIn(min = DesignTokens.Layout.space5xlDp),
+                                            modifier = Modifier.width(DesignTokens.Layout.space5xlDp),
                                         )
                                         Spacer(Modifier.width(DesignTokens.Layout.spaceLgDp))
                                         Box(Modifier.alpha(faded), contentAlignment = Alignment.Center) {
@@ -923,9 +994,14 @@ private fun BoardStatItem(
         Text(
             text = value,
             color = valueColor,
-            fontSize = DesignTokens.TypeSize.versionNumber,
-            lineHeight = DesignTokens.TypeSize.versionNumber * 1.1f,
-            fontWeight = FontWeight(650),
+            style = TextStyle(
+                fontSize = DesignTokens.TypeSize.titleHero,
+                lineHeight = DesignTokens.TypeSize.folderHeadingLineHeight,
+                fontWeight = FontWeight(650),
+                letterSpacing = DesignTokens.TypeSize.titleHero * -0.02f,
+                fontFeatureSettings = "tnum",
+            ),
+            modifier = Modifier.heightIn(min = DesignTokens.Layout.dockLensRadiusDp),
         )
         Text(
             text = label,
@@ -1005,6 +1081,7 @@ private fun ChartTabs(boards: List<ChartBoard>, hits: List<Int>, selectedIdx: In
         fontSize = DesignTokens.TypeSize.folderMicro,
         lineHeight = DesignTokens.TypeSize.folderMicro * 1.6f,
         fontWeight = FontWeight(520),
+        fontFeatureSettings = "tnum",
     )
     fun tabStyle(scale: Float) = TextStyle(
         fontSize = base * scale,
@@ -1020,16 +1097,31 @@ private fun ChartTabs(boards: List<ChartBoard>, hits: List<Int>, selectedIdx: In
             layout(constraints.maxWidth, placed.height) { placed.place(-extra / 2, 0) }
         },
     ) {
-        val room = constraints.maxWidth
+        val room = constraints.maxWidth.toFloat()
         val names = boards.map { it.boardName }
         val scale = remember(names, hits, room, density) {
             with(density) {
-                // 徽章和间距不跟着缩，只有字和按字号算的边距会缩
+                // 徽章和间距不跟着缩，只有字和按字号算的边距会缩；二分找放得下的最大比例，同网页 fit.ts
                 val fixed = hits.filter { it > 0 }.sumOf {
-                    (measurer.measure(it.toString(), badgeStyle).size.width + DesignTokens.Layout.spaceMdDp.toPx() + DesignTokens.Layout.spaceXlDp.toPx()).toDouble()
-                } + gap.toPx() * (boards.size - 1) + boards.size
-                val flexible = names.sumOf { (measurer.measure(it, tabStyle(1f), maxLines = 1).size.width + base.toPx() * 0.84f).toDouble() }
-                ((room - fixed) / flexible).toFloat().coerceIn(TAB_MIN_SCALE, 1f)
+                    (measurer.measure(it.toString(), badgeStyle, maxLines = 1).size.width +
+                        DesignTokens.Layout.spaceMdDp.toPx() + DesignTokens.Layout.spaceXlDp.toPx()).toDouble()
+                }.toFloat() + gap.toPx() * (boards.size - 1).coerceAtLeast(0)
+                fun totalAt(s: Float): Float = fixed + names.sumOf {
+                    (measurer.measure(it, tabStyle(s), maxLines = 1).size.width + (base * s).toPx() * 0.84f).toDouble()
+                }.toFloat()
+                if (totalAt(1f) <= room + 1f) {
+                    1f
+                } else {
+                    var lo = TAB_MIN_SCALE
+                    var hi = 1f
+                    if (totalAt(lo) <= room + 1f) {
+                        repeat(10) {
+                            val mid = (lo + hi) * 0.5f
+                            if (totalAt(mid) > room + 1f) hi = mid else lo = mid
+                        }
+                    }
+                    lo
+                }
             }
         }
         val style = tabStyle(scale)
@@ -1082,6 +1174,8 @@ private fun ChartTabs(boards: List<ChartBoard>, hits: List<Int>, selectedIdx: In
                             text = hit.toString(),
                             color = if (selected) palette.stone else palette.ink2,
                             style = badgeStyle,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(if (selected) palette.stone.copy(alpha = 0.18f) else palette.ink.copy(alpha = 0.10f))

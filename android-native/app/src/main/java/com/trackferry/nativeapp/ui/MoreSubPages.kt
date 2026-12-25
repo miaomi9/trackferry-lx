@@ -96,12 +96,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
@@ -109,6 +113,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import com.trackferry.nativeapp.design.spec
 import androidx.compose.ui.res.painterResource
@@ -498,19 +503,23 @@ fun TVSubPage(onBack: () -> Unit) {
                 )
                 if (canSettings && tvAvailable) Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
+                        .widthIn(min = DesignTokens.Layout.auroraButtonDp)
+                        .heightIn(min = DesignTokens.Layout.chipHeightDp)
+                        .clip(RoundedCornerShape(DesignTokens.Layout.spaceSmDp))
                         .background(palette.stone)
                         .clickable {
                             app?.haptics?.lightTick()
                             showPairSheet = true
                         }
-                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                        .padding(horizontal = DesignTokens.Layout.space4xlDp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = "配对电视",
                         color = palette.inkOnStone,
-                        fontSize = DesignTokens.TypeSize.caption,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = DesignTokens.TypeSize.body,
+                        fontWeight = FontWeight(520),
+                        maxLines = 1,
                     )
                 }
             }
@@ -521,62 +530,65 @@ fun TVSubPage(onBack: () -> Unit) {
                 if (!tvAvailable || tvsRead) Text(
                     text = if (tvAvailable) "打开电视上的 TrackFerry，选择服务器后输入屏幕上的配对码。" else "这台服务器没有启用电视服务。",
                     color = palette.ink2,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    fontSize = DesignTokens.TypeSize.folderNote,
+                    lineHeight = DesignTokens.TypeSize.folderNoteLineHeight,
                 )
             } else {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    tvs.forEachIndexed { idx, tv ->
-                        if (idx > 0) {
-                            Box(Modifier.fillMaxWidth().height(0.5.dp).background(palette.lineSoft))
-                        }
+                    tvs.forEach { tv ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 13.dp),
+                                .heightIn(min = DesignTokens.Layout.trackRowMinHeightDp)
+                                .padding(vertical = DesignTokens.Layout.spaceMdDp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXlDp),
                         ) {
                             SvgPathIcon(
                                 pathData = "M3 5h18v12H3zM8 20h8",
                                 tint = palette.ink2,
                                 size = DesignTokens.Layout.chipRadiusDp,
                             )
-                            Spacer(Modifier.width(DesignTokens.Layout.dockBottomMarginDp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = tv.name,
                                     color = palette.inkBright,
-                                    fontSize = 16.sp,
+                                    fontSize = DesignTokens.TypeSize.pickTitle,
+                                    lineHeight = DesignTokens.TypeSize.pickTitleLineHeight,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Spacer(Modifier.height(2.dp))
                                 Text(
                                     text = if (tv.online) "在线" else "离线",
-                                    color = if (tv.online) palette.ok else palette.ink3,
-                                    fontSize = DesignTokens.TypeSize.micro,
+                                    color = if (tv.online) palette.teal else palette.ink2,
+                                    fontSize = DesignTokens.TypeSize.caption,
+                                    lineHeight = DesignTokens.TypeSize.captionLineHeight,
                                 )
                             }
-                            if (canSettings) Text(
-                                text = "重命名",
-                                color = palette.ink2,
-                                fontSize = DesignTokens.TypeSize.caption,
-                                fontWeight = FontWeight.Medium,
+                            if (canSettings) Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
+                                    .heightIn(min = DesignTokens.Layout.chipHeightDp)
+                                    .clip(RoundedCornerShape(DesignTokens.Layout.spaceSmDp))
                                     .clickable {
                                         app?.haptics?.lightTick()
                                         editingTv = tv
                                     }
-                                    .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp, vertical = 6.dp),
-                            )
-                            if (canSettings) Text(
-                                text = "解除配对",
-                                color = palette.ink3,
-                                fontSize = DesignTokens.TypeSize.caption,
+                                    .padding(horizontal = DesignTokens.Layout.spaceSmDp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "重命名",
+                                    color = palette.ink2,
+                                    fontSize = DesignTokens.TypeSize.body,
+                                    fontWeight = FontWeight(520),
+                                    maxLines = 1,
+                                )
+                            }
+                            if (canSettings) Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
+                                    .heightIn(min = DesignTokens.Layout.chipHeightDp)
+                                    .clip(RoundedCornerShape(DesignTokens.Layout.spaceSmDp))
                                     .clickable(enabled = removingTvId == null) {
                                         app?.haptics?.lightTick()
                                         tvError = null
@@ -603,9 +615,24 @@ fun TVSubPage(onBack: () -> Unit) {
                                             }
                                         }
                                     }
-                                    .padding(horizontal = DesignTokens.Layout.trackCoverRadiusDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
-                            )
+                                    .padding(horizontal = DesignTokens.Layout.spaceSmDp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "解除配对",
+                                    color = palette.ink2,
+                                    fontSize = DesignTokens.TypeSize.body,
+                                    fontWeight = FontWeight(520),
+                                    maxLines = 1,
+                                )
+                            }
                         }
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(DesignTokens.Layout.hairlineDp)
+                                .background(palette.ink.copy(alpha = 0.10f)),
+                        )
                     }
                 }
             }
@@ -1399,6 +1426,19 @@ fun SaySubPage(
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 48 }
     }
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val performanceTier by (app?.performanceTier?.collectAsState() ?: remember { mutableStateOf(PerformanceTier.Balanced) })
+    val lowPower = performanceTier == PerformanceTier.Low
+    val tabActive = LocalTabActive.current
+    val cfg = LocalConfiguration.current
+    val availHeight = (cfg.screenHeightDp.dp - statusTop).coerceAtLeast(DesignTokens.Layout.folderListMinDp)
+    // 对齐网页 .scene:not(.player) --raft: min(60vw, 30svh)（412×915 下约 247dp），横屏和平板按比例收缩不破版
+    val raftSize = if (cfg.screenWidthDp > DesignTokens.Layout.folderWideDp.value) {
+        minOf(cfg.screenWidthDp.dp * 0.34f, availHeight * 0.42f)
+            .coerceIn(DesignTokens.Layout.listCoverDp, DesignTokens.Layout.raftDp)
+    } else {
+        minOf(cfg.screenWidthDp.dp * 0.60f, availHeight * 0.30f)
+            .coerceIn(DesignTokens.Layout.updateGateRingDp, DesignTokens.Layout.raftDp)
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -1407,229 +1447,274 @@ fun SaySubPage(
             contentPadding = PaddingValues(
                 start = DesignTokens.Layout.gutterDp,
                 end = DesignTokens.Layout.gutterDp,
-                top = statusTop + DesignTokens.Layout.updateBadgeDp + DesignTokens.Layout.spaceMdDp,
+                // 网页 .scene padding-top(safe-top + 56) + .raft margin-top(12) = safe-top + 68dp（约 70）
+                top = statusTop + DesignTokens.Layout.updateBadgeDp + DesignTokens.Layout.spaceXlDp,
                 bottom = subPageBottomClearance + navBarBottom(),
             ),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space5xlDp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            // ── 1. 首屏舞台 (say-scene, 1:1 复刻 Say.tsx:332-349 + app.css:537-541, 708) ──
+            // ── 1. 首屏舞台 (say-scene, 1:1 复刻 Say.tsx:332-349 + app.css:598-602, 898-915) ──
         item {
+            val coverRadius = DesignTokens.Layout.sheetHandleHeightDp
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // 居中大封面（188dp 无外白框，无压字倒影）；无图时显示正版 fish_idle
+                // 顶部大封面（约 247dp）或复用 BrandOnWater（自带水面与静态倒影）；底边即水线
                 if (shownPic != null) {
                     CoverArtwork(
                         artwork = shownPic.artwork,
-                        size = DesignTokens.Layout.playerCoverDp * 2 + DesignTokens.Layout.sheetHandleWidthDp,
-                        cornerRadius = DesignTokens.Layout.playerCoverRadiusDp,
+                        size = raftSize,
+                        cornerRadius = coverRadius,
                         coverUrl = shownPic.coverUrl,
                     )
                 } else {
-                    Box(
-                        modifier = Modifier.size(DesignTokens.Layout.playerCoverDp * 2 + DesignTokens.Layout.sheetHandleWidthDp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Image(
-                            painter = com.trackferry.nativeapp.core.rememberBrandHeroPainter(),
-                            contentDescription = "小鱼",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.size(DesignTokens.Layout.playerCoverDp + DesignTokens.Layout.dockHeightDp),
-                        )
-                    }
+                    BrandOnWater(
+                        animate = tabActive && !lowPower,
+                        description = "小鱼",
+                        modifier = Modifier.size(raftSize),
+                    )
                 }
 
-                Spacer(Modifier.height(DesignTokens.Layout.controlSecondaryIconDp))
-
-                // 居中「小爱同学」
-                Text(
-                    text = "小爱同学",
-                    color = palette.ink2,
-                    fontSize = DesignTokens.TypeSize.body,
-                )
-
-                Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-
-                // 超大号口令句（干净直铺，不再有糊字倒影），每个带 role 的词下方细线 + 标签
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                // 封面下方即水面：水线微光 + 封面静态倒影在底层，口令文字、说明、按钮和标签叠在倒影上
+                Box(
                     modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.TopCenter,
                 ) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp),
-                        modifier = Modifier.fillMaxWidth(),
+                    val bleed = DesignTokens.Layout.gutterDp
+                    val waterLineColor = (if (palette.isDark) palette.teal else Color.White)
+                        .copy(alpha = if (palette.isDark) 0.28f else 0.62f)
+                    val waterTintTop = palette.waterTop.copy(
+                        alpha = when {
+                            lowPower -> if (palette.isDark) 0.16f else 0.18f
+                            palette.isDark -> 0.24f
+                            else -> 0.26f
+                        },
+                    )
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .drawBehind {
+                                val pad = bleed.toPx()
+                                val fullW = size.width + pad * 2f
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0f to waterTintTop,
+                                        0.55f to palette.scrimPlayer.copy(alpha = if (palette.isDark) 0.24f else 0.14f),
+                                        1f to Color.Transparent,
+                                    ),
+                                    topLeft = Offset(-pad, 0f),
+                                    size = Size(fullW, size.height),
+                                )
+                                drawLine(
+                                    color = waterLineColor,
+                                    start = Offset(-pad, 0f),
+                                    end = Offset(size.width + pad, 0f),
+                                    strokeWidth = DesignTokens.Layout.space2xsDp.toPx(),
+                                )
+                            },
+                    )
+
+                    if (shownPic != null) {
+                        SayCoverReflection(
+                            pic = shownPic,
+                            size = raftSize,
+                            cornerRadius = coverRadius,
+                            lowPower = lowPower,
+                        )
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = DesignTokens.Layout.space4xlDp),
                     ) {
-                        activeWay.parts.forEach { part ->
-                            Column(
-                                horizontalAlignment = Alignment.Start,
-                                modifier = Modifier.padding(horizontal = DesignTokens.Layout.dockCapsulePaddingDp / 2),
+                        // 居中「小爱同学」
+                        Text(
+                            text = "小爱同学",
+                            color = palette.ink2,
+                            fontSize = DesignTokens.TypeSize.body,
+                        )
+
+                        Spacer(Modifier.height(DesignTokens.Layout.spaceMdDp))
+
+                        // 大号口令句，每个带 role 的词下方细线 + 标签
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            activeWay.parts.forEach { part ->
+                                Column(
+                                    horizontalAlignment = Alignment.Start,
+                                    modifier = Modifier.padding(horizontal = DesignTokens.Layout.dockCapsulePaddingDp / 2),
+                                ) {
+                                    Text(
+                                        text = part.text,
+                                        color = palette.inkBright,
+                                        fontSize = DesignTokens.TypeSize.displayLarge,
+                                        lineHeight = DesignTokens.TypeSize.displayLargeLineHeight,
+                                        fontWeight = FontWeight(480),
+                                    )
+                                    if (part.role != null) {
+                                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                                        Box(
+                                            modifier = Modifier
+                                                .width(DesignTokens.Layout.nowBarCoverSizeDp)
+                                                .height(DesignTokens.Glass.borderWidth * 1.8f)
+                                                .background(palette.ink3),
+                                        )
+                                        Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
+                                        Text(
+                                            text = part.role,
+                                            color = palette.ink3,
+                                            fontSize = DesignTokens.TypeSize.caption,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(DesignTokens.Layout.space2xlDp))
+
+                        // 居中说明文字（点击「看看会放什么」后即时调 POST /api/route/try 展示真实结果）
+                        Text(
+                            text = if (showResult) (shownResultText ?: activeWay.routeResult) else activeWay.note,
+                            color = if (showResult) palette.inkBright else palette.ink2,
+                            fontSize = DesignTokens.TypeSize.body,
+                            lineHeight = DesignTokens.TypeSize.bodyLineHeight,
+                            fontWeight = if (showResult) FontWeight.Medium else FontWeight.Normal,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = DesignTokens.Layout.dockBottomMarginDp),
+                        )
+
+                        Spacer(Modifier.height(DesignTokens.Layout.spaceXlDp))
+
+                        // 「看看会放什么」标准 .btn + 「不会出声」灰色小字（对齐 Say.tsx:343）
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space3xlDp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = DesignTokens.Layout.chipHeightDp)
+                                    .clip(RoundedCornerShape(DesignTokens.Layout.spaceSmDp))
+                                    .background(palette.ink.copy(alpha = if (palette.isDark) 0.15f else 0.10f))
+                                    .clickable(enabled = !tryingWay) {
+                                        app?.haptics?.lightTick()
+                                        holdAuto = true
+                                        val saidText = activeWay.parts.joinToString("") { it.text }
+                                        if (sayIsLive && app != null) {
+                                            tryingWay = true
+                                            sayScope.launch {
+                                                AdminApiHelper.requestJson(app, "POST", "/api/route/try", JSONObject().put("text", saidText))
+                                                    .onSuccess { res ->
+                                                        val route = res.optJSONObject("route") ?: res
+                                                        val decision = route.optString("decision")
+                                                        val src = route.optString("source").ifBlank { "library" }
+                                                        val title = route.optString("title")
+                                                        val artist = route.optString("artist")
+                                                        val cov = route.optString("cover")
+                                                        val baseUrl = app.activeBaseUrl()
+                                                        shownResultKey = activeWay.key
+                                                        shownResultSong = if (decision == "native") null else SaySongRef(
+                                                            title, artist, com.trackferry.nativeapp.network.ClientApiService.paletteForSeed(title + artist),
+                                                            if (cov.isNotBlank() && baseUrl.isNotBlank()) app.apiService.coverUrl(baseUrl, cov) else null,
+                                                        )
+                                                        shownResultText = if (decision == "native") {
+                                                            "交给小爱：${route.optString("reason")}"
+                                                        } else {
+                                                            val label = SourceCatalog.stopLabel(src)
+                                                            "${label}会放 $title　$artist".trim()
+                                                        }
+                                                    }
+                                                    .onFailure { err ->
+                                                        shownResultKey = activeWay.key
+                                                        shownResultSong = activeWay.pic
+                                                        shownResultText = err.message ?: "没试成，稍后再试"
+                                                    }
+                                                tryingWay = false
+                                            }
+                                        } else {
+                                            shownResultKey = activeWay.key
+                                            shownResultText = activeWay.routeResult
+                                        }
+                                    }
+                                    .padding(horizontal = DesignTokens.Layout.space4xlDp),
+                                contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = part.text,
-                                    color = palette.inkBright,
-                                    fontSize = DesignTokens.TypeSize.displayLarge,
-                                    lineHeight = DesignTokens.TypeSize.displayLargeLineHeight,
-                                    fontWeight = FontWeight(480),
+                                    text = if (tryingWay) "正在找" else "看看会放什么",
+                                    color = palette.ink,
+                                    fontSize = DesignTokens.TypeSize.body,
+                                    fontWeight = FontWeight(520),
                                 )
-                                if (part.role != null) {
+                            }
+                            Text(
+                                text = "不会出声",
+                                color = palette.ink3,
+                                fontSize = DesignTokens.TypeSize.body,
+                            )
+                        }
+
+                        Spacer(Modifier.height(DesignTokens.Layout.controlSecondaryIconDp + DesignTokens.Layout.trackCoverRadiusDp))
+
+                        // 横向 6 个说法 Tab（底划线 + 自动轮播 5.2s 金色进度条，对齐 app.css:602, 776）
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.chipRadiusDp),
+                        ) {
+                            ways.forEachIndexed { idx, w ->
+                                val selected = idx == selectedWayIdx
+                                Column(
+                                    horizontalAlignment = Alignment.Start,
+                                    modifier = Modifier
+                                        .clickable {
+                                            app?.haptics?.lightTick()
+                                            holdAuto = true
+                                            selectedWayIdx = idx
+                                        }
+                                        .padding(vertical = DesignTokens.Layout.trackCoverRadiusDp),
+                                ) {
+                                    Text(
+                                        text = w.name,
+                                        color = if (selected) palette.ink else palette.ink2,
+                                        fontSize = DesignTokens.TypeSize.body,
+                                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                    )
                                     Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
                                     Box(
                                         modifier = Modifier
-                                            .width(DesignTokens.Layout.nowBarCoverSizeDp)
-                                            .height(DesignTokens.Glass.borderWidth * 1.8f)
-                                            .background(palette.ink3),
-                                    )
-                                    Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
-                                    Text(
-                                        text = part.role,
-                                        color = palette.ink3,
-                                        fontSize = DesignTokens.TypeSize.caption,
-                                    )
+                                            .width(DesignTokens.Layout.nowBarCoverSizeDp + DesignTokens.Layout.playerCoverRadiusDp)
+                                            .height(DesignTokens.Glass.borderWidth * 2.4f)
+                                            .background(if (selected) palette.ink.copy(alpha = 0.25f) else Color.Transparent),
+                                    ) {
+                                        if (selected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxHeight()
+                                                    .fillMaxWidth(if (holdAuto) 1f else autoTabProgress)
+                                                    .background(if (holdAuto) palette.ink else palette.stone),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    Spacer(Modifier.height(DesignTokens.Layout.gutterDp))
-
-                    // 居中说明文字（点击「看看会放什么」后即时调 POST /api/route/try 展示真实结果）
-                    Text(
-                        text = if (showResult) (shownResultText ?: activeWay.routeResult) else activeWay.note,
-                        color = if (showResult) palette.inkBright else palette.ink2,
-                        fontSize = DesignTokens.TypeSize.body,
-                        lineHeight = DesignTokens.TypeSize.bodyLineHeight,
-                        fontWeight = if (showResult) FontWeight.Medium else FontWeight.Normal,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = DesignTokens.Layout.dockBottomMarginDp),
-                    )
-
-                    Spacer(Modifier.height(DesignTokens.Layout.gutterDp))
-
-                    // 「看看会放什么」标准 .btn + 「不会出声」灰色小字（对齐 Say.tsx:343）
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.gutterDp),
-                    ) {
+                        Spacer(Modifier.height(DesignTokens.Layout.gutterDp))
                         Box(
                             modifier = Modifier
-                                .heightIn(min = DesignTokens.Layout.chipHeightDp)
-                                .clip(RoundedCornerShape(DesignTokens.Layout.sheetHandleHeightDp + DesignTokens.Layout.dockCapsulePaddingDp / 2))
-                                .background(palette.ink.copy(alpha = if (palette.isDark) 0.15f else 0.10f))
-                                .clickable(enabled = !tryingWay) {
-                                    app?.haptics?.lightTick()
-                                    holdAuto = true
-                                    val saidText = activeWay.parts.joinToString("") { it.text }
-                                    if (sayIsLive && app != null) {
-                                        tryingWay = true
-                                        sayScope.launch {
-                                            AdminApiHelper.requestJson(app, "POST", "/api/route/try", JSONObject().put("text", saidText))
-                                                .onSuccess { res ->
-                                                    val route = res.optJSONObject("route") ?: res
-                                                    val decision = route.optString("decision")
-                                                    val src = route.optString("source").ifBlank { "library" }
-                                                    val title = route.optString("title")
-                                                    val artist = route.optString("artist")
-                                                    val cov = route.optString("cover")
-                                                    val baseUrl = app.activeBaseUrl()
-                                                    shownResultKey = activeWay.key
-                                                    shownResultSong = if (decision == "native") null else SaySongRef(
-                                                        title, artist, com.trackferry.nativeapp.network.ClientApiService.paletteForSeed(title + artist),
-                                                        if (cov.isNotBlank() && baseUrl.isNotBlank()) app.apiService.coverUrl(baseUrl, cov) else null,
-                                                    )
-                                                    shownResultText = if (decision == "native") {
-                                                        "交给小爱：${route.optString("reason")}"
-                                                    } else {
-                                                        val label = SourceCatalog.stopLabel(src)
-                                                        "${label}会放 $title　$artist".trim()
-                                                    }
-                                                }
-                                                .onFailure { err ->
-                                                    shownResultKey = activeWay.key
-                                                    shownResultSong = activeWay.pic
-                                                    shownResultText = err.message ?: "没试成，稍后再试"
-                                                }
-                                            tryingWay = false
-                                        }
-                                    } else {
-                                        shownResultKey = activeWay.key
-                                        shownResultText = activeWay.routeResult
-                                    }
-                                }
-                                .padding(horizontal = DesignTokens.Layout.chipRadiusDp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = if (tryingWay) "正在找" else "看看会放什么",
-                                color = palette.ink,
-                                fontSize = DesignTokens.TypeSize.body,
-                                fontWeight = FontWeight(520),
-                            )
-                        }
-                        Text(
-                            text = "不会出声",
-                            color = palette.ink3,
-                            fontSize = DesignTokens.TypeSize.body,
+                                .fillMaxWidth()
+                                .height(DesignTokens.Glass.borderWidth)
+                                .background(palette.line),
                         )
                     }
                 }
-
-                Spacer(Modifier.height(DesignTokens.Layout.controlSecondaryIconDp + DesignTokens.Layout.trackCoverRadiusDp))
-
-                // 横向 6 个说法 Tab（底划线 + 自动轮播 5.2s 金色进度条，对齐 app.css:541, 708）
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.chipRadiusDp),
-                ) {
-                    ways.forEachIndexed { idx, w ->
-                        val selected = idx == selectedWayIdx
-                        Column(
-                            horizontalAlignment = Alignment.Start,
-                            modifier = Modifier
-                                .clickable {
-                                    app?.haptics?.lightTick()
-                                    holdAuto = true
-                                    selectedWayIdx = idx
-                                }
-                                .padding(vertical = DesignTokens.Layout.trackCoverRadiusDp),
-                        ) {
-                            Text(
-                                text = w.name,
-                                color = if (selected) palette.ink else palette.ink2,
-                                fontSize = DesignTokens.TypeSize.body,
-                                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                            )
-                            Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                            Box(
-                                modifier = Modifier
-                                    .width(DesignTokens.Layout.nowBarCoverSizeDp + DesignTokens.Layout.playerCoverRadiusDp)
-                                    .height(DesignTokens.Glass.borderWidth * 2.4f)
-                                    .background(if (selected) palette.ink.copy(alpha = 0.25f) else Color.Transparent),
-                            ) {
-                                if (selected) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxHeight()
-                                            .fillMaxWidth(if (holdAuto) 1f else autoTabProgress)
-                                            .background(if (holdAuto) palette.ink else palette.stone),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(DesignTokens.Layout.gutterDp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(DesignTokens.Glass.borderWidth)
-                        .background(palette.line),
-                )
             }
         }
 
@@ -2203,6 +2288,76 @@ fun SaySubPage(
             onScrollTop = { sayScope.launch { listState.animateScrollToItem(0) } },
             modifier = Modifier.align(Alignment.TopCenter),
         )
+    }
+}
+
+/**
+ * 怎么说页封面下方的静态水面倒影：
+ * 翻转后按纵深渐隐消散（常规档叠加静态横向水波光带，省电档简化为轻淡静态渐隐），不挂持续重绘。
+ */
+@Composable
+private fun SayCoverReflection(
+    pic: SaySongRef,
+    size: Dp,
+    cornerRadius: Dp,
+    lowPower: Boolean,
+) {
+    val palette = LocalPalette.current
+    val topAlpha = when {
+        lowPower -> if (palette.isDark) 0.28f else 0.22f
+        palette.isDark -> 0.50f
+        else -> 0.42f
+    }
+    val midAlpha = topAlpha * 0.48f
+    val lowAlpha = topAlpha * 0.14f
+    val rippleHighlight = (if (palette.isDark) Color.White else palette.waterTop)
+        .copy(alpha = if (palette.isDark) 0.06f else 0.14f)
+    Box(
+        modifier = Modifier
+            .width(size)
+            .height(size * 0.84f)
+            .graphicsLayer {
+                clip = true
+                compositingStrategy = CompositingStrategy.Offscreen
+            }
+            .drawWithContent {
+                drawContent()
+                if (!lowPower) {
+                    val bands = 7
+                    for (b in 0 until bands) {
+                        val frac = (b + 0.6f) / bands
+                        val y = this.size.height * frac * 0.78f
+                        val bandH = this.size.height * (0.016f + frac * 0.018f)
+                        drawRect(
+                            color = rippleHighlight.copy(alpha = rippleHighlight.alpha * (1f - frac * 0.65f)),
+                            topLeft = Offset(0f, y),
+                            size = Size(this.size.width, bandH),
+                        )
+                    }
+                }
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0.00f to Color.Black.copy(alpha = topAlpha),
+                        0.34f to Color.Black.copy(alpha = midAlpha),
+                        0.70f to Color.Black.copy(alpha = lowAlpha),
+                        1.00f to Color.Transparent,
+                    ),
+                    blendMode = BlendMode.DstIn,
+                )
+            },
+    ) {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .graphicsLayer { scaleY = -1f },
+        ) {
+            CoverArtwork(
+                artwork = pic.artwork,
+                size = size,
+                cornerRadius = cornerRadius,
+                coverUrl = pic.coverUrl,
+            )
+        }
     }
 }
 
@@ -5281,7 +5436,7 @@ fun SettingsSubPage(
 
         // 吸顶分组坞滚动占位槽（真实悬浮胶囊叠在 Box 上层，1:1 复刻 PWA position: sticky; top: 52px）
         item(key = "settings_group_slot") {
-            Spacer(modifier = Modifier.height(DesignTokens.Layout.folderTouchDp + DesignTokens.Layout.spaceMdDp))
+            Spacer(modifier = Modifier.height(DesignTokens.Layout.folderTouchDp + DesignTokens.Layout.space2xsDp))
         }
 
         // ═════════════════════════════════════════════════════════════════════
@@ -6151,8 +6306,12 @@ FolderSettingCard(
         if (showGroup("play")) {
         item { SettingGroupHeader("播放") }
         if (currentMe.canChangeMode && app != null) item {
-            LiquidGlassSurface(shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
-                elevation = DesignTokens.Layout.hairlineDp * 0, blurRadius = DesignTokens.Layout.hairlineDp * 0) {
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp),
+                elevation = DesignTokens.Layout.hairlineDp * 0,
+                fillOverride = settingCardFill(palette),
+                blurRadius = DesignTokens.Layout.hairlineDp * 0,
+            ) {
                 ModeRow(listening = false) { app.openExperience() }
             }
         }
@@ -9711,12 +9870,13 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
         if (showGroup("about")) {
         item {
             LiquidGlassSurface(
-                shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
-                elevation = 0.dp,
-                blurRadius = 0.dp,
+                shape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp),
+                elevation = DesignTokens.Layout.hairlineDp * 0,
+                fillOverride = settingCardFill(palette),
+                blurRadius = DesignTokens.Layout.hairlineDp * 0,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = DesignTokens.Layout.trackCoverRadiusDp),
+                    .padding(top = DesignTokens.Layout.space2xlDp),
             ) {
                 Column(modifier = Modifier.padding(DesignTokens.Layout.gutterDp)) {
                     Row(
@@ -10361,32 +10521,30 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
 // 设置页私有辅助组件（严格对齐 settings.css 与 Setting.tsx）
 // ═════════════════════════════════════════════════════════════════════════════
 
+/** 设置页卡片底色：接近「更多」页卡片（palette.panel）的深色/浅色半透明底，避免在浅透水面背景上显得偏浅。 */
+private fun settingCardFill(palette: com.trackferry.nativeapp.design.TrackFerryPalette): Color =
+    palette.panel.copy(alpha = if (palette.isDark) 0.78f else 0.72f)
+
 @Composable
 private fun SettingGroupHeader(title: String) {
     val palette = LocalPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = DesignTokens.Layout.controlSecondaryIconDp, bottom = DesignTokens.Layout.dockCapsulePaddingDp),
+            .padding(
+                start = DesignTokens.Layout.spaceSmDp,
+                top = DesignTokens.Layout.space2xlDp,
+                bottom = DesignTokens.Layout.space2xsDp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = title,
             color = palette.ink3,
-            fontSize = DesignTokens.TypeSize.caption,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.8.sp,
-        )
-        Spacer(Modifier.width(DesignTokens.Layout.dockBottomMarginDp))
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .height(0.6.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(palette.lineSoft, Color.Transparent),
-                    ),
-                ),
+            fontSize = DesignTokens.TypeSize.folderSmall,
+            lineHeight = DesignTokens.TypeSize.folderSmall,
+            fontWeight = FontWeight(540),
+            letterSpacing = DesignTokens.TypeSize.folderSmall * 0.1f,
         )
     }
 }
@@ -10776,18 +10934,19 @@ internal fun SettingAccordionCard(
     }
 
     LiquidGlassSurface(
-        shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
-        elevation = 0.dp,
-        blurRadius = 0.dp,
+        shape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp),
+        elevation = DesignTokens.Layout.hairlineDp * 0,
+        fillOverride = settingCardFill(palette),
+        blurRadius = DesignTokens.Layout.hairlineDp * 0,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 72.dp)
+                    .heightIn(min = DesignTokens.Layout.trackRowMinHeightDp + DesignTokens.Layout.space2xsDp)
                     .clickable(onClick = onToggle)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = DesignTokens.Layout.space3xlDp, vertical = DesignTokens.Layout.spaceXlDp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -10810,8 +10969,9 @@ internal fun SettingAccordionCard(
                         Text(
                             text = title,
                             color = palette.inkBright,
-                            fontSize = DesignTokens.TypeSize.bodyLarge,
-                            fontWeight = FontWeight(560),
+                            fontSize = DesignTokens.TypeSize.pickTitle,
+                            lineHeight = DesignTokens.TypeSize.pickTitleLineHeight,
+                            fontWeight = FontWeight(580),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
@@ -10832,7 +10992,7 @@ internal fun SettingAccordionCard(
                                     Text(
                                         text = stateLabel,
                                         color = if (light == SettingLight.Bad) palette.bad else palette.ink2,
-                                        fontSize = DesignTokens.TypeSize.dockLabelLineHeight,
+                                        fontSize = DesignTokens.TypeSize.folderSmall,
                                         maxLines = 1,
                                     )
                                 }
@@ -10840,12 +11000,12 @@ internal fun SettingAccordionCard(
                         }
                     }
                     if (says.isNotBlank()) {
-                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                        Spacer(Modifier.height(DesignTokens.Layout.folderBarDp))
                         Text(
                             text = says,
                             color = palette.ink2,
                             fontSize = DesignTokens.TypeSize.caption,
-                            lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
+                            lineHeight = DesignTokens.TypeSize.captionLineHeight,
                             maxLines = if (expanded) Int.MAX_VALUE else 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -10855,7 +11015,7 @@ internal fun SettingAccordionCard(
                 TfVectorIcon(
                     icon = TfIcon.ChevronDown,
                     tint = palette.ink3,
-                    size = 13.dp,
+                    size = DesignTokens.Layout.folderGlyphSmallDp,
                     modifier = Modifier.rotate(chevronAngle),
                 )
             }
@@ -10990,18 +11150,19 @@ internal fun SettingSwitchedCard(
         return
     }
     LiquidGlassSurface(
-        shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
-        elevation = 0.dp,
-        blurRadius = 0.dp,
+        shape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp),
+        elevation = DesignTokens.Layout.hairlineDp * 0,
+        fillOverride = settingCardFill(palette),
+        blurRadius = DesignTokens.Layout.hairlineDp * 0,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 72.dp)
+                    .heightIn(min = DesignTokens.Layout.trackRowMinHeightDp + DesignTokens.Layout.space2xsDp)
                     .clickable(enabled = canExpand, onClick = onToggleExpand)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = DesignTokens.Layout.space3xlDp, vertical = DesignTokens.Layout.spaceXlDp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -11019,8 +11180,9 @@ internal fun SettingSwitchedCard(
                         Text(
                             text = title,
                             color = palette.inkBright,
-                            fontSize = DesignTokens.TypeSize.bodyLarge,
-                            fontWeight = FontWeight(560),
+                            fontSize = DesignTokens.TypeSize.pickTitle,
+                            lineHeight = DesignTokens.TypeSize.pickTitleLineHeight,
+                            fontWeight = FontWeight(580),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -11039,7 +11201,7 @@ internal fun SettingSwitchedCard(
                                 Text(
                                     text = stateLabel,
                                     color = if (light == SettingLight.Bad) palette.bad else palette.ink2,
-                                    fontSize = DesignTokens.TypeSize.dockLabelLineHeight,
+                                    fontSize = DesignTokens.TypeSize.folderSmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -11047,13 +11209,13 @@ internal fun SettingSwitchedCard(
                         }
                     }
                     if (says.isNotBlank()) {
-                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                        Spacer(Modifier.height(DesignTokens.Layout.folderBarDp))
                         // 对齐 settings.css:68：开关卡片收起时说明不截断，让用户完整看到原因
                         Text(
                             text = says,
                             color = palette.ink2,
                             fontSize = DesignTokens.TypeSize.caption,
-                            lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
+                            lineHeight = DesignTokens.TypeSize.captionLineHeight,
                         )
                     }
                 }
@@ -11069,7 +11231,7 @@ internal fun SettingSwitchedCard(
                     TfVectorIcon(
                         icon = TfIcon.ChevronDown,
                         tint = palette.ink3,
-                        size = 13.dp,
+                        size = DesignTokens.Layout.folderGlyphSmallDp,
                         modifier = Modifier.rotate(chevronAngle),
                     )
                 }
@@ -11454,15 +11616,16 @@ internal fun SettingActionCard(
         return
     }
     LiquidGlassSurface(
-        shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
-        elevation = 0.dp,
-        blurRadius = 0.dp,
+        shape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp),
+        elevation = DesignTokens.Layout.hairlineDp * 0,
+        fillOverride = settingCardFill(palette),
+        blurRadius = DesignTokens.Layout.hairlineDp * 0,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.dockBottomMarginDp),
+                .padding(horizontal = DesignTokens.Layout.space3xlDp, vertical = DesignTokens.Layout.spaceXlDp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -11486,21 +11649,22 @@ internal fun SettingActionCard(
                         Text(
                             text = title,
                             color = palette.inkBright,
-                            fontSize = DesignTokens.TypeSize.bodyLarge,
-                            fontWeight = FontWeight(560),
+                            fontSize = DesignTokens.TypeSize.pickTitle,
+                            lineHeight = DesignTokens.TypeSize.pickTitleLineHeight,
+                            fontWeight = FontWeight(580),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        if (!stateLabel.isNullOrBlank()) Text(stateLabel, color = palette.ink2, fontSize = DesignTokens.TypeSize.dockLabelLineHeight, maxLines = 1)
+                        if (!stateLabel.isNullOrBlank()) Text(stateLabel, color = palette.ink2, fontSize = DesignTokens.TypeSize.folderSmall, maxLines = 1)
                     }
                     if (says.isNotBlank()) {
-                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                        Spacer(Modifier.height(DesignTokens.Layout.folderBarDp))
                         Text(
                             text = says,
                             color = palette.ink2,
                             fontSize = DesignTokens.TypeSize.caption,
-                            lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
+                            lineHeight = DesignTokens.TypeSize.captionLineHeight,
                         )
                     }
                 }

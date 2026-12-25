@@ -326,12 +326,7 @@ public sealed partial class TrackTableView : UserControl
         playNow.Click += async (_, _) => await _services.PlaybackStore.PlayQueueAsync(selected, 0, SourcePlaylistId, ordered: _sourceOrdered);
         flyout.Items.Add(playNow);
 
-        if (selected.Count == 1 && _services.MvTracks.Has(primary.Id))
-        {
-            var watch = new MenuFlyoutItem { Text = "看 MV" };
-            watch.Click += (_, _) => _services.MainWindow?.OpenMv(primary);
-            flyout.Items.Add(watch);
-        }
+        if (selected.Count == 1) MvMark.AddMenuItems(flyout, primary, _services, TracksListView.XamlRoot);
 
         var playNext = new MenuFlyoutItem { Text = "下一首播放" };
         playNext.Click += async (_, _) =>

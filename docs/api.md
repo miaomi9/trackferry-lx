@@ -191,6 +191,7 @@
 | `GET·PUT /api/mv/folders` `{"folders":["/vol1/MV"]}` | 「MV 文件夹」，只找视频不收歌。`PUT` 要写整份名单，保存后自动扫描。返回 `folders` 和 `auto`，每项是 `dir`、`videos` 和 `error`（`missing`、`denied`、`empty`，`covered` 是音乐文件夹本身或其子目录）；启动时由 `TRACKFERRY_MV_DIR` 指定的目录在 `folders` 里带 `deploy: true`，不受 `PUT` 增删影响；后台正在扫描文件夹或读取视频信息时另带 `scanning: true`。`auto` 是不用添加、自动会找的音乐文件夹，没配置过时是空数组；Docker 没挂载时写 `missing`。`PUT` 的 `covered` 列出不单独保存的目录，包括音乐文件夹本身、其子目录、启动时指定的目录和其他 MV 文件夹已包含的目录。音乐文件夹的上级目录可以保存，扫描时跳过其中的音乐文件夹（管理员） |
 
 - 三个读取接口在原生端是 `/api/client/v1/mv…`，在电视是 `/api/tv/v1/mv…`。纯听模式也能看。`GET /api/client/v1/ping` 的 `capabilities` 里有 `mv` 才有。
+- 管理接口在原生端也有：`GET·PUT /api/client/v1/mv/folders`、`GET /api/client/v1/mv/pool`、`PUT /api/client/v1/mv/{track}`，字段、返回和说明同上，只给全功能管理员，普通成员返回 403 `forbidden`。电视没有管理接口。
 - 每个分段请求都核对登录，传到一半退出或被踢下线，十几秒内断开。地址里不带令牌，不能直接交给投屏设备。
 - `video`、`audio` 为空或 `duration_ms` 为 0 表示不知道：网盘上的文件不去读，AVI、TS 这类封装读不懂。
 - 新扫到的视频要先在后台读过文件头才出现在清单里，第一次扫描后视频多时会分批出现。

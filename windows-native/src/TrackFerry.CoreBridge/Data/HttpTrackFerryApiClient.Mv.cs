@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using TrackFerry.CoreBridge.Models;
 using TrackFerry.CoreBridge.Mv;
@@ -18,12 +19,14 @@ public sealed partial class HttpTrackFerryApiClient
             if (tag.Length > 0) request.Headers.TryAddWithoutValidation("If-None-Match", tag);
             using var response = await _http.SendAsync(request, ct);
             CheckTokenRejection(response, sent);
-            if (response.StatusCode == HttpStatusCode.NotFound) return new("", []);
+            if (response.StatusCode == HttpStatusCode.NotFound) return new("", [], false);
             if (response.StatusCode != HttpStatusCode.OK) return new(tag, null);
             using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
             if (document.RootElement.ValueKind != JsonValueKind.Object ||
                 !document.RootElement.TryGetProperty("tracks", out var tracks) || tracks.ValueKind != JsonValueKind.Array) return new(tag, null);
-            return new(response.Headers.ETag?.ToString() ?? "", tracks.EnumerateArray().Select(x => x.ToString()).ToHashSet(StringComparer.Ordinal));
+            var rev = GetString(document.RootElement, "rev");
+            var hasVideos = tracks.GetArrayLength() > 0 || !string.IsNullOrEmpty(rev) && rev != "0";
+            return new(response.Headers.ETag?.ToString() ?? "", tracks.EnumerateArray().Select(x => x.ToString()).ToHashSet(StringComparer.Ordinal), hasVideos);
         }
     }
 
@@ -42,10 +45,7 @@ public sealed partial class HttpTrackFerryApiClient
                 using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
                 if (document.RootElement.ValueKind != JsonValueKind.Object ||
                     !document.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array) return [];
-                return items.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Object).Select(x => new MvItem(
-                    GetLong(x, "id"), GetString(x, "name") ?? "", GetString(x, "container") ?? "",
-                    GetString(x, "video") ?? "", GetString(x, "audio") ?? "",
-                    GetInt(x, "width"), GetInt(x, "height"), GetLong(x, "duration_ms"), GetLong(x, "size"), GetBool(x, "auto"))).ToList();
+                return ReadMvItems(document.RootElement, "items");
             }
         }
         catch (Exception error) when (error is HttpRequestException or JsonException or TaskCanceledException)
@@ -67,6 +67,117 @@ public sealed partial class HttpTrackFerryApiClient
             return response;
         }
     });
+
+    /// <summary>管理 MV 的接口：读文件夹、保存文件夹、按文件名找视频、指定/不要/恢复自动。旧服务端没有这些接口。</summary>
+    public async Task<MvFoldersAnswer> GetMvFoldersAsync(CancellationToken ct = default)
+    {
+        var (status, doc, error) = await SendMvAdminAsync(HttpMethod.Get, "/api/client/v1/mv/folders", null, ct);
+        using (doc)
+        {
+            if (status == HttpStatusCode.NotFound) return MvFoldersAnswer.Unsupported;
+            if (doc is null) return new(null, true, error);
+            return new(ReadMvFolders(doc.RootElement), true, "");
+        }
+    }
+
+    public async Task<(bool Ok, MvFoldersState? State, string Error)> SaveMvFoldersAsync(IReadOnlyList<string> folders, CancellationToken ct = default)
+    {
+        var (status, doc, error) = await SendMvAdminAsync(HttpMethod.Put, "/api/client/v1/mv/folders", new { folders }, ct);
+        using (doc)
+        {
+            if (doc is null || status != HttpStatusCode.OK) return (false, null, error);
+            return (true, ReadMvFolders(doc.RootElement), "");
+        }
+    }
+
+    public async Task<(IReadOnlyList<MvItem> Items, int Total, string Error)> GetMvPoolAsync(string q, CancellationToken ct = default)
+    {
+        var query = q.Length == 0 ? "" : "?q=" + Uri.EscapeDataString(q);
+        var (status, doc, error) = await SendMvAdminAsync(HttpMethod.Get, "/api/client/v1/mv/pool" + query, null, ct);
+        using (doc)
+        {
+            if (doc is null || status != HttpStatusCode.OK) return ([], 0, error);
+            return (ReadMvItems(doc.RootElement, "items"), GetInt(doc.RootElement, "total"), "");
+        }
+    }
+
+    /// <summary>video 是视频编号；0 是不要 MV，null 恢复自动。</summary>
+    public async Task<(bool Ok, IReadOnlyList<MvItem> Items, string Error)> SetMvAsync(string track, long? video, CancellationToken ct = default)
+    {
+        var (status, doc, error) = await SendMvAdminAsync(HttpMethod.Put, $"/api/client/v1/mv/{Uri.EscapeDataString(track)}", new { video }, ct);
+        using (doc)
+        {
+            if (doc is null || status != HttpStatusCode.OK) return (false, [], error);
+            return (true, ReadMvItems(doc.RootElement, "items"), "");
+        }
+    }
+
+    private async Task<(HttpStatusCode Status, JsonDocument? Doc, string Error)> SendMvAdminAsync(
+        HttpMethod method, string path, object? payload, CancellationToken ct)
+    {
+        try
+        {
+            var (request, sent) = CreateRequest(method, Url(path));
+            using (request)
+            {
+                if (payload is not null)
+                    request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+                using var response = await _http.SendAsync(request, ct);
+                CheckTokenRejection(response, sent);
+                var text = await response.Content.ReadAsStringAsync(ct);
+                JsonDocument? doc = null;
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    try { doc = JsonDocument.Parse(text); } catch { }
+                }
+                if (response.IsSuccessStatusCode) return (response.StatusCode, doc, "");
+                var message = doc is not null
+                    ? GetString(doc.RootElement, "message") ?? GetString(doc.RootElement, "error")
+                    : null;
+                doc?.Dispose();
+                return (response.StatusCode, null, string.IsNullOrWhiteSpace(message)
+                    ? $"服务器返回 {(int)response.StatusCode}"
+                    : message);
+            }
+        }
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return (0, null, "连不上 TrackFerry，请检查网络后重试。");
+        }
+    }
+
+    private static IReadOnlyList<MvItem> ReadMvItems(JsonElement root, string property)
+    {
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty(property, out var items) || items.ValueKind != JsonValueKind.Array) return [];
+        return items.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Object).Select(x => new MvItem(
+            GetLong(x, "id"), GetString(x, "name") ?? "", GetString(x, "container") ?? "",
+            GetString(x, "video") ?? "", GetString(x, "audio") ?? "",
+            GetInt(x, "width"), GetInt(x, "height"), GetLong(x, "duration_ms"), GetLong(x, "size"), GetBool(x, "auto"))).ToList();
+    }
+
+    private static MvFoldersState ReadMvFolders(JsonElement root)
+    {
+        static IReadOnlyList<MvFolderInfo> Folders(JsonElement parent, string property)
+        {
+            var list = new List<MvFolderInfo>();
+            if (parent.ValueKind == JsonValueKind.Object &&
+                parent.TryGetProperty(property, out var rows) && rows.ValueKind == JsonValueKind.Array)
+                foreach (var row in rows.EnumerateArray())
+                    if (row.ValueKind == JsonValueKind.Object)
+                        list.Add(new MvFolderInfo(GetString(row, "dir") ?? "", GetInt(row, "videos"), GetString(row, "error") ?? ""));
+            return list;
+        }
+        var covered = new List<string>();
+        if (root.ValueKind == JsonValueKind.Object &&
+            root.TryGetProperty("covered", out var coveredRows) && coveredRows.ValueKind == JsonValueKind.Array)
+            foreach (var row in coveredRows.EnumerateArray())
+                if (row.ValueKind == JsonValueKind.String && row.GetString() is { Length: > 0 } dir)
+                    covered.Add(dir);
+        return new MvFoldersState(
+            Folders(root, "folders"), Folders(root, "auto"), covered,
+            root.ValueKind == JsonValueKind.Object && GetBool(root, "scanning"));
+    }
 
     /// <summary>
     /// 一台音箱、电视或投屏现在放着哪首。只问看 MV 用得上的几样，队列再长也不整份读。

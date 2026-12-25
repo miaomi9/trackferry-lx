@@ -982,11 +982,13 @@ public sealed partial class LibraryPage
 
     private void OnFolderTrackRightTapped(object sender, Microsoft.UI.Xaml.Input.RightTappedRoutedEventArgs args)
     {
-        if (FolderTracksList.SelectionMode != ListViewSelectionMode.None || !_services.MvTracks.Has(((args.OriginalSource as FrameworkElement)?.DataContext as TrackItem)?.Id)) return;
-        var track = (TrackItem)((FrameworkElement)args.OriginalSource).DataContext;
-        var watch = new MenuFlyoutItem { Text = "看 MV" };
-        watch.Click += (_, _) => _services.MainWindow?.OpenMv(track);
-        new MenuFlyout { Items = { watch } }.ShowAt(FolderTracksList, args.GetPosition(FolderTracksList));
+        if (FolderTracksList.SelectionMode != ListViewSelectionMode.None) return;
+        if ((args.OriginalSource as FrameworkElement)?.DataContext is not TrackItem track) return;
+        if (!MvMark.WantsMenu(track, _services)) return;
+        args.Handled = true;
+        var menu = new MenuFlyout();
+        MvMark.AddMenuItems(menu, track, _services, FolderTracksList.XamlRoot);
+        menu.ShowAt(FolderTracksList, args.GetPosition(FolderTracksList));
     }
 
     private async void OnFolderTrackClicked(object sender, ItemClickEventArgs args)

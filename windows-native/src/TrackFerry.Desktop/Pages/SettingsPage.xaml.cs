@@ -40,6 +40,7 @@ public sealed partial class SettingsPage : Page
     public SettingsPage()
     {
         InitializeComponent();
+        SetupMvFolders();
         ArrangeLibraries(_services.LastLibraryKinds);
         LoadBrandIcons();
         BindInitialState();
@@ -89,6 +90,7 @@ public sealed partial class SettingsPage : Page
             BrandAssets.BrandChanged -= OnBrandChanged;
             StopLogStream();
             StopUpdatePoll();
+            _mvFolderWatch?.Stop();
         };
     }
 
@@ -125,6 +127,7 @@ public sealed partial class SettingsPage : Page
         {
             SyncThemeControlsFromManager();
             PushAudioSettings.RefreshTheme();
+            if (IsLoaded) RenderMvFolders();
         });
 
     private void OnExternalBackdropChanged(object? sender, WindowBackdropPreference backdrop)
@@ -910,6 +913,7 @@ public sealed partial class SettingsPage : Page
             _isInitializing = false;
         }
 
+        await RefreshMvFoldersAsync();
         UpdateAcquirePathPreview();
         await RenderSpeakerMp3SummaryAsync(palette);
         await RefreshAcquireTasksAsync();

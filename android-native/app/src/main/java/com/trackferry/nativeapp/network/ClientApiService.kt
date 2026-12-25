@@ -180,6 +180,9 @@ data class HandoffPayload(
     val drift: Boolean? = null,
 )
 
+/** 携带 HTTP 状态码的接口异常，供上层区分 404 等客户端错误与 5xx/断网重试场景。 */
+class HttpStatusException(val statusCode: Int, message: String) : IllegalStateException(message)
+
 data class CommentsPagePayload(
     val on: Boolean = true,
     val matched: String = "",
@@ -494,7 +497,7 @@ class ClientApiService(
                     else -> parseMvItemsJson(body)
                 }
             }
-        }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     }
 
     /** 按文件名找扫到的视频（管理员）。404 表示旧服务端没有管理接口。 */
@@ -515,7 +518,7 @@ class ClientApiService(
                     else -> parseMvPoolJson(body)
                 }
             }
-        }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     }
 
     /** 指定、取消或恢复一首歌的 MV（管理员）。[video] 为视频编号；0 表示不要 MV，null 表示恢复自动。 */
@@ -535,7 +538,7 @@ class ClientApiService(
                 if (!resp.isSuccessful) error(extractErrorMessage(body, "保存 MV 失败：HTTP ${resp.code}"))
                 parseMvItemsJson(body)
             }
-        }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     }
 
     /** 视频地址。登录放在请求头里，不写进地址。 */
@@ -1187,7 +1190,9 @@ class ClientApiService(
             val req = authorizedBuilder(sb.toString(), token).get().build()
             baseClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) error(extractErrorMessage(body, "获取热评失败：HTTP ${resp.code}"))
+                if (!resp.isSuccessful) {
+                    throw HttpStatusException(resp.code, extractErrorMessage(body, "获取热评失败：HTTP ${resp.code}"))
+                }
                 parseCommentsPageJson(body)
             }
         }

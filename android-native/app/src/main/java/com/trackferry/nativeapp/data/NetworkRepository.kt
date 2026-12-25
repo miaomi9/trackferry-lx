@@ -443,15 +443,12 @@ class NetworkRepository(
     private val syncGeneration = AtomicLong(0L)
     private val lyricsCache = ConcurrentHashMap<String, List<LyricLine>>()
     private val lyricOffsetsCache = ConcurrentHashMap<String, Long>()
-    private val commentsCache = ConcurrentHashMap<String, List<CommentItem>>()
-    private val commentsStateCache = ConcurrentHashMap<String, CommentsPagePayload>()
-    private val commentsFailedKeys = ConcurrentHashMap.newKeySet<String>()
+    private val commentsStore = CommentsCacheStore()
     private val chartsCache = ConcurrentHashMap<String, List<ChartBoard>>()
     private val searchCache = ConcurrentHashMap<String, List<Track>>()
     private val playlistTracksCache = ConcurrentHashMap<String, List<Track>>()
     private val playlistEntryRefMap = ConcurrentHashMap<String, String>()
     private val inflightLyrics = ConcurrentHashMap.newKeySet<String>()
-    private val inflightComments = ConcurrentHashMap.newKeySet<String>()
     private val inflightCharts = ConcurrentHashMap.newKeySet<String>()
 
     private fun encodePathSegment(raw: String): String =
@@ -566,32 +563,13 @@ class NetworkRepository(
         )
     }
 
-    /** 读取歌曲热评状态：区分加载中、已就绪、暂无热评与服务端设置已关闭。 */
+    /** 读取歌曲热评状态：区分加载中、已就绪、暂无热评（含设置关闭）与网络/5xx 失败可重试。 */
     fun getCommentsStateForTrack(track: Track): TalkUiState {
         val onlineKey = if (track.id.toLongOrNull() == null || !isLibraryTrack(track)) {
             resolveOnlineKeyForTrack(track)
         } else null
         val cacheKey = track.id
-        commentsStateCache[cacheKey]?.let { page ->
-            return if (page.on && page.items.isNotEmpty()) {
-                TalkUiState(
-                    status = TalkLoadStatus.Ready,
-                    items = page.items,
-                    off = false,
-                    total = maxOf(page.total, page.items.size.toLong()),
-                )
-            } else {
-                TalkUiState(
-                    status = TalkLoadStatus.Empty,
-                    items = emptyList(),
-                    off = !page.on,
-                    total = 0L,
-                )
-            }
-        }
-        if (commentsFailedKeys.contains(cacheKey)) {
-            return TalkUiState(status = TalkLoadStatus.Empty, items = emptyList(), off = false)
-        }
+        commentsStore.stateOf(cacheKey)?.let { return it }
         if (track.title.isBlank() && onlineKey.isNullOrBlank()) {
             return TalkUiState(status = TalkLoadStatus.Empty, items = emptyList(), off = false)
         }
@@ -607,12 +585,27 @@ class NetworkRepository(
         return TalkUiState(status = TalkLoadStatus.Loading)
     }
 
+    /** 没取到热评时由用户点一下重新加载。 */
+    fun retryCommentsForTrack(track: Track) {
+        val onlineKey = if (track.id.toLongOrNull() == null || !isLibraryTrack(track)) {
+            resolveOnlineKeyForTrack(track)
+        } else null
+        if (track.title.isBlank() && onlineKey.isNullOrBlank()) return
+        val cacheKey = track.id
+        val gen = commentsStore.retry(cacheKey) ?: return
+        _dataRevision.update { it + 1 }
+        launchCommentsFetch(
+            cacheKey = cacheKey,
+            gen = gen,
+            title = track.title,
+            artist = track.artist,
+            onlineKey = onlineKey,
+        )
+    }
+
     /** 热评设置变更后清空缓存，让播放页与 MV 立刻按最新开关重读。 */
     fun clearCommentsCache() {
-        commentsCache.clear()
-        commentsStateCache.clear()
-        commentsFailedKeys.clear()
-        inflightComments.clear()
+        commentsStore.clear()
         _dataRevision.update { it + 1 }
     }
 
@@ -622,34 +615,50 @@ class NetworkRepository(
         artist: String,
         onlineKey: String?,
     ): List<CommentItem> {
-        commentsCache[cacheKey]?.let { return it }
+        commentsStore.cachedItems(cacheKey)?.let { return it }
         if (title.isBlank() && onlineKey.isNullOrBlank()) return emptyList()
-        if (inflightComments.add(cacheKey)) {
-            scope.launch {
-                try {
-                    val (baseUrl, token) = resolveConnection() ?: return@launch
-                    val res = apiService.getCommentsPage(
-                        baseUrl = baseUrl,
-                        token = token,
-                        title = title,
-                        artist = artist,
-                        onlineKey = onlineKey,
-                    )
-                    res.onSuccess { page ->
-                        commentsFailedKeys.remove(cacheKey)
-                        commentsStateCache[cacheKey] = page
-                        commentsCache[cacheKey] = if (page.on) page.items else emptyList()
-                        _dataRevision.update { it + 1 }
-                    }.onFailure {
-                        commentsFailedKeys.add(cacheKey)
-                        _dataRevision.update { it + 1 }
-                    }
-                } finally {
-                    inflightComments.remove(cacheKey)
+        val gen = commentsStore.tryBeginFetch(cacheKey) ?: return emptyList()
+        launchCommentsFetch(
+            cacheKey = cacheKey,
+            gen = gen,
+            title = title,
+            artist = artist,
+            onlineKey = onlineKey,
+        )
+        return emptyList()
+    }
+
+    private fun launchCommentsFetch(
+        cacheKey: String,
+        gen: Long,
+        title: String,
+        artist: String,
+        onlineKey: String?,
+    ) {
+        scope.launch {
+            try {
+                val (baseUrl, token) = resolveConnection() ?: return@launch
+                val res = apiService.getCommentsPage(
+                    baseUrl = baseUrl,
+                    token = token,
+                    title = title,
+                    artist = artist,
+                    onlineKey = onlineKey,
+                )
+                val updated = res.fold(
+                    onSuccess = { page -> commentsStore.recordSuccess(cacheKey, gen, page) },
+                    onFailure = { err ->
+                        val status = (err as? com.trackferry.nativeapp.network.HttpStatusException)?.statusCode ?: 0
+                        commentsStore.recordFailure(cacheKey, gen, retryable = status == 0 || status >= 500)
+                    },
+                )
+                if (updated) {
+                    _dataRevision.update { it + 1 }
                 }
+            } finally {
+                commentsStore.finishFetch(cacheKey, gen)
             }
         }
-        return emptyList()
     }
 
     override fun getCharts(platform: String): List<ChartBoard> {
@@ -1068,16 +1077,13 @@ class NetworkRepository(
         catalogTag = ""
         lyricsCache.clear()
         lyricOffsetsCache.clear()
-        commentsCache.clear()
-        commentsStateCache.clear()
-        commentsFailedKeys.clear()
+        commentsStore.clear()
         chartsCache.clear()
         searchCache.clear()
         playlistTracksCache.clear()
         onlineFavorites.clear()
         playlistEntryRefMap.clear()
         inflightLyrics.clear()
-        inflightComments.clear()
         inflightCharts.clear()
         _library.value = LibrarySnapshot(cacheUsedMb = audioCacheManagerProvider()?.cacheStats?.value?.usedMb ?: 0)
         _playHistory.value = emptyList()

@@ -35,6 +35,7 @@ import com.trackferry.nativeapp.ui.TrackFerryRoot
 import com.trackferry.nativeapp.ui.AppUpdateSheetHost
 import com.trackferry.nativeapp.ui.RequiredUpdatePage
 import com.trackferry.nativeapp.network.NativeUpdates
+import com.trackferry.nativeapp.player.MvPipPolicy
 import com.trackferry.nativeapp.core.TfCoreBridge
 import kotlin.math.roundToInt
 
@@ -121,6 +122,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            if (isInPipState.value) {
+                val mvShow by app.mv.show.collectAsState()
+                LaunchedEffect(mvShow == null) {
+                    if (MvPipPolicy.shouldDismissPictureInPicture(isInPipState.value, mvShow != null)) {
+                        dismissMvPictureInPicture()
+                    }
+                }
+            }
+
             val config by app.serverConfig.collectAsState()
             val identity by app.currentMe.collectAsState()
             val forceUpdate by app.nativeUpdates.required.collectAsState()
@@ -157,6 +167,18 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipState.value = isInPictureInPictureMode
+        val hasActiveMv = (application as? TrackFerryApp)?.mv?.show?.value != null
+        if (MvPipPolicy.shouldDismissPictureInPicture(isInPictureInPictureMode, hasActiveMv)) {
+            dismissMvPictureInPicture()
+        }
+    }
+
+    /** MV 在系统小窗里结束或关闭时收起小窗，把任务退到后台而不弹回前台。 */
+    fun dismissMvPictureInPicture(): Boolean {
+        if (!isInPipState.value && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isInPictureInPictureMode)) {
+            return false
+        }
+        return runCatching { moveTaskToBack(false) }.getOrDefault(false)
     }
 
     /** 检查设备是否支持 Android 系统画中画（小窗）。 */

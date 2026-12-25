@@ -637,4 +637,37 @@ class MvControllerTest {
         assertTrue(host.player.playing)
         collector.cancel()
     }
+
+    @Test
+    fun adminUnsupportedRechecksAfterFiveMinutesWithoutTimer() = runTest {
+        host.canAdmin = true
+        host.clockNow = 10_000L
+        val mv = controller()
+
+        // 首次刷新：旧服务端管理接口 404 -> 记为不支持
+        host.lists += Result.success(MvList("\"r1\"", setOf(7L), rev = "r1", anyVideo = true, adminSupported = false))
+        mv.refresh()
+        runCurrent()
+        assertFalse(mv.adminSupported.value)
+        assertEquals(listOf(""), host.etags)
+        assertEquals(listOf(false), host.listRechecks)
+
+        // 未满 5 分钟刷新：带 ETag，不触发重查
+        host.clockNow = 10_000L + 5 * 60_000L - 1L
+        host.lists += Result.success(null)
+        mv.refresh()
+        runCurrent()
+        assertFalse(mv.adminSupported.value)
+        assertEquals("\"r1\"", host.etags.last())
+        assertFalse(host.listRechecks.last())
+
+        // 满 5 分钟后再次刷新：跳过 ETag 重查管理能力，服务端升级后恢复为支持
+        host.clockNow = 10_000L + 5 * 60_000L
+        host.lists += Result.success(MvList("\"r1\"", setOf(7L), rev = "r1", anyVideo = true, adminSupported = true))
+        mv.refresh()
+        runCurrent()
+        assertTrue(mv.adminSupported.value)
+        assertEquals("", host.etags.last())
+        assertTrue(host.listRechecks.last())
+    }
 }

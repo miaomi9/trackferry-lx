@@ -70,27 +70,34 @@ func IsParamError(err error) bool {
 }
 
 // CanFallbackPageSize reports whether a page-1 error with a large page size should be retried
-// once with the default smaller page size. Auth, certificate, gate, cancellation, and transport
-// failures are not caused by page size and must not be retried.
+// once with the default smaller page size. Auth, certificate, gate, cancellation, and
+// non-timeout transport failures must not be retried; timeouts may be caused by an oversized
+// page and are allowed to fall back (callers check ctx.Err() == nil before retrying).
 func CanFallbackPageSize(err error) bool {
 	if err == nil {
 		return false
 	}
 	if errors.Is(err, ErrAuth) || errors.Is(err, ErrCert) || errors.Is(err, ErrNotLinked) ||
 		errors.Is(err, ErrGate) || errors.Is(err, ErrGateCode) ||
-		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		errors.Is(err, context.Canceled) {
 		return false
 	}
-	var te *transportError
-	if errors.As(err, &te) {
-		return false
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
 	}
 	var ne net.Error
 	if errors.As(err, &ne) {
-		return false
+		return ne.Timeout()
+	}
+	var te *transportError
+	if errors.As(err, &te) {
+		return te.timeout
 	}
 	var ue *url.Error
-	return !errors.As(err, &ue)
+	if errors.As(err, &ue) {
+		return ue.Timeout()
+	}
+	return true
 }
 
 // Session is what a login leaves behind. The password is not part of it.
@@ -208,12 +215,14 @@ func (c *client) request(ctx context.Context, method, path string, q url.Values,
 }
 
 type transportError struct {
-	msg string
-	err error
+	msg     string
+	err     error
+	timeout bool
 }
 
 func (e *transportError) Error() string { return e.msg }
 func (e *transportError) Unwrap() error { return e.err }
+func (e *transportError) Timeout() bool { return e.timeout }
 
 // clean hides the address and certificate chain details of a transport error.
 func clean(err error) error {
@@ -223,7 +232,7 @@ func clean(err error) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {
 		if ue.Timeout() {
-			return &transportError{msg: "连接飞牛音乐超时", err: ue.Err}
+			return &transportError{msg: "连接飞牛音乐超时", err: ue.Err, timeout: true}
 		}
 		return &transportError{msg: fmt.Sprintf("连不上飞牛音乐：%v", ue.Err), err: ue.Err}
 	}

@@ -365,6 +365,8 @@ func TestSongsDescAndParamErrors(t *testing.T) {
 		&APIError{Code: 100001, Msg: "bad size"},
 		ErrTooLarge,
 		errors.New("这个地址没有返回飞牛音乐的数据"),
+		context.DeadlineExceeded,
+		clean(&url.Error{Op: "Get", URL: "https://nas/x", Err: os.ErrDeadlineExceeded}),
 	} {
 		if !CanFallbackPageSize(err) {
 			t.Errorf("CanFallbackPageSize(%v) = false, want true", err)
@@ -377,7 +379,6 @@ func TestSongsDescAndParamErrors(t *testing.T) {
 		ErrGate,
 		ErrGateCode,
 		context.Canceled,
-		context.DeadlineExceeded,
 		clean(&url.Error{Op: "Get", URL: "https://nas/x", Err: errors.New("connection refused")}),
 	} {
 		if CanFallbackPageSize(err) {

@@ -278,6 +278,12 @@ func (f *pagedFeiniuRemote) SongsDesc(_ context.Context, page, size int) ([]fein
 	return out, n, nil
 }
 
+type fakeTimeoutError struct{}
+
+func (fakeTimeoutError) Error() string   { return "i/o timeout" }
+func (fakeTimeoutError) Timeout() bool   { return true }
+func (fakeTimeoutError) Temporary() bool { return true }
+
 func makeSongs(n int) []feiniu.Song {
 	out := make([]feiniu.Song, n)
 	for i := range n {
@@ -326,6 +332,7 @@ func TestFeiniuAdaptivePaging(t *testing.T) {
 			{"http 500 falls back to 200", &feiniu.HTTPError{Status: http.StatusInternalServerError}, true},
 			{"http 413 falls back to 200", &feiniu.HTTPError{Status: http.StatusRequestEntityTooLarge}, true},
 			{"business api error falls back to 200", &feiniu.APIError{Code: 100001, Msg: "size invalid"}, true},
+			{"timeout falls back to 200", fakeTimeoutError{}, true},
 			{"auth error does not retry", feiniu.ErrAuth, false},
 		}
 		for _, tc := range cases {

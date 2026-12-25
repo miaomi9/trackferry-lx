@@ -546,8 +546,6 @@ fun FolderBrowseScreen(
     WaterBackdrop(detail?.folder?.coverUrl?.takeIf { it.isNotBlank() }?.let { WaterPicture.Cover(it, FolderFallbackArt) })
     val crumbs = detail?.breadcrumbs.orEmpty()
     val screen = androidx.compose.ui.platform.LocalConfiguration.current
-    // 横放的手机本来就矮，不再空出网页那 76 的顶部
-    val shortScreen = screen.screenHeightDp < 480
     val treeIconOnly = screen.screenWidthDp <= 430
     val backLabel = if (!detail?.folder?.parentId.isNullOrBlank()) {
         crumbs.getOrNull(crumbs.size - 2)?.name?.ifBlank { "上一级" } ?: "上一级"
@@ -567,7 +565,8 @@ fun FolderBrowseScreen(
                     .padding(
                         start = DesignTokens.Layout.gutterDp,
                         end = DesignTokens.Layout.gutterDp,
-                        top = if (shortScreen) DesignTokens.Layout.spaceSmDp else DesignTokens.Layout.folderPageTopDp,
+                        // 和曲库其他子页一样，状态栏下只留 12dp；不再按网页桌面顶栏再空出 76dp
+                        top = DesignTokens.Layout.spaceXlDp,
                     ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,

@@ -593,6 +593,7 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
         if (config.deviceToken.isNotBlank() && prev.deviceToken != config.deviceToken) _signInNotice.value = null
 
         if (accountChanged) networkRepository.clearLocalMirrorAndCaches()
+        if (accountChanged || modeChanged) com.trackferry.nativeapp.ui.clearListCoversCache()
         if (accountChanged) nativeUpdates.resetConnection()
         if (accountChanged || modeChanged) appScope.launch(Dispatchers.Main.immediate) { mv.reset() }
         if (!modeChanged && !accountChanged && !addressChanged) refreshCurrentMe()

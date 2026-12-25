@@ -40,13 +40,20 @@ private const val TOO_BIG = "封面不能超过 4 MB"
 /** 哪些列表有自定义封面，值是版本号（换过就变，图片跟着重取）；没问到时是 null。同网页 `ListCover.tsx`。 */
 private val customCovers = MutableStateFlow<Map<String, Long>?>(null)
 
+/** 换账号或服务器时清掉内存里记下的自定义封面，免得把上一个账号的封面带过来。 */
+internal fun clearListCoversCache() {
+    customCovers.value = null
+}
+
 private fun coverPath(id: String) = "/api/lists/${URLEncoder.encode(id, "UTF-8").replace("+", "%20")}/cover"
 
 /** 问一次哪些列表有自定义封面；一页放一个就够，不要放进每个格子里。 */
 @Composable
 internal fun RefreshListCovers(app: TrackFerryApp?) {
     val live = AdminApiHelper.rememberIsLive(app)
-    LaunchedEffect(app, live) {
+    val cfg = app?.serverConfig?.collectAsState()?.value
+    val sessionKey = cfg?.let { Triple(it.serverId, it.deviceToken, it.lanUrl + "|" + it.wanUrl + "|" + it.isSandboxMode) }
+    LaunchedEffect(app, live, sessionKey) {
         if (!live) return@LaunchedEffect
         AdminApiHelper.requestJson(app, "GET", "/api/lists/covers").onSuccess { root ->
             val ids = root.optJSONArray("ids")

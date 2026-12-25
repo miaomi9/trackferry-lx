@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -76,6 +77,7 @@ import com.trackferry.nativeapp.data.NetworkRepository
 import com.trackferry.nativeapp.network.AdminApiHelper
 import com.trackferry.nativeapp.network.ClientApiService
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import java.net.URLEncoder
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -413,20 +415,27 @@ fun LibraryScreen(
                     mutableStateOf(library.tracks.filter { it.isFavorite }.let { ClientApiService.FavoritePage(it, it.size) })
                 }
                 var favoriteSource by rememberSaveable { mutableStateOf("") }
+                var favoriteRequest by remember { mutableIntStateOf(0) }
                 var favoriteStatus by remember { mutableStateOf<String?>(null) }
-                LaunchedEffect(library.tracks, library.catalogRevision, mirrorRepository, favoriteSource) {
+                LaunchedEffect(library.tracks, library.catalogRevision, mirrorRepository, favoriteRequest) {
                     if (mirrorRepository == null) {
+                        if (favoriteSource.isNotEmpty()) favoriteSource = ""
                         favs = library.tracks.filter { it.isFavorite }.let { ClientApiService.FavoritePage(it, it.size) }
                         return@LaunchedEffect
                     }
+                    val requestedSource = favoriteSource
                     favoriteStatus = "正在读取收藏…"
-                    mirrorRepository.readFavorites(source = favoriteSource).onSuccess {
-                        favs = it
+                    mirrorRepository.readFavorites(source = requestedSource).onSuccess {
+                        // 服务端总是回完整来源；旧服务端没带时留着刚才那排，筛选条不消失
+                        favs = if (it.sources.isEmpty() && favs.sources.isNotEmpty()) it.copy(sources = favs.sources) else it
                         favoriteStatus = null
                     }.onFailure {
                         val local = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { mirrorRepository.favoriteTracks().orEmpty() }
-                        favs = ClientApiService.FavoritePage(local, local.size, sources = favs.sources)
+                        val keptSources = favs.sources
+                        favs = ClientApiService.FavoritePage(local, local.size, sources = keptSources)
                         favoriteStatus = "收藏读取失败，仅显示本地曲库中的收藏"
+                        // 退回本机曲库时改回“全部收藏”，免得筛选还停在没读到的来源上
+                        if (requestedSource.isNotEmpty()) favoriteSource = ""
                     }
                 }
                 FavoritesDetailScreen(
@@ -437,6 +446,7 @@ fun LibraryScreen(
                             favs = ClientApiService.FavoritePage(emptyList(), 0, sources = favs.sources)
                             favoriteStatus = "正在读取收藏…"
                             favoriteSource = id
+                            favoriteRequest += 1
                         }
                     },
                     onOpenSearch = onOpenSearch,
@@ -510,7 +520,11 @@ fun LibraryScreen(
                     repository = mirrorRepository,
                     catalogRevision = library.catalogRevision,
                     // 歌手数和曲库页同一口径，见 LibraryCounts
-                    total = if (kind == CatalogKind.Artists) serverArtists ?: library.artistCount else library.albumCount,
+                    total = when (kind) {
+                        CatalogKind.Artists -> serverArtists ?: library.artistCount
+                        CatalogKind.Albums -> library.albumCount
+                        CatalogKind.Tracks -> library.trackCount
+                    },
                     library = library,
                     currentTrackId = currentTrackId,
                     onPlayQueue = onPlayQueue,
@@ -1195,6 +1209,7 @@ private fun LibraryHomeContent(
 
         allSongsSection(
             state = allSongs,
+            knownTotal = library.trackCount,
             drawingSongs = drawingSongs,
             onRandom = {
                 if (!drawingSongs) allSongsScope.launch {
@@ -1250,12 +1265,16 @@ internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
     var page by mutableStateOf(1)
     var pages by mutableStateOf(1)
     var total by mutableStateOf(0)
+    /** 已经读到过一页（包括离线按名字排好）；没读到前先用曲库已知的总数。 */
+    var loaded by mutableStateOf(false)
     var items by mutableStateOf<List<Track>>(emptyList())
     var loading by mutableStateOf(true)
     var error by mutableStateOf<String?>(null)
     var request by mutableStateOf(0)
     private var wanted = 1
     private val mirrorCursors = HashMap<Int, org.json.JSONObject?>()
+    private var nameSortedRevision: Any? = null
+    private var nameSortedTracks: List<Track>? = null
 
     fun go(target: Int) {
         wanted = target.coerceIn(1, pages.coerceAtLeast(1))
@@ -1287,7 +1306,6 @@ internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
             }
         }
         if (mirror != null && library.trackCount != null) {
-            // 本地镜像只有按收录时间的游标：记下每页起点，跳页从最近一个已知页往后走
             val size = pageSize
             val total = library.trackCount ?: 0
             val pageCount = ((total + size - 1) / size).coerceAtLeast(1)
@@ -1296,24 +1314,41 @@ internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
                 mirrorCursors.clear()
                 cursorRevision = library.catalogRevision
             }
-            val walked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { walkMirror(mirror, goal, size) }
-            val rows = walked?.second
-            val at = walked?.first ?: 1
-            if (rows != null) {
-                show(rows, at, pageCount, total)
-                return
+            if (sortKey == "name") {
+                // 离线按名字排：把本机镜像的歌读到一个后台线程里排好缓存，界面不卡
+                val all = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    sortedMirrorTracks(mirror, library.catalogRevision)
+                }
+                if (all != null) {
+                    val chunks = all.chunked(size)
+                    val count = chunks.size.coerceAtLeast(1)
+                    val at = target.coerceIn(1, count)
+                    show(chunks.getOrElse(at - 1) { emptyList() }, at, count, all.size)
+                    return
+                }
+            } else {
+                // 本地镜像只有按收录时间的游标：记下每页起点，跳页从最近一个已知页往后走
+                val walked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { walkMirror(mirror, goal, size) }
+                val rows = walked?.second
+                val at = walked?.first ?: 1
+                if (rows != null) {
+                    show(rows, at, pageCount, total)
+                    return
+                }
             }
         }
         if (library.tracks.isNotEmpty()) {
-            val all = if (sortKey == "name") {
-                val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
-                library.tracks.sortedWith { a, b -> collator.compare(a.title, b.title) }
-            } else {
-                library.tracks
+            val chunks = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val all = if (sortKey == "name") {
+                    val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
+                    library.tracks.sortedWith { a, b -> collator.compare(a.title, b.title) }
+                } else {
+                    library.tracks
+                }
+                all.chunked(pageSize)
             }
-            val chunks = all.chunked(pageSize)
             val goal = target.coerceIn(1, chunks.size)
-            show(chunks[goal - 1], goal, chunks.size, all.size)
+            show(chunks[goal - 1], goal, chunks.size, chunks.sumOf { it.size })
             return
         }
         loading = false
@@ -1346,13 +1381,40 @@ internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
         wanted = at
         pages = pageCount.coerceAtLeast(1)
         total = count
+        loaded = true
         error = null
         loading = false
+    }
+
+    /** 把本机镜像里的歌按名字排好；同一份曲库只读一次。 */
+    private suspend fun sortedMirrorTracks(mirror: NetworkRepository, revision: Any?): List<Track>? {
+        if (nameSortedRevision == revision) nameSortedTracks?.let { return it }
+        val all = ArrayList<Track>()
+        var after: org.json.JSONObject? = null
+        while (true) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val got = mirror.trackPage(after, 1000) ?: return null
+            if (got.reset) return null
+            all.addAll(got.rows)
+            val next = got.next ?: break
+            if (next.toString() == after?.toString()) return null
+            after = next
+            if (all.size > 500_000) return null
+        }
+        val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
+        all.sortWith { a, b ->
+            val byTitle = collator.compare(a.title, b.title)
+            if (byTitle != 0) byTitle else a.id.compareTo(b.id)
+        }
+        nameSortedTracks = all
+        nameSortedRevision = revision
+        return all
     }
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(
     state: AllSongsState,
+    knownTotal: Int? = null,
     drawingSongs: Boolean,
     onRandom: () -> Unit,
     currentTrackId: String?,
@@ -1362,7 +1424,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(
     onSeeAll: () -> Unit,
     onTurnPage: (Int) -> Unit,
 ) {
-    if (state.total == 0 && state.items.isEmpty() && state.error == null) return
+    val shownTotal = if (state.loaded) state.total else knownTotal ?: state.total
+    if (shownTotal == 0 && state.items.isEmpty() && state.error == null) return
     item(key = "all_songs_head") {
         val palette = LocalPalette.current
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = DesignTokens.Layout.gutterDp)) {
@@ -1376,7 +1439,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(
                 )
                 Spacer(Modifier.width(DesignTokens.Layout.spaceSmDp))
                 Text(
-                    text = "%,d".format(state.total),
+                    text = "%,d".format(shownTotal),
                     color = palette.ink3,
                     fontSize = DesignTokens.TypeSize.dockLabelLineHeight,
                 )

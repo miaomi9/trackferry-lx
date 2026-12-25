@@ -867,8 +867,8 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                         .takeIf { accountLinked == false && !accountRelink && present.isNotEmpty() },
                     SpeakerNotice("小米登录已失效", "重新登录后自动恢复，音箱设置会保留。", "重新登录", tone = "error").takeIf { accountRelink },
                     synced?.takeIf { !accountRelink && (it.tone != "ok" || justSynced) },
-                    SpeakerNotice("听歌识别已关闭", "说话点歌没反应；从网页、电视、Home Assistant 送歌照常。", "去打开", SpeakerNoticeGo.Settings).takeIf { listenPaused == "off" },
-                    SpeakerNotice("在睡眠时段", "这段时间不读对话记录，说话点歌没反应；从网页送歌照常。").takeIf { listenPaused == "sleep" },
+                    SpeakerNotice("听歌识别已关闭", "说话点歌没反应；从这里送歌照常。", "去打开", SpeakerNoticeGo.Settings).takeIf { listenPaused == "off" },
+                    SpeakerNotice("在睡眠时段", "这段时间不读对话记录，说话点歌没反应；从这里送歌照常。").takeIf { listenPaused == "sleep" },
                 )
                 if (notices.isNotEmpty()) item(key = "spk_notices") {
                     Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp)) {

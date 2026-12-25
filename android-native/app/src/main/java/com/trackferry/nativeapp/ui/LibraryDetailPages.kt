@@ -1755,7 +1755,7 @@ internal fun LibraryCatalogScreen(
                     val count = when (kind) {
                         CatalogKind.Artists -> total ?: sortedArtists.size
                         CatalogKind.Albums -> total ?: sortedAlbums.size
-                        CatalogKind.Tracks -> songs.total
+                        CatalogKind.Tracks -> if (songs.loaded) songs.total else total ?: library.trackCount ?: library.tracks.size
                     }
                     Text(
                         text = "${grouped(count)} ${kind.unit}",

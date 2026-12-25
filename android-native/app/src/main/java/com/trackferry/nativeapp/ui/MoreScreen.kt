@@ -192,6 +192,8 @@ fun MoreScreen(
     onLinkXiaomi: (Boolean) -> Unit = {},
     /** 打开流转时直接翻到这一条。 */
     flowPick: String? = null,
+    /** 每次进流转都换一个号，同一条再点也能重新定位。 */
+    flowPickKey: Int = 0,
     /** 回到“更多”首页。 */
     onHome: () -> Unit = {},
     /** 去别的标签页。 */
@@ -301,6 +303,7 @@ fun MoreScreen(
                 MoreSubPage.Flow -> FlowSubPage(
                     onBack = { activeSubPage = null },
                     pick = flowPick,
+                    pickKey = flowPickKey,
                 )
 
                 MoreSubPage.Diagnostics -> DiagnosticsSubPage(

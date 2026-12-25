@@ -400,6 +400,10 @@ fun TVSubPage(onBack: () -> Unit) {
     var castHint by remember { mutableStateOf("") }
     var castError by remember { mutableStateOf<String?>(null) }
     var castBusy by remember { mutableStateOf<String?>(null) }
+    val castSettingsIntent = remember(ctx) { android.content.Intent(android.provider.Settings.ACTION_CAST_SETTINGS) }
+    val hasSystemCast = remember(castSettingsIntent) {
+        runCatching { castSettingsIntent.resolveActivity(ctx.packageManager) != null }.getOrDefault(false)
+    }
 
     fun applyTvDevicesJson(root: JSONObject, onlineIds: Set<String> = emptySet()) {
         if (root.optJSONArray("tvs") == null && root.optJSONArray("devices") == null && root.optJSONArray("items") == null) {
@@ -448,7 +452,7 @@ fun TVSubPage(onBack: () -> Unit) {
     }
     // 正在找时很快再看一次，平时隔一会儿看设备上没上线，同网页 CastDevices.tsx
     val castPageActive = LocalTabActive.current
-    LaunchedEffect(app, isLive, castPageActive) {
+    LaunchedEffect(app, isLive, castPageActive, scanning) {
         while (isLive && castPageActive && castAvailable) {
             AdminApiHelper.requestJson(app, "GET", "/api/cast")
                 .onSuccess { if (castBusy == null) applyCastDevicesJson(it) }
@@ -643,14 +647,10 @@ fun TVSubPage(onBack: () -> Unit) {
                                 castError = null
                                 scope.launch {
                                     if (AdminApiHelper.isLive(app)) {
+                                        // 搜完之前由页面那份轮询接着看，这里只发起搜索
                                         AdminApiHelper.requestJson(app, "POST", "/api/cast/scan")
                                             .onSuccess { applyCastDevicesJson(it) }
                                             .onFailure { err -> scanning = false; castError = err.message }
-                                        // 服务器找完之前一直显示“正在搜索…”
-                                        while (scanning) {
-                                            delay(1_200L)
-                                            AdminApiHelper.requestJson(app, "GET", "/api/cast").onSuccess { applyCastDevicesJson(it) }.onFailure { scanning = false }
-                                        }
                                     } else {
                                         delay(1100L)
                                         scanning = false
@@ -748,50 +748,55 @@ fun TVSubPage(onBack: () -> Unit) {
                     }
                 }
 
-                Box(Modifier.fillMaxWidth().height(0.5.dp).background(palette.lineSoft))
+                if (hasSystemCast) {
+                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(palette.lineSoft))
 
-                // 从这台设备投放
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = DesignTokens.Layout.dockCapsulePaddingDp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    // 从这台设备投放
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = DesignTokens.Layout.dockCapsulePaddingDp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "从这台设备投放",
+                                color = palette.inkBright,
+                                fontSize = DesignTokens.TypeSize.body,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = "打开手机系统的投屏设置，把本机正在放的声音送出去。",
+                                color = palette.ink2,
+                                fontSize = DesignTokens.TypeSize.caption,
+                                lineHeight = 18.sp,
+                            )
+                        }
+                        Spacer(Modifier.width(DesignTokens.Layout.dockBottomMarginDp))
                         Text(
-                            text = "从这台设备投放",
-                            color = palette.inkBright,
-                            fontSize = DesignTokens.TypeSize.body,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = "用手机系统自带的投屏，把本机正在放的声音送出去。",
-                            color = palette.ink2,
+                            text = "选择设备",
+                            color = palette.ink,
                             fontSize = DesignTokens.TypeSize.caption,
-                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
+                                .clickable {
+                                    app?.haptics?.lightTick()
+                                    // 打开系统的投屏设置，由系统去找设备和连接
+                                    localCastNote = runCatching {
+                                        ctx.startActivity(
+                                            android.content.Intent(castSettingsIntent)
+                                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }.fold({ null }, { "这台手机没有系统投屏设置" })
+                                }
+                                .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp, vertical = DesignTokens.Layout.trackCoverRadiusDp),
                         )
                     }
-                    Spacer(Modifier.width(DesignTokens.Layout.dockBottomMarginDp))
-                    Text(
-                        text = "选择设备",
-                        color = palette.ink,
-                        fontSize = DesignTokens.TypeSize.caption,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                            .clickable {
-                                app?.haptics?.lightTick()
-                                // 打开系统的投屏列表，由系统去找设备和连接
-                                localCastNote = runCatching {
-                                    ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_CAST_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-                                }.fold({ null }, { "这台手机不支持从本机投放" })
-                            }
-                            .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp, vertical = DesignTokens.Layout.trackCoverRadiusDp),
-                    )
-                }
-                if (!localCastNote.isNullOrBlank()) {
-                    Text(localCastNote.orEmpty(), color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
+                    if (!localCastNote.isNullOrBlank()) {
+                        Text(localCastNote.orEmpty(), color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
+                    }
                 }
                 if (!castError.isNullOrBlank()) Text(castError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
             }
@@ -2346,7 +2351,7 @@ private data class FlowSpeakerEar(
 }
 
 @Composable
-fun FlowSubPage(onBack: () -> Unit, pick: String? = null) {
+fun FlowSubPage(onBack: () -> Unit, pick: String? = null, pickKey: Int = 0) {
     val palette = LocalPalette.current
     val app = LocalContext.current.applicationContext as? TrackFerryApp
     val flowScope = rememberCoroutineScope()
@@ -2524,9 +2529,17 @@ fun FlowSubPage(onBack: () -> Unit, pick: String? = null) {
     var activeOnlineSources by remember { mutableStateOf<List<String>>(emptyList()) }
     var selectedEarId by remember { mutableStateOf("") } // "" = 全部
     // 空的表示跟着最新的走
-    var selectedRecordId by remember(pick) { mutableStateOf(pick) }
+    var selectedRecordId by remember(pickKey) { mutableStateOf(pick) }
     // 正在看点开的那条时来了新的，只提示
     var hasNewer by remember { mutableStateOf(false) }
+    // 从点歌记录跳进来时清掉别台音箱的筛选，并重新定位到这一条（同一条再点也生效）
+    LaunchedEffect(pickKey) {
+        selectedRecordId = pick
+        if (pick != null) {
+            selectedEarId = ""
+            hasNewer = false
+        }
+    }
     var openedChain by remember { mutableStateOf<String?>(null) }
     // 只用来断开连播的接管记录
     val cuts = remember { mutableStateListOf<FlowRecord>() }

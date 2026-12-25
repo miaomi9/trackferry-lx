@@ -882,6 +882,7 @@ private fun MvScreen(
                             onSurface = { surfaceRef = it },
                         )
                         if (MvPipPolicy.showFailureHint(inPictureInPicture, s.phase)) {
+                            val hint = MvPipPolicy.hintText(s.phase, s.far).orEmpty()
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -890,7 +891,7 @@ private fun MvScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = "放不了，点开看看",
+                                    text = hint,
                                     color = Color.White.copy(alpha = 0.88f),
                                     fontSize = DesignTokens.TypeSize.caption,
                                     lineHeight = DesignTokens.TypeSize.captionLineHeight,

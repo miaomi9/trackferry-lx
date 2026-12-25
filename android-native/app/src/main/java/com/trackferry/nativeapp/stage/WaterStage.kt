@@ -16,12 +16,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -30,8 +33,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import com.trackferry.nativeapp.TrackFerryApp
 import com.trackferry.nativeapp.design.LocalPalette
 import com.trackferry.nativeapp.design.ThemePreset
+import com.trackferry.nativeapp.model.RouteKind
 import com.trackferry.nativeapp.model.PerformanceTier
 import kotlin.math.pow
 
@@ -359,16 +364,46 @@ fun WaterStageBackground(
     val palette = LocalPalette.current
     val context = LocalContext.current
     val token = LocalCoverAuthToken.current
+    val useAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && performanceTier != PerformanceTier.Low
+    val routeKind = (context.applicationContext as? TrackFerryApp)?.routeStatus?.collectAsState()?.value?.kind
     var fields by remember { mutableStateOf((WaterFields.ready(picture) ?: PlainWater).let { WaterFieldPair(it, it) }) }
     // 换图时过渡一次，同网页 1.7 秒；之后不再要帧
     val mix = remember { Animatable(1f) }
-    LaunchedEffect(picture.key, token) {
-        val next = WaterFields.load(context.applicationContext, picture, token)
-        if (next === fields.to) return@LaunchedEffect
-        val first = fields.to === PlainWater
-        if (!first) mix.snapTo(0f)
-        fields = WaterFieldPair(if (first) next else fields.to, next)
-        if (!first) mix.animateTo(1f, tween(1700, easing = LinearEasing))
+    // 网络恢复后，这次断网里没取到的封面下次换页还能再取
+    LaunchedEffect(routeKind) {
+        if (routeKind != null && routeKind != RouteKind.Offline) WaterFields.clearFailures()
+    }
+    val latestPicture by rememberUpdatedState(picture)
+    val latestToken by rememberUpdatedState(token)
+    LaunchedEffect(context, useAgsl) {
+        if (!useAgsl) mix.snapTo(1f)
+        var shownKey: String? = null
+        var shownToken: String? = null
+        // 同网页 water.ts：过渡没结束时只记下最新的那张，等这次过渡完再切，不硬跳
+        snapshotFlow { latestPicture.key to latestToken }.collect { (key, tok) ->
+            if (key == shownKey && tok == shownToken) return@collect
+            val want = latestPicture
+            val next = WaterFields.load(context.applicationContext, want, tok)
+            shownKey = key
+            shownToken = tok
+            if (next === fields.to) return@collect
+            if (next.pixels.contentEquals(fields.to.pixels)) {
+                // 颜色一样就不播同色过渡，但记住已经是这一张
+                mix.snapTo(1f)
+                fields = WaterFieldPair(next, next)
+                return@collect
+            }
+            val first = fields.to === PlainWater
+            if (!first && useAgsl) {
+                fields = WaterFieldPair(fields.to, next)
+                mix.snapTo(0f)
+                mix.animateTo(1f, tween(1700, easing = LinearEasing))
+            } else {
+                // 省电档和旧系统不渐变，直接换上，不空跑 1.7 秒动画
+                mix.snapTo(1f)
+                fields = WaterFieldPair(next, next)
+            }
+        }
     }
     // 只在换页、换布局的那一下动，停下后不再要帧
     val awayness = animateFloatAsState(if (away) 1f else 0f, tween(420), label = "WaterlineAway")
@@ -381,8 +416,6 @@ fun WaterStageBackground(
     val ferrying = hasSong && !away
     var elapsedSec by remember { mutableFloatStateOf(0f) }
     val ripples = remember { mutableStateListOf<RipplePoint>() }
-
-    val useAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && performanceTier != PerformanceTier.Low
 
     LaunchedEffect(isActive, performanceTier, useAgsl) {
         if (!isActive || !useAgsl || performanceTier.waterFps <= 0) return@LaunchedEffect

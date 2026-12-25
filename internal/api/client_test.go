@@ -140,6 +140,7 @@ func clientCall(h http.Handler, method, path, token, body string, headers map[st
 }
 
 func TestClientPingAndServerID(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	h := s.Handler()
 
@@ -177,6 +178,7 @@ func TestClientPingAndServerID(t *testing.T) {
 }
 
 func TestClientAuthAllThreeFlowsAndDeviceManagement(t *testing.T) {
+	t.Parallel()
 	s, admin, _ := setupClientTestServer(t)
 	h := s.Handler()
 
@@ -337,6 +339,7 @@ func issueTestClientToken(t *testing.T, h http.Handler) string {
 }
 
 func TestClientLibrarySyncFullIncrementalAndStale(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	h := s.Handler()
 	tok := issueTestClientToken(t, h)
@@ -420,6 +423,7 @@ func TestClientLibrarySyncFullIncrementalAndStale(t *testing.T) {
 }
 
 func TestClientStreamDownloadRangeETagAndLocalCoverWithoutFeiniu(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	h := s.Handler()
 	tok := issueTestClientToken(t, h)
@@ -469,6 +473,7 @@ func TestClientStreamDownloadRangeETagAndLocalCoverWithoutFeiniu(t *testing.T) {
 }
 
 func TestClientLiveSSEAuth(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	h := s.Handler()
 	tok := issueTestClientToken(t, h)
@@ -510,6 +515,7 @@ func TestClientLiveSSEAuth(t *testing.T) {
 }
 
 func TestClientMusicEndpointsAndOutputsHandoff(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	h := s.Handler()
 	tok := issueTestClientToken(t, h)
@@ -639,6 +645,7 @@ func TestClientMusicEndpointsAndOutputsHandoff(t *testing.T) {
 }
 
 func TestClientLibrarySyncCatalogTagChorusAndFallbackAlbum(t *testing.T) {
+	t.Parallel()
 	s, _, root := setupClientTestServer(t)
 	h := s.Handler()
 	tok := issueTestClientToken(t, h)

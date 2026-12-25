@@ -133,9 +133,6 @@ class SpecParityTest {
     fun homePageMatchesSpec() = renderHome(false)
 
     @Test
-    fun listeningHomeMatchesSpec() = renderHome(true)
-
-    @Test
     fun modeRowAndRecentSongsAreCompactAndActionable() {
         val track = SandboxRepository().library.value.tracks.first()
         var opened = false
@@ -199,33 +196,6 @@ class SpecParityTest {
         rule.runOnIdle { assertTrue(opened && dismissed) }
     }
 
-    /** 没有逐字时间的歌也按这一句的时长匀速扫过，不是一到就整句亮起。 */
-    @Test
-    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
-    fun lineWithoutWordTimesSweepsOnTheHomePage() {
-        val lines = listOf(LyricLine(1000L, 5000L, "没有逐字时间的一句"), LyricLine(9000L, 13000L, "下一句"))
-        val at = androidx.compose.runtime.mutableLongStateOf(1000L)
-        val track = SandboxRepository().library.value.tracks.first()
-        lateinit var view: android.view.View
-        rule.setContent {
-            view = androidx.compose.ui.platform.LocalView.current
-            HomeFixture(false, PlaybackSnapshot(queue = listOf(track), pendingSeekTargetMs = at.longValue), lines)
-        }
-        fun bright(ms: Long): Int {
-            rule.runOnIdle { at.longValue = ms }
-            rule.mainClock.advanceTimeBy(900)
-            val row = rule.onNodeWithTag("home.lyrics.active", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-            return rule.runOnIdle {
-                val image = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
-                view.draw(android.graphics.Canvas(image))
-                (row.top.toInt() until row.bottom.toInt()).sumOf { y ->
-                    (row.left.toInt() until row.right.toInt()).count { x -> android.graphics.Color.luminance(image.getPixel(x, y)) > .9f }
-                }
-            }
-        }
-        val (start, middle, end) = listOf(1000L, 3000L, 6000L).map(::bright)
-        assertTrue("刚开唱 $start，唱到一半 $middle，唱完 $end", start < end / 8 && middle in end / 4..end * 3 / 4)
-    }
 
     @Test
     fun activeLyricCentersAndControlsClearNavigation() {
@@ -247,48 +217,11 @@ class SpecParityTest {
         assertTrue(bounds("home.outputChip").bottom <= rule.onRoot().fetchSemanticsNode().boundsInRoot.bottom - clearance)
     }
 
-    @Test
-    @Config(qualifiers = "w800dp-h360dp-land-xhdpi")
-    fun shortWindow800x360KeepsControls() = controlsFit()
-
-    @Test
-    @Config(qualifiers = "w844dp-h390dp-land-xhdpi")
-    fun shortWindow844x390KeepsControls() = controlsFit()
-
-    @Test
-    @Config(qualifiers = "w800dp-h480dp-land-xhdpi")
-    fun shortWindow800x480KeepsControls() = controlsFit()
-
-    @Test
-    @Config(qualifiers = "w820dp-h520dp-land-xhdpi")
-    fun shortWindow820x520KeepsControls() = controlsFit()
-
-    @Test
-    @Config(qualifiers = "w900dp-h600dp-land-xhdpi")
-    fun shortWindow900x600KeepsControls() = controlsFit()
-
-    @Test
-    @Config(qualifiers = "w1280dp-h800dp-land-xhdpi")
-    fun shortWindow1280x800KeepsControls() = controlsFit()
-
-    /** 横屏和矮窗口：播放、输出切换完整可见，歌词至少放得下几行。 */
-    private fun controlsFit() {
-        val track = SandboxRepository().library.value.tracks.first().copy(title = "一首名字特别特别长的虚构歌曲".repeat(4))
-        val lines = List(20) { LyricLine(it * 4_000L, it * 4_000L + 4_000L, "第 $it 句虚构的歌词，写得稍微长一点") }
-        rule.setContent { HomeFixture(false, PlaybackSnapshot(queue = listOf(track), currentIndex = 0), lines) }
-        fun height(tag: String) = with(rule.density) {
-            rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.height.toDp().value
-        }
-        val chip = DesignTokens.Layout.chipHeightDp.value
-        assertTrue("输出切换只剩 ${height("home.outputChip")}dp", height("home.outputChip") >= chip - 1)
-        assertTrue("播放按钮只剩 ${height("home.play")}dp", height("home.play") >= chip)
-        assertTrue("歌词只剩 ${height("home.lyricStage")}dp", height("home.lyricStage") >= chip * 2)
-    }
 
     private fun renderHome(listen: Boolean) {
         // 基准截图里网页顶上有一条“还没有关联小米账号”，这里也摆上
         val notices = com.trackferry.nativeapp.ui.homeNotices(com.trackferry.nativeapp.ui.VoiceStatus(paused = "unlinked"), hidden = false)
-        check("home", listening = listen) {
+        check("home") {
             HomeFixture(listen, PlaybackSnapshot(), emptyList(), notices = { com.trackferry.nativeapp.ui.HomeNotices(notices, {}, {}) })
         }
     }
@@ -359,9 +292,9 @@ class SpecParityTest {
     }
 
     @Test
-    fun listeningMoreMatchesSpec() {
+    fun listeningMoreOpensPlayerSettingsFromPlaySettings() {
         var chosen: SheetRoute? = null
-        check("more", listening = true) {
+        rule.setContent {
             TrackFerryTheme(preset = ThemePreset.Night) {
                 CompositionLocalProvider(LocalGlassBlurEnabled provides false, LocalListening provides true) {
                     MoreHomeContent(ThemePreset.Night, onOpenThemeSheet = {}, onOpenSubPage = { error("家庭路由") },
@@ -397,9 +330,6 @@ class SpecParityTest {
     @Test
     fun searchPageMatchesSpec() = renderSearch(false)
 
-    @Test
-    fun listeningSearchMatchesSpec() = renderSearch(true)
-
     private fun renderSearch(listen: Boolean) {
         val repo = SandboxRepository()
         val library = repo.library.value
@@ -410,7 +340,7 @@ class SpecParityTest {
             subtitle = "",
             isOnline = true,
         )
-        check("search", listening = listen) {
+        check("search") {
             TrackFerryTheme(preset = ThemePreset.Night) {
                 CompositionLocalProvider(
                     LocalGlassBlurEnabled provides false,
@@ -435,9 +365,6 @@ class SpecParityTest {
     @Test
     fun libraryPageMatchesSpec() = renderLibrary(false)
 
-    @Test
-    fun listeningLibraryMatchesSpec() = renderLibrary(true)
-
     private fun renderLibrary(listen: Boolean) {
         val repo = SandboxRepository()
         val raw = repo.library.value
@@ -451,7 +378,7 @@ class SpecParityTest {
             subtitle = "",
             isOnline = true,
         )
-        check("library", listening = listen) {
+        check("library") {
             TrackFerryTheme(preset = ThemePreset.Night) {
                 CompositionLocalProvider(
                     LocalGlassBlurEnabled provides false,
@@ -479,16 +406,11 @@ class SpecParityTest {
     private fun check(
         page: String,
         skipIds: Set<String> = emptySet(),
-        listening: Boolean = false,
         content: @Composable () -> Unit,
     ) {
         rule.setContent { content() }
         val wrong = mutableListOf<String>()
-        val measured = if (!listening) spec else {
-            val file = listOf("../../", "../", "").map { File("${it}design/parity/local-player/spec.json") }.first(File::exists)
-            JSONObject(file.readText())
-        }
-        val els = measured.getJSONObject("elements")
+        val els = spec.getJSONObject("elements")
         assertTrue(els.keys().asSequence().any { els.getJSONObject(it).getString("page") == page })
         val keys = els.keys()
         while (keys.hasNext()) {

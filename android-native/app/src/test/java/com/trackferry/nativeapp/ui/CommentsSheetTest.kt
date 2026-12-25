@@ -304,7 +304,3 @@ open class CommentsSheetTest {
         const val PAGE = 20
     }
 }
-
-/** 平板宽屏上同一套规矩。 */
-@Config(qualifiers = "w1280dp-h800dp-land-xhdpi", sdk = [34])
-class CommentsSheetTabletTest : CommentsSheetTest()

@@ -17,6 +17,7 @@ import (
 )
 
 func TestFoldersAPIAndInheritanceAndPlayback(t *testing.T) {
+	t.Parallel()
 	s, tok := newServer(t)
 	ctx := context.Background()
 	rows := []store.TrackRow{
@@ -230,6 +231,7 @@ func TestFoldersAPIAndInheritanceAndPlayback(t *testing.T) {
 }
 
 func TestFolderSwitchRoundTrip(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	ctx := t.Context()
 	a, b := s.Library.Dir(), t.TempDir()
@@ -304,6 +306,7 @@ func TestFolderSwitchRoundTrip(t *testing.T) {
 }
 
 func TestFolderMovePreservesOnlyExplicitIdentity(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	ctx := t.Context()
 	old, _ := s.Library.Track(1)
@@ -337,6 +340,7 @@ func TestFolderMovePreservesOnlyExplicitIdentity(t *testing.T) {
 }
 
 func TestFolderSettingsRequireExplicitValues(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	h := s.Handler()
 	tok := issueTestClientToken(t, h)
@@ -366,6 +370,7 @@ func TestFolderSettingsRequireExplicitValues(t *testing.T) {
 }
 
 func TestFolderSyncWaitsForPublishedRows(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	ctx := t.Context()
 	h := s.Handler()
@@ -403,6 +408,7 @@ func TestFolderSyncWaitsForPublishedRows(t *testing.T) {
 }
 
 func TestFolderQueueLimit(t *testing.T) {
+	t.Parallel()
 	for _, n := range []int{19999, 20000, 20001} {
 		node := library.FolderNode{DirectTracks: 1, TotalTracks: n}
 		w := httptest.NewRecorder()
@@ -413,6 +419,7 @@ func TestFolderQueueLimit(t *testing.T) {
 }
 
 func TestFolderExplicitScope(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	ctx := t.Context()
 	if err := s.Store.SaveTracks(ctx, 2, []store.TrackRow{{Path: "虚构专辑/编外/3.wav", Title: "附录", Format: "wav"}}, nil); err != nil {

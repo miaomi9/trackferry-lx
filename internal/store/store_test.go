@@ -9,6 +9,7 @@ import (
 )
 
 func TestOpenMigratesAndPersistsAcrossReopen(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "trackferry.db")
 
@@ -50,6 +51,7 @@ func TestOpenMigratesAndPersistsAcrossReopen(t *testing.T) {
 }
 
 func TestScopeResetCannotSkipConcurrentWrites(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "scope.db"))
 	if err != nil {
@@ -73,6 +75,7 @@ func TestScopeResetCannotSkipConcurrentWrites(t *testing.T) {
 }
 
 func TestWALEnabled(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -89,6 +92,7 @@ func TestWALEnabled(t *testing.T) {
 }
 
 func TestMigrationsWellFormed(t *testing.T) {
+	t.Parallel()
 	migs, err := loadMigrations()
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +105,7 @@ func TestMigrationsWellFormed(t *testing.T) {
 }
 
 func TestSyncDevicesKeepsModeAndMarksMissing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -135,6 +140,7 @@ func TestSyncDevicesKeepsModeAndMarksMissing(t *testing.T) {
 }
 
 func TestCommandsDedupAndNote(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -171,6 +177,7 @@ func TestCommandsDedupAndNote(t *testing.T) {
 }
 
 func TestTakeoverRunsAndPendingVolume(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -213,6 +220,7 @@ func TestTakeoverRunsAndPendingVolume(t *testing.T) {
 }
 
 func TestRunsKeepRequestsInReachOfLongLists(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -282,6 +290,7 @@ func TestRunsKeepRequestsInReachOfLongLists(t *testing.T) {
 }
 
 func TestRequestsOutliveThousandsOfSongs(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -303,6 +312,7 @@ func TestRequestsOutliveThousandsOfSongs(t *testing.T) {
 }
 
 func TestReadsDoNotWaitForAWrite(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -323,6 +333,7 @@ func TestReadsDoNotWaitForAWrite(t *testing.T) {
 }
 
 func TestPruneKeepsTheFirstStartAndTheNewest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -349,6 +360,7 @@ func TestPruneKeepsTheFirstStartAndTheNewest(t *testing.T) {
 // The lossless-to-MP3 switch tells "switched off" from "never touched", so a model that
 // converts by default can be switched off.
 func TestDeviceMP3KeepsAnOff(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -372,6 +384,7 @@ func TestDeviceMP3KeepsAnOff(t *testing.T) {
 }
 
 func TestDevicePlayAPILearned(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -398,6 +411,7 @@ func TestDevicePlayAPILearned(t *testing.T) {
 }
 
 func TestStereoPairsCRUDAndConstraints(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {

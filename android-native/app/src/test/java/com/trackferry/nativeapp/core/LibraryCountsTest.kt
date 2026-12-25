@@ -59,4 +59,18 @@ class LibraryCountsTest {
         assertEquals(24, shown.toSet().size)
         assertEquals(shown.size, shown.toSet().size)
     }
+
+    @Test
+    fun serverArtistCountOverridesLocalMirrorRowsWhenCollaborationsSplit() {
+        // 本地镜像把“甲/乙”合并成 1 行，服务端拆开计 2 位；显示口径必须用服务端总数而不是本地 artists.size
+        val localCombined = listOf(
+            Artist("a1", "林间信号 / 白露舟", "", 3, 1, ArtworkPalette(Color.Blue, Color.Gray, Color.Gray)),
+            Artist("a2", "雾港乐队", "", 5, 2, ArtworkPalette(Color.Blue, Color.Gray, Color.Gray)),
+        )
+        val snapshot = LibrarySnapshot(artists = localCombined, artistCount = 3)
+        assertEquals(3, snapshot.totalArtists())
+        val fromServer = libraryArtists(JSONObject("""{"library":{"artists":3}}"""))
+        assertEquals(3, fromServer)
+        assertEquals("3 位歌手，来自飞牛音乐", librarySubtitle(0, fromServer!!, "飞牛音乐"))
+    }
 }

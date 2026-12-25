@@ -778,7 +778,8 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
             contentPadding = PaddingValues(
                 start = DesignTokens.Layout.gutterDp,
                 end = DesignTokens.Layout.gutterDp,
-                top = statusTop + DesignTokens.Layout.updateBadgeDp + DesignTokens.Layout.spaceMdDp,
+                // 对齐网页音箱页标题纵坐标（比原 64dp 下移 5dp 到 69dp）
+                top = statusTop + DesignTokens.Layout.updateBadgeDp + DesignTokens.Layout.folderGlyphSmallDp,
                 bottom = bottomClearance,
             ),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
@@ -1515,17 +1516,18 @@ private fun SpeakerDeviceRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = DesignTokens.Layout.announceTileLowDp + DesignTokens.Layout.space2xsDp)
                 .clickable(onClick = onClick)
-                .padding(vertical = DesignTokens.Layout.dockBottomMarginDp),
+                .padding(vertical = DesignTokens.Layout.space2xlDp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xlDp),
         ) {
             SpeakerBodyIcon(
                 mode = speaker.mode,
                 listening = speaker.watchState == "listening",
-                modifier = Modifier.size(width = DesignTokens.Layout.sheetHandleWidthDp, height = DesignTokens.Layout.trackCoverSizeDp),
+                modifier = Modifier.size(width = DesignTokens.Layout.folderRowIconDp, height = DesignTokens.Layout.trackCoverSizeDp),
             )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp / 2)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXsDp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
@@ -1534,6 +1536,7 @@ private fun SpeakerDeviceRow(
                         text = speaker.name,
                         color = palette.ink,
                         fontSize = DesignTokens.TypeSize.bodyLarge,
+                        lineHeight = DesignTokens.TypeSize.bodyLargeLineHeight,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1562,7 +1565,7 @@ private fun SpeakerDeviceRow(
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
                 ) {
                     Box(
                         modifier = Modifier
@@ -1574,11 +1577,13 @@ private fun SpeakerDeviceRow(
                         text = if (!speaker.inAccount) "不在账号中" else if (speaker.isOnline) "在线" else "离线",
                         color = palette.ink2,
                         fontSize = DesignTokens.TypeSize.caption,
+                        lineHeight = DesignTokens.TypeSize.folderNoteLineHeight,
                     )
                     Text(
                         text = speaker.modelSubtitle,
                         color = palette.ink3,
                         fontSize = DesignTokens.TypeSize.caption,
+                        lineHeight = DesignTokens.TypeSize.folderNoteLineHeight,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1588,6 +1593,7 @@ private fun SpeakerDeviceRow(
                         text = status.first,
                         color = if (status.second) palette.bad else palette.ink2,
                         fontSize = DesignTokens.TypeSize.caption,
+                        lineHeight = DesignTokens.TypeSize.folderNoteLineHeight,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1596,7 +1602,7 @@ private fun SpeakerDeviceRow(
             Text(
                 text = if (speaker.inAccount) modeLabel else "设置",
                 color = modeColor,
-                fontSize = DesignTokens.TypeSize.caption,
+                fontSize = DesignTokens.TypeSize.folderNote,
                 fontWeight = FontWeight.Medium,
             )
             TfVectorIcon(icon = TfIcon.ChevronRight, tint = palette.ink3, size = DesignTokens.Layout.dockBottomMarginDp)

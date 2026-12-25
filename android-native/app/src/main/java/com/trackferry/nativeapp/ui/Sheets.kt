@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -61,6 +62,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import com.trackferry.nativeapp.TrackFerryApp
 import com.trackferry.nativeapp.core.clockText
@@ -2162,8 +2164,16 @@ internal fun HistorySheetContent(
         val slice = filteredHistory.drop(safePage * pageSize).take(pageSize)
         slice.groupBy { dayText(it.playedAtMs) }
     }
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    // 网页 .sheet 手机端 max-height: 78svh；扣掉抽屉顶栏、手势条和上下留白（约 82dp）留给内容区
+    val sheetBodyMax = (screenHeightDp * 0.78f).dp -
+        (DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.folderTreeToggleDp)
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = sheetBodyMax.coerceAtLeast(DesignTokens.Layout.folderListMinDp)),
+    ) {
         // 1:1 复刻 .sheet .log-bar：纯文字 + 图标底部 2dp 下划线 Tab，无药丸胶囊底色
         if (kindChoices.isNotEmpty()) {
             LazyRow(
@@ -2296,7 +2306,7 @@ internal fun HistorySheetContent(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = DesignTokens.Layout.controlPlayMaxWidthDp + DesignTokens.Layout.nowBarHeightDp),
+                    .weight(1f, fill = false),
             ) {
                 pagedGrouped.forEach { (dateLabel, entries) ->
                     item(key = "day-$dateLabel") {
@@ -2347,14 +2357,14 @@ internal fun HistorySheetContent(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { onSelectEntry(entry) }
-                                    .padding(vertical = DesignTokens.Layout.playerCoverRadiusDp),
+                                    .padding(vertical = DesignTokens.Layout.space2xlDp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (entry.isNative) {
                                     Box(
                                         modifier = Modifier
                                             .size(DesignTokens.Layout.chipHeightDp)
-                                            .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
+                                            .clip(RoundedCornerShape(DesignTokens.Layout.folderIndentDp))
                                             .background(palette.ink.copy(alpha = 0.08f)),
                                         contentAlignment = Alignment.Center,
                                     ) {
@@ -2368,16 +2378,20 @@ internal fun HistorySheetContent(
                                     CoverArtwork(
                                         artwork = entry.artwork,
                                         size = DesignTokens.Layout.chipHeightDp,
-                                        cornerRadius = DesignTokens.Layout.playerCoverRadiusDp,
+                                        cornerRadius = DesignTokens.Layout.folderIndentDp,
                                         coverUrl = entry.coverUrl,
                                     )
                                 }
-                                Spacer(Modifier.width(DesignTokens.Layout.dockBottomMarginDp))
-                                Column(modifier = Modifier.weight(1f)) {
+                                Spacer(Modifier.width(DesignTokens.Layout.space2xlDp))
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXsDp),
+                                ) {
                                     Text(
                                         text = entry.title,
                                         color = palette.ink,
-                                        fontSize = DesignTokens.TypeSize.body,
+                                        fontSize = DesignTokens.TypeSize.pickTitle,
+                                        lineHeight = DesignTokens.TypeSize.pickTitleLineHeight,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -2385,13 +2399,17 @@ internal fun HistorySheetContent(
                                     Text(
                                         text = subLine,
                                         color = palette.ink2,
-                                        fontSize = DesignTokens.TypeSize.micro,
+                                        fontSize = DesignTokens.TypeSize.caption,
+                                        lineHeight = DesignTokens.TypeSize.captionLineHeight,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-                                Column(horizontalAlignment = Alignment.End) {
+                                Spacer(Modifier.width(DesignTokens.Layout.spaceXlDp))
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
+                                ) {
                                     if (liveFlow != null) {
                                         val ph = when (liveFlow.phase) {
                                             "playing" -> "正在播放"
@@ -2399,50 +2417,78 @@ internal fun HistorySheetContent(
                                             "talking" -> "小爱在说话"
                                             else -> "正在接着放"
                                         }
-                                        Text(
-                                            text = ph,
-                                            color = palette.ok,
-                                            fontSize = DesignTokens.TypeSize.dockLabel,
-                                            fontWeight = FontWeight.Medium,
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(DesignTokens.Layout.spaceSmDp))
+                                                .background(palette.ok.copy(alpha = 0.14f))
+                                                .padding(
+                                                    horizontal = DesignTokens.Layout.spaceSmDp,
+                                                    vertical = DesignTokens.Layout.space2xsDp,
+                                                ),
+                                        ) {
+                                            Text(
+                                                text = ph,
+                                                color = palette.ok,
+                                                fontSize = DesignTokens.TypeSize.micro,
+                                                lineHeight = DesignTokens.TypeSize.microLineHeight,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                            )
+                                        }
                                     } else if (entry.outcome.isNotBlank() && entry.outcome != "confirmed") {
                                         // 没放成或还没确认的，在行里就看得出来
-                                        Text(
-                                            text = runOutcomeText(entry.outcome, if (entry.outcomeLabel == "已停止") "按了停止" else ""),
-                                            color = when (entry.outcome) {
-                                                "failed", "error" -> palette.bad
-                                                "fetched", "dispatched" -> palette.stone
-                                                else -> palette.ink
-                                            },
-                                            fontSize = DesignTokens.TypeSize.dockLabel,
-                                            fontWeight = FontWeight.Medium,
-                                        )
+                                        val tagColor = when (entry.outcome) {
+                                            "failed", "error" -> palette.bad
+                                            "fetched", "dispatched" -> palette.stone
+                                            else -> palette.ink2
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(DesignTokens.Layout.spaceSmDp))
+                                                .background(tagColor.copy(alpha = 0.14f))
+                                                .padding(
+                                                    horizontal = DesignTokens.Layout.spaceSmDp,
+                                                    vertical = DesignTokens.Layout.space2xsDp,
+                                                ),
+                                        ) {
+                                            Text(
+                                                text = runOutcomeText(entry.outcome, if (entry.outcomeLabel == "已停止") "按了停止" else ""),
+                                                color = tagColor,
+                                                fontSize = DesignTokens.TypeSize.micro,
+                                                lineHeight = DesignTokens.TypeSize.microLineHeight,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                            )
+                                        }
                                     }
                                     if (entry.outputName.isNotBlank()) {
                                         Text(
                                             text = entry.outputName,
                                             color = palette.ink2,
-                                            fontSize = DesignTokens.TypeSize.micro,
+                                            fontSize = DesignTokens.TypeSize.folderNote,
+                                            lineHeight = DesignTokens.TypeSize.folderNoteLineHeight,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = DesignTokens.Layout.auroraButtonDp + DesignTokens.Layout.spaceSmDp),
                                         )
                                     }
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp),
+                                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
                                     ) {
                                         if (!entry.isFavoriteCmd) {
                                             SourceBadgeIcon(
                                                 source = if (entry.isNative) "xiaomi" else entry.sourceKey.ifBlank { "library" },
                                                 origin = if (entry.isNative) null else entry.origin.ifBlank { null },
-                                                size = DesignTokens.Layout.dockBottomMarginDp,
+                                                size = DesignTokens.Layout.space3xlDp,
                                             )
                                         }
                                         Text(
                                             text = entry.sourceLabel,
                                             color = palette.ink2,
-                                            fontSize = DesignTokens.TypeSize.micro,
-                                            fontWeight = FontWeight.Medium,
+                                            fontSize = DesignTokens.TypeSize.folderNote,
+                                            lineHeight = DesignTokens.TypeSize.folderNoteLineHeight,
+                                            fontWeight = FontWeight.Normal,
                                             maxLines = 1,
                                         )
                                     }

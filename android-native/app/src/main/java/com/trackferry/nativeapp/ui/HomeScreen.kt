@@ -2043,11 +2043,15 @@ private fun PlayPauseOrbButton(
  * 倒影画在框外，不占地方；跟着换格一起重画，自己不加动画。
  */
 @Composable
-internal fun BrandOnWater(animate: Boolean, modifier: Modifier = Modifier) {
+internal fun BrandOnWater(
+    animate: Boolean,
+    modifier: Modifier = Modifier,
+    description: String = "在本机上听",
+) {
     val painter = com.trackferry.nativeapp.core.rememberBrandHeroPainter(animate = animate)
     Spacer(
         modifier
-            .semantics { contentDescription = "在本机上听"; role = Role.Image }
+            .semantics { contentDescription = description; role = Role.Image }
             .drawBehind {
                 val sunk = size.height * 0.13f
                 clipRect(top = 0f, bottom = size.height * 1.5f) {

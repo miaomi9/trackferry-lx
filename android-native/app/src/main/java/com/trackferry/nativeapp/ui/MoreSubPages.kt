@@ -396,6 +396,7 @@ fun TVSubPage(onBack: () -> Unit) {
     var removingTvId by remember { mutableStateOf<String?>(null) }
     var tvError by remember { mutableStateOf<String?>(null) }
     var scanning by remember { mutableStateOf(false) }
+    var castPollBackoff by remember { mutableStateOf(false) }
     var localCastNote by remember { mutableStateOf<String?>(null) }
     // 旧服务器没有这项服务时整块不出现；没读到前不说“没找到”
     var tvAvailable by remember { mutableStateOf(true) }
@@ -422,6 +423,7 @@ fun TVSubPage(onBack: () -> Unit) {
     fun applyCastDevicesJson(root: JSONObject) {
         castHint = if (root.isNull("error")) "" else root.optString("error")
         scanning = root.optBoolean("scanning", false)
+        castPollBackoff = false
         castRead = true
         val arr = root.optJSONArray("devices") ?: root.optJSONArray("items") ?: JSONArray()
         val parsed = buildList {
@@ -458,11 +460,19 @@ fun TVSubPage(onBack: () -> Unit) {
     // 正在找时很快再看一次，平时隔一会儿看设备上没上线，同网页 CastDevices.tsx
     val castPageActive = LocalTabActive.current
     LaunchedEffect(app, isLive, castPageActive, scanning) {
+        if (castPollBackoff) delay(8_000L)
         while (isLive && castPageActive && castAvailable) {
             AdminApiHelper.requestJson(app, "GET", "/api/cast")
-                .onSuccess { if (castBusy == null) applyCastDevicesJson(it) }
+                .onSuccess {
+                    castPollBackoff = false
+                    if (castBusy == null) applyCastDevicesJson(it)
+                }
                 .onFailure { err ->
-                    if ((err as? AdminApiException)?.statusCode == 404) castAvailable = false else castError = err.message
+                    if ((err as? AdminApiException)?.statusCode == 404) castAvailable = false else {
+                        castError = err.message
+                        castPollBackoff = true
+                        scanning = false
+                    }
                 }
             delay(if (scanning) 1_200L else 8_000L)
         }
@@ -670,6 +680,7 @@ fun TVSubPage(onBack: () -> Unit) {
                             .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
                             .clickable(enabled = canSettings && !scanning) {
                                 app?.haptics?.lightTick()
+                                castPollBackoff = false
                                 scanning = true
                                 castError = null
                                 scope.launch {

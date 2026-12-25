@@ -703,18 +703,6 @@ func (l *Library) scan(ctx context.Context) (err error) {
 	rep := &Report{StartedMS: started.UnixMilli(), Source: "files", Roots: []RootReport{}}
 	l.mu.Lock()
 	l.running, l.seen, l.cur = true, 0, rep
-	known := make(map[string]store.TrackRow, len(l.idx.rows))
-	for i, t := range l.idx.rows {
-		if o, ok := l.idx.stored[i]; ok {
-			t = o // compared with what is saved, not with how it is read
-		}
-		known[t.Path] = t
-	}
-	for _, ts := range l.idx.twins {
-		for _, t := range ts {
-			known[t.Path] = t
-		}
-	}
 	l.mu.Unlock()
 	defer func() {
 		bg := context.WithoutCancel(ctx)
@@ -811,6 +799,25 @@ func (l *Library) scan(ctx context.Context) (err error) {
 		}
 		return nil // each sync loaded what changed; a switch loaded at the start (see Restart)
 	}
+	l.mu.RLock()
+	known := make(map[string]store.TrackRow)
+	for i, t := range l.idx.rows {
+		if t.GUID != "" {
+			continue
+		}
+		if o, ok := l.idx.stored[i]; ok {
+			t = o // compared with what is saved, not with how it is read
+		}
+		known[t.Path] = t
+	}
+	for _, ts := range l.idx.twins {
+		for _, t := range ts {
+			if t.GUID == "" {
+				known[t.Path] = t
+			}
+		}
+	}
+	l.mu.RUnlock()
 	dir := l.Dir()
 	extras := l.ExtraFolders()
 	entries, err := os.ReadDir(dir)

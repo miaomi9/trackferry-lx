@@ -31,6 +31,7 @@ var (
 	ErrAuth      = errors.New("飞牛音乐登录已失效")
 	ErrCert      = errors.New("飞牛的证书和登录时不一样")
 	ErrNotLinked = errors.New("还没有连接飞牛音乐")
+	ErrTooLarge  = errors.New("飞牛音乐单页返回的数据过大")
 	errHTMLReply = errors.New("这个地址返回的是网页。请核对飞牛音乐的地址和端口")
 	errForbidden = errors.New("飞牛音乐返回 HTTP 403。请检查飞牛的访问设置")
 )
@@ -43,6 +44,29 @@ type APIError struct {
 
 func (e *APIError) Error() string {
 	return fmt.Sprintf("飞牛音乐拒绝了请求（%d %s）", e.Code, e.Msg)
+}
+
+// HTTPError is a non-200 HTTP status returned by 飞牛音乐.
+type HTTPError struct {
+	Status int
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("飞牛音乐返回 HTTP %d", e.Status)
+}
+
+// IsParamError reports whether 飞牛音乐 rejected the request parameters (such as an oversized
+// page or a page number past its ceiling) rather than an auth or transport failure.
+func IsParamError(err error) bool {
+	if errors.Is(err, ErrTooLarge) {
+		return true
+	}
+	var ae *APIError
+	if errors.As(err, &ae) {
+		return true
+	}
+	var he *HTTPError
+	return errors.As(err, &he) && (he.Status == http.StatusBadRequest || he.Status == http.StatusUnprocessableEntity)
 }
 
 // Session is what a login leaves behind. The password is not part of it.
@@ -180,12 +204,15 @@ type envelope struct {
 	Data json.RawMessage `json:"data"`
 }
 
-const maxJSON = 16 << 20
+const maxJSON = 32 << 20
 
 func decode(body io.Reader, out any) error {
-	raw, err := io.ReadAll(io.LimitReader(body, maxJSON))
+	raw, err := io.ReadAll(io.LimitReader(body, maxJSON+1))
 	if err != nil {
 		return err
+	}
+	if len(raw) > maxJSON {
+		return ErrTooLarge
 	}
 	var e envelope
 	if err := json.Unmarshal(raw, &e); err != nil {
@@ -224,7 +251,7 @@ func readAPIResponse(resp *http.Response, out any) error {
 		return errors.New("这个地址会跳转，请填写浏览器最终打开的飞牛地址和端口")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("飞牛音乐返回 HTTP %d", resp.StatusCode)
+		return &HTTPError{Status: resp.StatusCode}
 	}
 	if htmlReply(resp) {
 		return errHTMLReply
@@ -301,17 +328,19 @@ type songPage struct {
 	Total int    `json:"total"`
 }
 
-func (c *client) songs(ctx context.Context, page, size int) (songPage, error) {
+func (c *client) songsSorted(ctx context.Context, page, size int, sort string) (songPage, error) {
 	var out songPage
-	err := c.call(ctx, http.MethodGet, "/track/list", url.Values{"page": {strconv.Itoa(page)}, "size": {strconv.Itoa(size)}, "sort": {"createdAt,asc"}}, nil, &out)
+	err := c.call(ctx, http.MethodGet, "/track/list", url.Values{"page": {strconv.Itoa(page)}, "size": {strconv.Itoa(size)}, "sort": {sort}}, nil, &out)
 	return out, err
+}
+
+func (c *client) songs(ctx context.Context, page, size int) (songPage, error) {
+	return c.songsSorted(ctx, page, size, "createdAt,asc")
 }
 
 // recentSongs 按入库时间倒序读取最新曲目，用于转存后的快速增量定位。
 func (c *client) recentSongs(ctx context.Context, size int) (songPage, error) {
-	var out songPage
-	err := c.call(ctx, http.MethodGet, "/track/list", url.Values{"page": {"1"}, "size": {strconv.Itoa(size)}, "sort": {"createdAt,desc"}}, nil, &out)
-	return out, err
+	return c.songsSorted(ctx, 1, size, "createdAt,desc")
 }
 
 func (c *client) lyrics(ctx context.Context, guid string) (string, bool, error) {

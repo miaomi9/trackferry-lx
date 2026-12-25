@@ -76,6 +76,7 @@ type Server interface {
 // with the name to show for it.
 type Row struct {
 	Track    store.TrackRow
+	GUID     string // raw server ID, kept even when Skip != "" so dedup does not double-count
 	FilePath string
 	Skip     string
 	Name     string

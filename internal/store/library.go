@@ -69,11 +69,15 @@ func (s *Store) TrackSnapshot(ctx context.Context) ([]TrackRow, int64, error) {
 	if err = tx.QueryRowContext(ctx, `SELECT MAX(COALESCE(MAX(version),0),COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key=?),0)) FROM library_changes`, settingSyncVersion).Scan(&version); err != nil {
 		return nil, 0, err
 	}
+	var count int
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tracks`).Scan(&count); err != nil {
+		return nil, 0, err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT `+trackCols+` ORDER BY id`)
 	if err != nil {
 		return nil, 0, err
 	}
-	var out []TrackRow
+	out := make([]TrackRow, 0, count)
 	defer rows.Close()
 	for rows.Next() {
 		var t TrackRow
@@ -86,6 +90,40 @@ func (s *Store) TrackSnapshot(ctx context.Context) ([]TrackRow, int64, error) {
 		out = append(out, t)
 	}
 	return out, version, rows.Err()
+}
+
+// ServerTracks reads one music server's indexed tracks keyed by path, streaming directly into
+// the pre-sized map so large libraries avoid allocating an intermediate full-library slice.
+func (s *Store) ServerTracks(ctx context.Context, prefix string) (map[string]TrackRow, error) {
+	tx, err := s.rd.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tracks WHERE guid <> '' AND substr(path, 1, length(?)) = ?`, prefix, prefix).Scan(&count); err != nil {
+		return nil, err
+	}
+	out := make(map[string]TrackRow, count)
+	if count == 0 {
+		return out, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+trackCols+` WHERE guid <> '' AND substr(path, 1, length(?)) = ?`, prefix, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t TrackRow
+		var tagged, fav int
+		if err := rows.Scan(&t.ID, &t.Path, &t.Root, &t.Size, &t.MTimeMS, &t.Title, &t.Artist, &t.Album, &t.DurationMS,
+			&t.Format, &t.SampleRate, &t.Bits, &tagged, &t.GUID, &t.Cover, &t.AlbumID, &fav, &t.AddedMS, &t.TrackNo, &t.DiscNo, &t.FilePath); err != nil {
+			return nil, err
+		}
+		t.Tagged, t.Favorite = tagged == 1, fav == 1
+		out[t.Path] = t
+	}
+	return out, rows.Err()
 }
 
 // SaveTracks upserts a batch (changed files) and marks the unchanged paths as seen, in one
@@ -109,13 +147,32 @@ func (s *Store) SaveTracks(ctx context.Context, scanID int64, changed []TrackRow
 			return err
 		}
 		defer upsert.Close()
+		changeStmt, err := tx.PrepareContext(ctx, `INSERT INTO library_changes(entity_type, entity_id, action, changed_at) VALUES (?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer changeStmt.Close()
+		nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+		var lastV int64
 		for _, t := range changed {
 			var id int64
 			if err := upsert.QueryRowContext(ctx,
 				t.Path, t.Root, t.Size, t.MTimeMS, t.Title, t.Artist, t.Album, t.DurationMS, t.Format, t.SampleRate, t.Bits, b2i(t.Tagged), scanID, t.GUID, t.Cover, t.AlbumID, b2i(t.Favorite), t.AddedMS, t.TrackNo, t.DiscNo, t.FilePath).Scan(&id); err != nil {
 				return err
 			}
-			if _, err := recordLibraryChangeTx(ctx, tx, EntityTrack, strconv.FormatInt(id, 10), ChangeUpsert); err != nil {
+			res, err := changeStmt.ExecContext(ctx, EntityTrack, strconv.FormatInt(id, 10), ChangeUpsert, nowStr)
+			if err != nil {
+				return err
+			}
+			v, err := res.LastInsertId()
+			if err != nil {
+				return err
+			}
+			lastV = v
+		}
+		if lastV > 0 {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+				settingSyncVersion, strconv.FormatInt(lastV, 10)); err != nil {
 				return err
 			}
 		}
@@ -282,15 +339,39 @@ func (s *Store) DropTracks(ctx context.Context, ids []int64) error {
 		return err
 	}
 	defer tx.Rollback()
+	delStmt, err := tx.PrepareContext(ctx, `DELETE FROM tracks WHERE id = ?`)
+	if err != nil {
+		return err
+	}
+	defer delStmt.Close()
+	changeStmt, err := tx.PrepareContext(ctx, `INSERT INTO library_changes(entity_type, entity_id, action, changed_at) VALUES (?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer changeStmt.Close()
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	var lastV int64
 	for _, id := range ids {
-		res, err := tx.ExecContext(ctx, `DELETE FROM tracks WHERE id = ?`, id)
+		res, err := delStmt.ExecContext(ctx, id)
 		if err != nil {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
-			if _, err := recordLibraryChangeTx(ctx, tx, EntityTrack, strconv.FormatInt(id, 10), ChangeDelete); err != nil {
+			cres, err := changeStmt.ExecContext(ctx, EntityTrack, strconv.FormatInt(id, 10), ChangeDelete, nowStr)
+			if err != nil {
 				return err
 			}
+			v, err := cres.LastInsertId()
+			if err != nil {
+				return err
+			}
+			lastV = v
+		}
+	}
+	if lastV > 0 {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+			settingSyncVersion, strconv.FormatInt(lastV, 10)); err != nil {
+			return err
 		}
 	}
 	return tx.Commit()

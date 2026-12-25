@@ -97,7 +97,7 @@ func (l *Library) logicalPaths(ctx context.Context, rows []store.TrackRow, sourc
 			rel = "原目录 · " + rel
 		}
 		if paths == nil {
-			paths = make(map[string]string)
+			paths = make(map[string]string, len(rows))
 		}
 		if root != "" {
 			if aliases == nil {

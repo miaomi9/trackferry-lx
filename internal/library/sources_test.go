@@ -287,7 +287,10 @@ type pagedServer struct {
 	repeat bool // ignores the offset: every page is the first
 }
 
-func (p *pagedServer) Rows(_ context.Context, page, _ int) ([]Row, int, error) {
+func (p *pagedServer) Rows(_ context.Context, page, size int) ([]Row, int, error) {
+	if size != pageSize {
+		return nil, 0, errors.New("unexpected page size for non-feiniu server")
+	}
 	if p.repeat {
 		page = 1
 	}

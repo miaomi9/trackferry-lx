@@ -286,13 +286,15 @@ class SpecParityTest {
     }
 
     private fun renderHome(listen: Boolean) {
-        // 基准截图里网页顶上多一条“还没有关联小米账号”，把小鱼和下面两行字压低了 56；安卓没有这条，比平时的位置
-        val lift = mapOf("home.cover" to 56f, "home.hint" to 56f, "home.title" to 56f)
-        check("home", listening = listen, lift = lift) { HomeFixture(listen, PlaybackSnapshot(), emptyList()) }
+        // 基准截图里网页顶上有一条“还没有关联小米账号”，这里也摆上
+        val notices = com.trackferry.nativeapp.ui.homeNotices(com.trackferry.nativeapp.ui.VoiceStatus(paused = "unlinked"), hidden = false)
+        check("home", listening = listen) {
+            HomeFixture(listen, PlaybackSnapshot(), emptyList(), notices = { com.trackferry.nativeapp.ui.HomeNotices(notices, {}, {}) })
+        }
     }
 
     @Composable
-    private fun HomeFixture(listen: Boolean, playback: PlaybackSnapshot, lyrics: List<LyricLine>, topBarEnd: @Composable () -> Unit = {}) {
+    private fun HomeFixture(listen: Boolean, playback: PlaybackSnapshot, lyrics: List<LyricLine>, notices: @Composable () -> Unit = {}, topBarEnd: @Composable () -> Unit = {}) {
         val output = OutputTarget(
             id = "local",
             name = "本机",
@@ -333,6 +335,7 @@ class SpecParityTest {
                             onUpdateScrub = {},
                             onCommitScrub = {},
                             onSeekToLyric = {},
+                            notices = notices,
                             topBarEnd = topBarEnd,
                         )
                         Box(
@@ -477,7 +480,6 @@ class SpecParityTest {
         page: String,
         skipIds: Set<String> = emptySet(),
         listening: Boolean = false,
-        lift: Map<String, Float> = emptyMap(),
         content: @Composable () -> Unit,
     ) {
         rule.setContent { content() }
@@ -526,7 +528,7 @@ class SpecParityTest {
                     wrong += "$id.$k：原生端没带出这个值"
                     continue
                 }
-                val w = want.getDouble(k).toFloat() - (if (k == "y") lift[id] ?: 0f else 0f)
+                val w = want.getDouble(k).toFloat()
                 val allow = tol[k] ?: 0f
                 if (abs(v - w) > allow) {
                     wrong += "$id.$k：网页 $w，原生 $v（差 ${"%.1f".format(v - w)}，容差 ±$allow）"

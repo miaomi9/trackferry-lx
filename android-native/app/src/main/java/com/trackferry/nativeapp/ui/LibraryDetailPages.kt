@@ -1,5 +1,7 @@
 package com.trackferry.nativeapp.ui
 
+import com.trackferry.nativeapp.stage.WaterPicture
+import com.trackferry.nativeapp.stage.WaterBackdrop
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -902,6 +904,7 @@ internal fun NeteasePlaylistDetailScreen(
     var shownCover by remember(playlist.id) { mutableStateOf(playlist.coverUrl) }
     var shownSource by remember(playlist.id) { mutableStateOf(online?.source.orEmpty()) }
     var about by remember(playlist.id) { mutableStateOf<ListAbout?>(null) }
+    WaterBackdrop(shownCover?.takeIf { it.isNotBlank() }?.let { WaterPicture.Cover(it, playlist.artwork) })
 
     LaunchedEffect(playlist.id, isLive, syncNonce) {
         if (!isLive || app == null) return@LaunchedEffect
@@ -2892,6 +2895,7 @@ internal fun AlbumDetailScreen(
     }
 
     val albumCoverUrl = album.coverUrl ?: tracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
+    WaterBackdrop(WaterPicture.Cover(albumCoverUrl.orEmpty(), album.artwork))
     val tabletAlbum = isTabletWidth()
 
     @Composable
@@ -3139,6 +3143,8 @@ internal fun ArtistDetailScreen(
     val palette = LocalPalette.current
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
     var query by remember(artist.id) { mutableStateOf("") }
+    val lead = remember(albums) { albums.sortedByDescending { it.songCount }.firstOrNull { !it.coverUrl.isNullOrBlank() } }
+    if (lead != null) WaterBackdrop(WaterPicture.Cover(lead.coverUrl.orEmpty(), lead.artwork))
     val filteredTracks = remember(tracks, query) {
         val k = query.trim().lowercase()
         if (k.isEmpty()) tracks

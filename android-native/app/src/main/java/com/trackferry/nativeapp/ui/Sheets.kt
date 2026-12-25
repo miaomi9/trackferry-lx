@@ -1,5 +1,6 @@
 package com.trackferry.nativeapp.ui
 
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
@@ -137,6 +138,7 @@ sealed interface SheetRoute {
     data object Output : SheetRoute
     data object SwitchOutput : SheetRoute
     data object Theme : SheetRoute
+    data object HideVoiceHint : SheetRoute
     data object History : SheetRoute
     data class TrackMenu(
         val track: Track,
@@ -1939,6 +1941,29 @@ private fun RemoteQueueSongRow(
     )
 }
 
+/** 接管结果的说法，同网页 route.ts 的 outcome。 */
+internal fun runOutcomeText(outcome: String, detail: String = ""): String = when (outcome) {
+    "confirmed" -> "已播放"
+    "running" -> "正在接管"
+    "fetched" -> "已取流，未确认"
+    "dispatched" -> "已下发，未确认"
+    "failed", "error" -> "接管失败"
+    "cancelled" -> if (detail == "按了停止") "已停止" else "被新口令取代"
+    else -> outcome
+}
+
+/** “这条点歌”里的结果一行。 */
+internal fun recordResultText(entry: PlayHistoryEntry): String {
+    if (entry.isNative) return entry.outcomeLabel.ifBlank { "由小爱处理" }
+    val took = entry.foundMs
+    val found = "${entry.sourceLabel.ifBlank { "曲库" }}找到" + when {
+        took <= 0L -> ""
+        took < 1000L -> "，$took ms"
+        else -> String.format(java.util.Locale.US, "，%.1f s", took / 1000f)
+    }
+    return listOf(found, entry.outcomeLabel).filter { it.isNotBlank() }.joinToString("，")
+}
+
 @Composable
 internal fun HistorySheetContent(
     history: List<PlayHistoryEntry>,
@@ -1985,18 +2010,6 @@ internal fun HistorySheetContent(
                 val srcKey = SourceCatalog.sourceKeyOf(onlineRaw, song?.optString("source"))
                 val origin = song?.optString("origin").orEmpty()
                 val sourceLabel = SourceCatalog.sourceDisplayName(srcKey, origin, sourceCatalog).ifBlank { "曲库" }
-                val outcomeRaw = r.optString("outcome")
-                val outcomeLabel = r.optString("detail").ifBlank {
-                    when (outcomeRaw) {
-                        "confirmed" -> "已播放"
-                        "running" -> "正在接管"
-                        "fetched" -> "已取流，未确认"
-                        "dispatched" -> "已下发，未确认"
-                        "failed", "error" -> "接管失败"
-                        "cancelled" -> "被新口令取代"
-                        else -> outcomeRaw
-                    }
-                }
                 val runId = r.optLong("id", i.toLong())
                 val listName = song?.optString("list").orEmpty()
                 parsed.add(
@@ -2011,7 +2024,8 @@ internal fun HistorySheetContent(
                         playedAtMs = r.optLong("started_ms", System.currentTimeMillis()),
                         artwork = com.trackferry.nativeapp.network.ClientApiService.paletteForSeed("run-$runId-$title-$artist"),
                         coverUrl = if (cov.isNotBlank() && baseUrl.isNotBlank()) app.apiService.coverUrl(baseUrl, cov) else null,
-                        outcomeLabel = outcomeLabel,
+                        outcomeLabel = runOutcomeText(r.optString("outcome"), r.optString("detail")),
+                        outcome = r.optString("outcome"),
                         queryText = if (listName.isNotBlank()) "连播$listName" else "从曲库推送",
                         onlineKey = onlineRaw,
                         sourceKey = srcKey,
@@ -2062,14 +2076,8 @@ internal fun HistorySheetContent(
                 val atMs = c.optLong("upstream_ms", 0L).takeIf { it > 0L }
                     ?: c.optLong("seen_ms", System.currentTimeMillis())
                 val runOutcome = run?.optString("outcome").orEmpty()
-                val outcomeLabel = route?.optString("reason").orEmpty().ifBlank {
-                    when (runOutcome) {
-                        "confirmed" -> "已播放"
-                        "failed" -> "接管失败"
-                        "running" -> "正在接管"
-                        else -> ""
-                    }
-                }
+                val outcomeLabel = if (isNative) route?.optString("reason").orEmpty().ifBlank { "由小爱处理" }
+                    else runOutcomeText(runOutcome, run?.optString("detail").orEmpty())
                 parsed.add(
                     PlayHistoryEntry(
                         id = "cmd-$cmdId",
@@ -2083,6 +2091,9 @@ internal fun HistorySheetContent(
                         artwork = com.trackferry.nativeapp.network.ClientApiService.paletteForSeed("cmd-$cmdId-$title"),
                         coverUrl = if (!isNative && cov.isNotBlank() && baseUrl.isNotBlank()) app.apiService.coverUrl(baseUrl, cov) else null,
                         outcomeLabel = outcomeLabel,
+                        outcome = runOutcome,
+                        commandId = cmdId,
+                        foundMs = route?.optLong("ms", 0L) ?: 0L,
                         queryText = query,
                         onlineKey = onlineRaw,
                         sourceKey = srcKey,
@@ -2321,9 +2332,12 @@ internal fun HistorySheetContent(
                             entry.outcomeLabel.ifBlank { "由小爱处理" }
                         } else {
                             val tailNote = when {
-                                entry.queryText.startsWith("连播") || entry.queryText == "从曲库推送" -> entry.queryText
+                                entry.commandId <= 0L && (entry.queryText.startsWith("连播") || entry.queryText == "从曲库推送") -> entry.queryText
                                 entry.queryText.isNotBlank() -> "“${entry.queryText}”"
                                 else -> "从曲库推送"
+                            }.let { note ->
+                                val by = if (entry.commandId > 0L || entry.runId <= 0L) "" else liveSnapshot.flows.firstOrNull { it.runId == entry.runId }?.by.orEmpty()
+                                if (by.isBlank()) note else listOf("$by 点的", note.takeIf { it.startsWith("连播") }.orEmpty()).filter { it.isNotBlank() }.joinToString("　")
                             }
                             listOf(entry.artist, tailNote).filter { it.isNotBlank() }.joinToString("　")
                         }
@@ -2391,7 +2405,20 @@ internal fun HistorySheetContent(
                                             fontSize = DesignTokens.TypeSize.dockLabel,
                                             fontWeight = FontWeight.Medium,
                                         )
-                                    } else if (entry.outputName.isNotBlank()) {
+                                    } else if (entry.outcome.isNotBlank() && entry.outcome != "confirmed") {
+                                        // 没放成或还没确认的，在行里就看得出来
+                                        Text(
+                                            text = runOutcomeText(entry.outcome, if (entry.outcomeLabel == "已停止") "按了停止" else ""),
+                                            color = when (entry.outcome) {
+                                                "failed", "error" -> palette.bad
+                                                "fetched", "dispatched" -> palette.stone
+                                                else -> palette.ink
+                                            },
+                                            fontSize = DesignTokens.TypeSize.dockLabel,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                    if (entry.outputName.isNotBlank()) {
                                         Text(
                                             text = entry.outputName,
                                             color = palette.ink2,
@@ -2508,12 +2535,13 @@ internal fun RecordDetailSheetContent(
     onReplay: (PlayHistoryEntry) -> Unit,
     onChangeOutput: () -> Unit,
     onSearchEntry: ((PlayHistoryEntry) -> Unit)? = null,
+    onOpenFlow: ((PlayHistoryEntry) -> Unit)? = null,
 ) {
     val palette = LocalPalette.current
     val glassHiBg = if (palette.isDark) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.80f)
     val glassHiRim = if (palette.isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.95f)
     val momentText = remember(entry.playedAtMs) { formatHistoryMoment(entry.playedAtMs) }
-    val canReplay = entry.trackId.isNotBlank() || entry.onlineKey.isNotBlank()
+    val canReplay = !entry.isNative && (entry.trackId.isNotBlank() || entry.onlineKey.isNotBlank())
 
     Column(modifier = Modifier.fillMaxWidth()) {
         // 顶部曲目行（对齐 .rc-song）
@@ -2521,7 +2549,22 @@ internal fun RecordDetailSheetContent(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CoverArtwork(artwork = entry.artwork, size = 56.dp, cornerRadius = 14.dp, coverUrl = entry.coverUrl)
+            if (entry.isNative) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
+                        .background(palette.ink.copy(alpha = 0.08f)),
+                    contentAlignment = Alignment.Center,
+                ) { SourceBadgeIcon(source = "xiaomi", size = DesignTokens.Layout.controlSecondaryIconDp) }
+            } else {
+                CoverArtwork(
+                    artwork = entry.artwork,
+                    size = 64.dp,
+                    cornerRadius = DesignTokens.Layout.trackCoverRadiusDp,
+                    coverUrl = entry.coverUrl,
+                )
+            }
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -2533,7 +2576,7 @@ internal fun RecordDetailSheetContent(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(3.dp))
-                val byLine = listOf(entry.artist, entry.album).filter { it.isNotBlank() }.joinToString(" · ")
+                val byLine = if (entry.isNative) "" else entry.artist
                 if (byLine.isNotBlank()) {
                     Text(
                         text = byLine,
@@ -2546,46 +2589,33 @@ internal fun RecordDetailSheetContent(
             }
         }
 
-        Spacer(Modifier.height(14.dp))
-
-        // 事实卡片（对齐 .rc-facts：什么时候 / 来源 / 结果）
+        // 三行事实（对齐 .rc-facts：什么时候 / 说的是 / 结果）
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(palette.elevated.copy(alpha = 0.52f))
-                .border(1.dp, palette.lineSoft, RoundedCornerShape(20.dp))
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = DesignTokens.Layout.gutterDp, bottom = DesignTokens.Layout.gutterDp),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
         ) {
-            if (entry.queryText.isNotBlank()) {
-                RecordFactRow(
-                    label = "口令",
-                    value = entry.queryText,
-                )
-            }
             RecordFactRow(
                 label = "什么时候",
-                value = "$momentText，${entry.outputName}",
+                value = listOf(momentText, entry.outputName).filter { it.isNotBlank() }.joinToString("，"),
             )
-            RecordFactRow(
-                label = "来源",
-                value = entry.sourceLabel.ifBlank { "曲库" },
-            )
-            RecordFactRow(
-                label = "结果",
-                value = entry.outcomeLabel.ifBlank { "${entry.sourceLabel.ifBlank { "曲库" }}找到，已在「${entry.outputName}」开始播放" },
-            )
+            if (entry.said.isNotBlank()) RecordFactRow(label = "说的是", value = "“${entry.said}”")
+            RecordFactRow(label = "结果", value = recordResultText(entry))
         }
 
-        Spacer(Modifier.height(16.dp))
-
-        // 主按钮：可重放时「在<设备>再放一次」，否则「去搜这首」
-        Row(
+        if (!canReplay) {
+            Text(
+                text = if (entry.isNative) "这句是小爱自己处理的，没有可以重放的歌。" else "这条记录没存下能重放的版本。",
+                color = palette.ink2,
+                fontSize = DesignTokens.TypeSize.caption,
+                modifier = Modifier.padding(bottom = DesignTokens.Layout.dockBottomMarginDp),
+            )
+        }
+        // 主按钮：可重放时「在<设备>再放一次」，否则「去搜这首」；小爱自己处理的没有歌可搜
+        if (!entry.isNative) Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
-                .clip(RoundedCornerShape(20.dp))
+                .heightIn(min = 50.dp)
+                .clip(CircleShape)
                 .background(palette.ink)
                 .clickable {
                     if (canReplay) onReplay(entry)
@@ -2612,7 +2642,7 @@ internal fun RecordDetailSheetContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(
+            if (!canReplay) Spacer(Modifier.width(1.dp)) else Row(
                 modifier = Modifier
                     .height(42.dp)
                     .clip(RoundedCornerShape(21.dp))
@@ -2631,11 +2661,16 @@ internal fun RecordDetailSheetContent(
                     fontWeight = FontWeight.Medium,
                 )
             }
-            Text(
-                text = "当前目标：$activeOutputName",
-                color = palette.ink3,
-                fontSize = DesignTokens.TypeSize.micro,
-            )
+            if (onOpenFlow != null && (entry.commandId > 0L || entry.runId > 0L)) {
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable { onOpenFlow(entry) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text = "看它怎么走", color = palette.stone, fontSize = DesignTokens.TypeSize.caption)
+                }
+            }
         }
     }
 }
@@ -2654,11 +2689,12 @@ private fun RecordFactRow(
             text = label,
             color = palette.ink3,
             fontSize = DesignTokens.TypeSize.caption,
-            modifier = Modifier.width(68.dp),
+            lineHeight = DesignTokens.TypeSize.bodyLineHeight,
+            modifier = Modifier.width(with(LocalDensity.current) { (DesignTokens.TypeSize.caption * 5f).toDp() }),
         )
         Text(
             text = value,
-            color = palette.ink,
+            color = palette.ink2,
             fontSize = DesignTokens.TypeSize.caption,
             lineHeight = DesignTokens.TypeSize.bodyLineHeight,
             modifier = Modifier.weight(1f),

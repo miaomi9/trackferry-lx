@@ -1,5 +1,9 @@
 package com.trackferry.nativeapp.ui
 
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.clipRect
 import com.trackferry.nativeapp.player.nextPlayMode
 import com.trackferry.nativeapp.core.EqPresets
 import androidx.compose.ui.semantics.Role
@@ -241,6 +245,8 @@ fun HomeScreen(
     topBarEnd: @Composable () -> Unit = {},
     /** 封面（没歌时是小鱼）底边在屏幕里的位置，像素；没有封面的布局给空。水线贴着它。 */
     onRaftBottom: (Float?) -> Unit = {},
+    /** 顶栏下面的提示条，没有提示时什么都不画。 */
+    notices: @Composable () -> Unit = {},
 ) {
     val palette = LocalPalette.current
     val tabActive = LocalTabActive.current
@@ -373,6 +379,8 @@ fun HomeScreen(
             // 1. 顶栏 .topbar（严格对齐 spec.json：topbar.fish x=16 y=8 40×40，topbar.wordmark x=62 y=14.5 100×27）
             BrandTopBar(withSpec = true, end = topBarEnd)
         }
+
+        notices()
 
         // 内外网切网提示条（仅模拟或真实切网时轻巧浮现）
         AnimatedVisibility(visible = !simulation.routeNotice.isNullOrBlank()) {
@@ -726,10 +734,8 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    Image(
-                        painter = com.trackferry.nativeapp.core.rememberBrandHeroPainter(animate = tabActive),
-                        contentDescription = "在本机上听",
-                        contentScale = ContentScale.Fit,
+                    BrandOnWater(
+                        animate = tabActive,
                         modifier = Modifier
                             .size(DesignTokens.Layout.updateGateRingDp + DesignTokens.Layout.updateBadgeDp)
                             .raftBottom(onRaftBottom)
@@ -800,10 +806,8 @@ fun HomeScreen(
                     val raft = minOf(cfg.screenWidthDp.dp * if (low) 0.50f else 0.62f, pageHeight * if (low) 0.20f else 0.27f)
                         .coerceAtMost(DesignTokens.Layout.raftDp)
                     Spacer(Modifier.height(DesignTokens.Layout.spaceMdDp))
-                    Image(
-                        painter = com.trackferry.nativeapp.core.rememberBrandHeroPainter(animate = tabActive),
-                        contentDescription = "在本机上听",
-                        contentScale = ContentScale.Fit,
+                    BrandOnWater(
+                        animate = tabActive,
                         modifier = Modifier
                             .size(raft)
                             .raftBottom(onRaftBottom)
@@ -2032,6 +2036,28 @@ private fun PlayPauseOrbButton(
             },
         )
     }
+}
+
+/**
+ * 没放歌时浮在水上的主题形象，同网页 `Fish` 的 water：身子往下沉一截，框的底边就是水线，下面是淡淡的倒影。
+ * 倒影画在框外，不占地方；跟着换格一起重画，自己不加动画。
+ */
+@Composable
+internal fun BrandOnWater(animate: Boolean, modifier: Modifier = Modifier) {
+    val painter = com.trackferry.nativeapp.core.rememberBrandHeroPainter(animate = animate)
+    Spacer(
+        modifier
+            .semantics { contentDescription = "在本机上听"; role = Role.Image }
+            .drawBehind {
+                val sunk = size.height * 0.13f
+                clipRect(top = 0f, bottom = size.height * 1.5f) {
+                    withTransform({ scale(1f, -1f, Offset(0f, size.height)) }) {
+                        translate(top = sunk) { with(painter) { draw(size, alpha = 0.2f) } }
+                    }
+                    translate(top = sunk) { with(painter) { draw(size) } }
+                }
+            },
+    )
 }
 
 /** 报告封面底边在屏幕里的位置；[height] 是封面本身的高，倒影不算。离开这个布局时收回。 */

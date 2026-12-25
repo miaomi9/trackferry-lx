@@ -183,6 +183,17 @@ fun MoreScreen(
     pendingSubPage: MoreSubPage? = null,
     onConsumePendingSubPage: () -> Unit = {},
     modifier: Modifier = Modifier,
+    /** 小米账号没关联或登录失效，“设置”上点一个点。 */
+    needsAttention: Boolean = false,
+    /** 打开设置时直接展开小米账号那一项。 */
+    linkXiaomi: Boolean = false,
+    onLinkXiaomi: (Boolean) -> Unit = {},
+    /** 打开流转时直接翻到这一条。 */
+    flowPick: String? = null,
+    /** 回到“更多”首页。 */
+    onHome: () -> Unit = {},
+    /** 去别的标签页。 */
+    onGoTab: (RootTab) -> Unit = {},
 ) {
     val context = LocalContext.current
     val app = remember(context) { context.applicationContext as? TrackFerryApp }
@@ -190,6 +201,12 @@ fun MoreScreen(
     val canSettings = currentMe.canSettings
     val canManageAnyAlarm = currentMe.canManageAnyAlarm
     var activeSubPage by remember { mutableStateOf<MoreSubPage?>(null) }
+    LaunchedEffect(activeSubPage == null) {
+        if (activeSubPage == null && pendingSubPage == null) {
+            onLinkXiaomi(false)
+            onHome()
+        }
+    }
     LaunchedEffect(activeSubPage) { activeSubPage?.let { com.trackferry.nativeapp.core.DiagLog.i("页面", "更多 · ${it.name}") } }
     LaunchedEffect(canSettings, canManageAnyAlarm) {
         val cur = activeSubPage
@@ -248,11 +265,17 @@ fun MoreScreen(
                         canManageAnyAlarm = canManageAnyAlarm,
                         onOpenThemeSheet = { actions?.openThemeSheet() },
                         onOpenSubPage = { activeSubPage = it },
+                        needsAttention = needsAttention,
                         onListen = if (localPlayerMode) actions?.openPlayerPanel else null,
                     )
 
                 MoreSubPage.Speakers -> SpeakersAlarmsPage(
                     onBack = { activeSubPage = null },
+                    onLinkAccount = {
+                        onLinkXiaomi(true)
+                        activeSubPage = MoreSubPage.Settings
+                    },
+                    onOpenSettings = { activeSubPage = MoreSubPage.Settings },
                 )
 
                 MoreSubPage.TV -> TVSubPage(
@@ -261,10 +284,14 @@ fun MoreScreen(
 
                 MoreSubPage.Say -> SaySubPage(
                     onBack = { activeSubPage = null },
+                    onGoTab = onGoTab,
+                    onGoSub = { activeSubPage = it },
+                    canGoSub = { canAccessMoreSubPage(it, canSettings = canSettings, canManageAnyAlarm = canManageAnyAlarm) },
                 )
 
                 MoreSubPage.Flow -> FlowSubPage(
                     onBack = { activeSubPage = null },
+                    pick = flowPick,
                 )
 
                 MoreSubPage.Diagnostics -> DiagnosticsSubPage(
@@ -286,6 +313,7 @@ fun MoreScreen(
                     onOpenEqSheet = onOpenEqSheet,
                     onOpenQualitySheet = onOpenQualitySheet,
                     onUpdateSimulation = onUpdateSimulation,
+                    linkXiaomi = linkXiaomi,
                     onBack = { activeSubPage = null },
                 )
             }
@@ -301,6 +329,7 @@ internal fun MoreHomeContent(
     canManageAnyAlarm: Boolean = true,
     onOpenThemeSheet: () -> Unit,
     onOpenSubPage: (MoreSubPage) -> Unit,
+    needsAttention: Boolean = false,
     onListen: ((SheetRoute) -> Unit)? = null,
 ) {
     val rows = if (onListen == null) visibleMoreRows(canSettings = canSettings, canManageAnyAlarm = canManageAnyAlarm) else listeningRows
@@ -359,12 +388,13 @@ internal fun MoreHomeContent(
         // 极简圆角列表卡片：仅 5 项（与 More.tsx 一字不差）
         item {
             val groupRadius = DesignTokens.Layout.chipRadiusDp
-            LiquidGlassSurface(
-                shape = RoundedCornerShape(groupRadius),
-                elevation = DesignTokens.Layout.dockCapsulePaddingDp * 0,
+            // 网页这里是一块深底 `--panel`，不是玻璃
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .spec(id = "more.group", radius = groupRadius),
+                    .spec(id = "more.group", radius = groupRadius)
+                    .clip(RoundedCornerShape(groupRadius))
+                    .background(palette.panel),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     rows.forEachIndexed { idx, row ->
@@ -387,13 +417,18 @@ internal fun MoreHomeContent(
                             )
                             Spacer(Modifier.width(16.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = row.label,
-                                    color = palette.inkBright,
-                                    fontSize = DesignTokens.TypeSize.bodyLarge,
-                                    lineHeight = DesignTokens.TypeSize.bodyLargeLineHeight,
-                                    fontWeight = FontWeight(540),
-                                )
+                                Row {
+                                    Text(
+                                        text = row.label,
+                                        color = palette.ink,
+                                        fontSize = DesignTokens.TypeSize.bodyLarge,
+                                        lineHeight = DesignTokens.TypeSize.bodyLargeLineHeight,
+                                        fontWeight = FontWeight(540),
+                                    )
+                                    if (needsAttention && row.page == MoreSubPage.Settings) AttentionDot(
+                                        Modifier.padding(start = DesignTokens.Layout.folderTagRadiusDp, top = DesignTokens.Layout.spaceXsDp),
+                                    )
+                                }
                                 Text(
                                     text = row.note,
                                     color = palette.ink3,

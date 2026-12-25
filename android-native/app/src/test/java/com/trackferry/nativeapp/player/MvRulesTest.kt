@@ -110,8 +110,13 @@ class MvRulesTest {
 
         assertTrue(MvPipPolicy.showFailureHint(inPictureInPicture = true, phase = MvPhase.FAILED))
         assertTrue(MvPipPolicy.showFailureHint(inPictureInPicture = true, phase = MvPhase.BLOCKED))
+        assertTrue(MvPipPolicy.showFailureHint(inPictureInPicture = true, phase = MvPhase.HUSHING))
+        assertTrue(MvPipPolicy.showFailureHint(inPictureInPicture = true, phase = MvPhase.ASKING))
         assertFalse(MvPipPolicy.showFailureHint(inPictureInPicture = true, phase = MvPhase.ON))
         assertFalse(MvPipPolicy.showFailureHint(inPictureInPicture = false, phase = MvPhase.FAILED))
+        assertEquals("放不了，点开看看", MvPipPolicy.hintText(MvPhase.FAILED))
+        assertEquals("等客厅音箱停下，点开看看", MvPipPolicy.hintText(MvPhase.HUSHING, "客厅音箱"))
+        assertEquals("用流量看 MV？点开看看", MvPipPolicy.hintText(MvPhase.ASKING))
     }
 
     @Test

@@ -271,6 +271,8 @@ fun TrackFerryRoot(
     var pendingMoreSubPage by remember { mutableStateOf<MoreSubPage?>(null) }
     // 打开流转页时直接翻到哪一条，空的是最新
     var flowPick by remember { mutableStateOf<String?>(null) }
+    // 每次从点歌记录或此刻页进流转都换一个号，同一条再点也会重新定位
+    var flowPickKey by remember { mutableIntStateOf(0) }
     var linkXiaomi by remember { mutableStateOf(false) }
     var hideVoiceHint by remember { mutableStateOf(app.preferences.loadHideVoiceHint()) }
     var moreVisits by remember { mutableIntStateOf(0) }
@@ -479,6 +481,13 @@ fun TrackFerryRoot(
             )
         }
         val mvOpen by remember { app.mv.show.map { it != null }.distinctUntilChanged() }.collectAsState(false)
+        // 播放页重新打开或换到别的歌再回来时再取没取到的热评；停在同一首不动时不重复请求
+        val playerPageVisible = isForeground && activeTab == RootTab.Home && !mvOpen
+        LaunchedEffect(playerPageVisible, currentTrack?.id) {
+            val track = currentTrack ?: return@LaunchedEffect
+            if (!playerPageVisible || serverConfig.isSandboxMode) return@LaunchedEffect
+            app.networkRepository.retryFailedCommentsForPlayer(track)
+        }
 
         // 实时同步系统状态栏与导航栏图标颜色（看 MV 时由 MV 页接管，免得浅色主界面把深色全屏状态栏刷黑）
         SideEffect {
@@ -648,6 +657,7 @@ fun TrackFerryRoot(
                                     onOpenFlowPage = {
                                         app.haptics.lightTick()
                                         flowPick = null
+                                        flowPickKey += 1
                                         pendingMoreSubPage = MoreSubPage.Flow
                                         activeTab = RootTab.More
                                     },
@@ -827,6 +837,7 @@ fun TrackFerryRoot(
                                     needsAttention = voice.needsAttention,
                                     linkXiaomi = linkXiaomi,
                                     flowPick = flowPick,
+                                    flowPickKey = flowPickKey,
                                     onLinkXiaomi = { linkXiaomi = it },
                                     onHome = { moreVisits += 1; flowPick = null },
                                     onGoTab = { activeTab = it },
@@ -1309,13 +1320,14 @@ fun TrackFerryRoot(
                                         app.haptics.lightTick()
                                         pushSheet(if (currentMe.isLocalPlayer) SheetRoute.Queue else SheetRoute.Output)
                                     },
-                                    onOpenFlow = { entry ->
+                                    onOpenFlow = if (!listen && currentMe.canSettings) { entry ->
                                         app.haptics.lightTick()
                                         flowPick = if (entry.commandId > 0L) "c${entry.commandId}" else "r${entry.runId}"
+                                        flowPickKey += 1
                                         pendingMoreSubPage = MoreSubPage.Flow
                                         activeTab = RootTab.More
                                         clearSheets()
-                                    },
+                                    } else null,
                                     onSearchEntry = { entry ->
                                         pendingSearchQuery = listOf(entry.title, entry.artist).filter { it.isNotBlank() && it != "语音点歌" }.joinToString(" ")
                                         activeTab = RootTab.Search

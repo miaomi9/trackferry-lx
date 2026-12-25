@@ -603,6 +603,25 @@ class NetworkRepository(
         )
     }
 
+    /** 播放页换到别的歌再回来、或重新打开播放页时，把上次没取到的热评再取一次；同一首停着不动时不调用。 */
+    fun retryFailedCommentsForPlayer(track: Track) {
+        val onlineKey = if (track.id.toLongOrNull() == null || !isLibraryTrack(track)) {
+            resolveOnlineKeyForTrack(track)
+        } else null
+        if (track.title.isBlank() && onlineKey.isNullOrBlank()) return
+        val cacheKey = track.id
+        if (commentsStore.stateOf(cacheKey)?.status != TalkLoadStatus.Failed) return
+        val gen = commentsStore.retry(cacheKey) ?: return
+        _dataRevision.update { it + 1 }
+        launchCommentsFetch(
+            cacheKey = cacheKey,
+            gen = gen,
+            title = track.title,
+            artist = track.artist,
+            onlineKey = onlineKey,
+        )
+    }
+
     /** 热评设置变更后清空缓存，让播放页与 MV 立刻按最新开关重读。 */
     fun clearCommentsCache() {
         commentsStore.clear()

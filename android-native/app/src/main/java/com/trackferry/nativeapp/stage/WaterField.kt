@@ -150,11 +150,18 @@ private fun smooth(from: Float, to: Float, x: Float): Float {
 internal object WaterFields {
     private const val SOURCE = 128
     private val kept = LruCache<String, WaterField>(24)
+    private val lock = Any()
+    /** 这次断网里没取到的封面：记下替代色，同一张图不重复请求，也不重复播同色过渡。 */
+    private val failed = HashMap<String, WaterField>()
 
     fun ready(picture: WaterPicture): WaterField? = kept.get(picture.key)
 
+    /** 网络恢复后清掉失败记录，换页回来还能再取。 */
+    fun clearFailures() = synchronized(lock) { failed.clear() }
+
     suspend fun load(context: Context, picture: WaterPicture, token: String): WaterField = withContext(Dispatchers.Default) {
         kept.get(picture.key)?.let { return@withContext it }
+        if (picture is WaterPicture.Cover) synchronized(lock) { failed[picture.key] }?.let { return@withContext it }
         val bitmap = runCatching {
             when (picture) {
                 is WaterPicture.Brand -> picture.state.takeIf { it.preset == "custom" }?.let { it.customHero ?: it.customMark }
@@ -171,8 +178,14 @@ internal object WaterFields {
             picture is WaterPicture.Cover -> WaterField.of(picture.fallback)
             else -> WaterField.of(IntArray(SOURCE * SOURCE), SOURCE, cutout = true)
         }
-        // 封面这次没取到，下次再试，不把替代色记下来
-        if (bitmap != null || picture !is WaterPicture.Cover || picture.url.isBlank()) kept.put(picture.key, field)
+        // 封面这次没取到：同一次断网里先记下替代色，网络恢复后再清掉重试
+        when {
+            picture is WaterPicture.Cover && bitmap == null && picture.url.isNotBlank() -> synchronized(lock) { failed[picture.key] = field }
+            else -> {
+                kept.put(picture.key, field)
+                if (picture is WaterPicture.Cover && bitmap != null) synchronized(lock) { failed.clear() }
+            }
+        }
         field
     }
 

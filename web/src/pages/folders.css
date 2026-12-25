@@ -4,6 +4,13 @@
   padding-top: max(76px, calc(var(--safe-top) + 64px));
 }
 
+/* 手机宽度和曲库目录页一样只留状态栏下 12px；桌面仍留 76px 避开顶栏。飞牛 App 的 fnos-row 规则更具体，会按顶部菜单行让开。 */
+@media (max-width: 760px) {
+  .at-library .content:has(.folders-page) {
+    padding-top: calc(var(--safe-top) + 12px);
+  }
+}
+
 .folders-page {
   width: 100%;
   max-width: 1440px;

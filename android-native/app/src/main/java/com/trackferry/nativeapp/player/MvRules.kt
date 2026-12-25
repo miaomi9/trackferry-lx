@@ -131,9 +131,17 @@ object MvPipPolicy {
     fun shouldDismissPictureInPicture(inPictureInPicture: Boolean, hasActiveMv: Boolean): Boolean =
         inPictureInPicture && !hasActiveMv
 
-    /** 小窗里放不了或中途断开时显示一行小字提示，放大后仍看得到完整说明和按钮。 */
+    /** 小窗里放不了、中途断开、等音箱停或等同意用流量时都显示一行小字，放大后仍看得到完整说明和按钮。 */
     fun showFailureHint(inPictureInPicture: Boolean, phase: MvPhase): Boolean =
-        inPictureInPicture && (phase == MvPhase.FAILED || phase == MvPhase.BLOCKED)
+        inPictureInPicture && (phase == MvPhase.FAILED || phase == MvPhase.BLOCKED || phase == MvPhase.HUSHING || phase == MvPhase.ASKING)
+
+    /** 小窗里那一行小字；和放不了时一样只写一句，点开看完整说明。 */
+    fun hintText(phase: MvPhase, far: String = ""): String? = when (phase) {
+        MvPhase.FAILED, MvPhase.BLOCKED -> "放不了，点开看看"
+        MvPhase.HUSHING -> if (far.isNotBlank()) "等${far}停下，点开看看" else "等音箱停下，点开看看"
+        MvPhase.ASKING -> "用流量看 MV？点开看看"
+        else -> null
+    }
 }
 
 /** 手机（最短边 < 600dp）主动点「横屏」后点退出时先固定竖屏，关掉 MV 再恢复进入前方向；平板和未点过「横屏」的不改。 */

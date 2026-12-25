@@ -202,13 +202,14 @@ class FlowRiverTest {
 
     @Test
     fun restoringTheVolumeIsStillPlayedAndTimesCountFromTheTakeover() {
-        val done = """[{"step":"stop1","at_ms":100,"ok":true},{"step":"play","at_ms":200,"ok":true},{"step":"confirmed","at_ms":1200,"ok":true},{"step":"restore","at_ms":1300,"ok":true}]"""
+        val done = """[{"step":"stop1","at_ms":100,"ok":true},{"step":"play","at_ms":200,"ok":true},{"step":"confirmed","at_ms":1200,"ok":true},{"step":"restore","at_ms":1400,"ok":true}]"""
         val r = flowOfPush(run(library, s = done), { null }, { "" })
         assertEquals("放过了", flowPhase(r, r.totalMs.toFloat()))
+        assertEquals("恢复音量", r.steps.last().label)
         val parts = flowParts(r).associate { it.label to flowSecs(it.toMs - it.fromMs) }
         // 接管算到确认在播，出声是恢复音量后再留 0.9 秒
-        assertEquals(mapOf("接管" to "1.2", "出声" to "1.0"), parts)
-        assertEquals("2.2", flowSecs(r.totalMs))
+        assertEquals(mapOf("接管" to "1.2", "出声" to "1.1"), parts)
+        assertEquals("2.3", flowSecs(r.totalMs))
     }
 
     @Test

@@ -476,7 +476,6 @@ class PlaybackController(
             }
             return
         }
-        if (!store.restoreLocalSession()) store.clearQueue()
         store.setPlayMode(localModeBeforeRemote)
         store.setVolume(1f)
         activePlaylistId = localPlaylistBeforeRemote
@@ -809,8 +808,8 @@ class PlaybackController(
             // 切回本机观看时，彻底清除远端音箱元数据，并严格以本机真实 ExoPlayer 状态校准（推走暂停后必显示「停着」而非「仍在播放」）
             store.clearRemotePlaybackMeta()
             store.setVolume(1f)
-            // 放回切走前的本机列表，不留远端那台的歌
-            if (prevTargetId != "local") store.restoreLocalSession()
+            // 放回切走前的本机列表；切走前本机没有列表时也不留远端那台的歌
+            if (prevTargetId != "local" && !store.restoreLocalSession()) store.clearQueue()
             val localPlaying = player?.let { it.isPlaying || it.playWhenReady } == true
             val localPosMs = if (player != null && activeTrackId != null) {
                 currentScaledPositionMs()
@@ -1444,12 +1443,13 @@ class PlaybackController(
         return if (isUsingSandboxSynth) cur else exo.currentPosition.coerceAtLeast(0L)
     }
 
-    /** 清掉这台设备的播放列表：在本机听就停下；正看着音箱或电视时只丢掉切走前留着的那份。 */
+    /** 清掉这台设备的播放列表：在本机听就停下；正看着音箱或电视时只丢掉本机列表和存档队列，不动远端正放的歌。 */
     fun forgetLocalQueue() {
         if (store.state.value.outputTargetId == "local" || isSandboxMode()) stopAndClear()
         else {
             store.dropLocalSession()
             localPlaylistBeforeRemote = null
+            listening.forgetQueue()
         }
     }
 

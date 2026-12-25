@@ -52,6 +52,7 @@ internal class FolderViewState {
     var enabled by mutableStateOf<Boolean?>(null) // 还没读到时是 null
     var available by mutableStateOf(false)
     var missing by mutableStateOf(emptyList<String>())
+    var readFailed by mutableStateOf(false) // 第一次读失败过：开关仍可点，保存成功就恢复
     var busy by mutableStateOf(false)
     var error by mutableStateOf("")
 }
@@ -67,6 +68,7 @@ internal fun FoldersViewCard(app: TrackFerryApp?, state: FolderViewState, source
         if (!live) {
             enabled = true
             available = true
+            readFailed = false
             return@LaunchedEffect
         }
         AdminApiHelper.requestJson(app, "GET", "/api/library/folders/tree?summary=1").onSuccess { root ->
@@ -75,7 +77,11 @@ internal fun FoldersViewCard(app: TrackFerryApp?, state: FolderViewState, source
             available = root.optBoolean("available")
             missing = root.optJSONArray("missing_sources").strings()
             error = ""
-        }.onFailure { error = it.message ?: "读不到文件夹视图" }
+            readFailed = false
+        }.onFailure {
+            error = it.message ?: "读不到文件夹视图"
+            readFailed = true
+        }
     }
 
     val on = enabled ?: true
@@ -97,7 +103,7 @@ internal fun FoldersViewCard(app: TrackFerryApp?, state: FolderViewState, source
         },
         checked = on,
         onCheckedChange = change@{ next ->
-            if (busy || enabled == null) return@change
+            if (busy || (enabled == null && !readFailed)) return@change
             val before = enabled
             enabled = next
             error = ""
@@ -108,6 +114,7 @@ internal fun FoldersViewCard(app: TrackFerryApp?, state: FolderViewState, source
                     .onSuccess {
                         enabled = it.optBoolean("folders_enabled", next)
                         available = it.optBoolean("folders_available", available)
+                        readFailed = false
                         folderViewChanges.update { n -> n + 1 }
                     }
                     .onFailure {

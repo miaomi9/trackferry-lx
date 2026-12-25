@@ -16,10 +16,20 @@ const keyOf = (s: TalkSong) => s.online || `${s.title}\u0001${s.artist}`;
 /** Fewer characters than this read in one glance and go first. */
 const SHORT = 120;
 
-/** The first page of a song's hot comments; null while it comes, and when there are none. */
-export function useTalk(song: TalkSong | null): CommentsPage | null {
+export type TalkStatus = 'loading' | 'ready' | 'empty';
+export interface TalkState {
+  status: TalkStatus;
+  page: CommentsPage | null;
+  /** 服务端设置里关闭了热评 */
+  off?: boolean;
+}
+
+/** 歌曲热评的状态：loading 加载中；ready 有热评；empty 没有或已关闭。 */
+export function useTalkState(song: TalkSong | null): TalkState {
   const key = song ? keyOf(song) : '';
-  const [got, setGot] = useState<{ key: string; page: CommentsPage } | null>(() => (key && kept.has(key) ? { key, page: kept.get(key)! } : null));
+  const [got, setGot] = useState<{ key: string; state: TalkState } | null>(() => (
+    key && kept.has(key) ? { key, state: { status: 'ready', page: kept.get(key)! } } : null
+  ));
   const [round, setRound] = useState(0);
   useEffect(() => {
     const again = () => { kept.clear(); setRound((n) => n + 1); };
@@ -28,18 +38,31 @@ export function useTalk(song: TalkSong | null): CommentsPage | null {
   }, []);
   useEffect(() => {
     if (!song || !key) return;
-    if (kept.has(key)) { setGot({ key, page: kept.get(key)! }); return; }
+    if (kept.has(key)) { setGot({ key, state: { status: 'ready', page: kept.get(key)! } }); return; }
     const stop = new AbortController();
     // A moment's wait: skipping through songs asks for none of them.
     const t = setTimeout(() => {
       api.comments({ title: song.title, artist: song.artist, online: song.online }, stop.signal).then((page) => {
-        if (page.on && page.items.length) kept.set(key, page);
-        setGot({ key, page });
-      }).catch(() => {});
+        if (page.on && page.items.length) {
+          kept.set(key, page);
+          setGot({ key, state: { status: 'ready', page } });
+        } else {
+          setGot({ key, state: { status: 'empty', page: null, off: !page.on } });
+        }
+      }).catch(() => {
+        if (!stop.signal.aborted) setGot({ key, state: { status: 'empty', page: null } });
+      });
     }, 600);
     return () => { clearTimeout(t); stop.abort(); };
   }, [key, round]); // eslint-disable-line react-hooks/exhaustive-deps
-  return got && got.key === key && got.page.on && got.page.items.length ? got.page : null;
+  if (!song || !key) return { status: 'empty', page: null };
+  if (got && got.key === key) return got.state;
+  return { status: 'loading', page: null };
+}
+
+/** The first page of a song's hot comments; null while it comes, and when there are none. */
+export function useTalk(song: TalkSong | null): CommentsPage | null {
+  return useTalkState(song).page;
 }
 
 const glyphs = (s: string) => [...s.replace(/\s+/g, '')].length;
@@ -74,9 +97,15 @@ function setBubbles(on: boolean) {
 export const useBubbles = () => useSyncExternalStore(watchBubbles, bubblesOn);
 
 /** The switch itself, wherever comments can float. */
-export function TalkButton({ className = '', what = '热评气泡', children }: { className?: string; what?: string; children?: ReactNode }) {
+export function TalkButton({ className = '', what = '热评气泡', status = 'ready', off = false, onEmpty, children }: { className?: string; what?: string; status?: TalkStatus; off?: boolean; onEmpty?: (msg: string) => void; children?: ReactNode }) {
   const on = useBubbles();
-  return <button type="button" className={`foot-btn foot-talk ${on ? 'on' : ''} ${className}`} aria-pressed={on} onClick={() => setBubbles(!on)} aria-label={on ? `收起${what}` : `飘出${what}`} title={on ? '收起热评' : '热评'}>
+  const ready = status === 'ready', loading = status === 'loading';
+  const emptyMsg = off ? '热评已在设置中关闭' : '这首歌暂无热评';
+  const label = loading ? '热评加载中' : !ready ? (off ? '热评已关闭' : '暂无热评') : on ? `收起${what}` : `飘出${what}`;
+  const title = loading ? '热评加载中' : !ready ? emptyMsg : on ? '收起热评' : '热评';
+  return <button type="button" className={['foot-btn', 'foot-talk', ready && on && 'on', !ready && 'is-off', className].filter(Boolean).join(' ')}
+    disabled={loading} aria-disabled={!ready || undefined} aria-busy={loading || undefined} aria-pressed={ready ? on : undefined} data-talk={status}
+    onClick={() => { if (ready) setBubbles(!on); else if (!loading) onEmpty?.(emptyMsg); }} aria-label={label} title={title}>
     <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5h-7.5L7 20.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5ZM8 10h8M8 13h5" /></svg>{children}
   </button>;
 }

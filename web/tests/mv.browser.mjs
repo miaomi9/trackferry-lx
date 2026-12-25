@@ -1048,18 +1048,28 @@ const checks = {
     await close();
   },
   async 没有热评什么都不显示() {
-    for (const none of [null, { on: false, total: 0, items: [], more: false }, { on: true, total: 0, items: [], more: false }]) {
+    for (const [none, label, tip] of [
+      [null, '暂无热评', '这首歌暂无热评'],
+      [{ on: false, total: 0, items: [], more: false }, '热评已关闭', '热评已在设置中关闭'],
+      [{ on: true, total: 0, items: [], more: false }, '暂无热评', '这首歌暂无热评'],
+    ]) {
       state = { ...fresh(), talk: none };
       const { page, video, close } = await open('#/library/tracks', phoneOn);
       await tag(page, 1).tap();
       await video('!v.paused && v.currentTime > .1');
-      await page.waitForTimeout(1200);
-      assert.equal(await page.locator('.mv .foot-talk, .mv .bubbles, .drift').count(), 0);
+      const btn = page.locator('.mv .foot-talk');
+      await page.waitForFunction(() => document.querySelector('.mv .foot-talk')?.dataset.talk === 'empty');
+      assert.equal(await page.locator('.mv .bubbles, .drift').count(), 0);
+      assert.equal(await btn.getAttribute('aria-disabled'), 'true');
+      assert.equal(await btn.getAttribute('aria-label'), label);
+      await btn.tap({ force: true });
+      await page.locator('.mv-tip').getByText(tip).waitFor();
       const gap = await page.evaluate(() => document.querySelector('.mv-seek').getBoundingClientRect().top - document.querySelector('.mv-name').getBoundingClientRect().bottom);
       assert.ok(gap < 24, `歌名挨着进度条，不空一块：${gap}`);
       await page.setViewportSize({ width: 740, height: 360 });
-      await page.waitForTimeout(300);
-      assert.equal(await page.locator('.mv .foot-talk, .mv .bubbles, .drift').count(), 0);
+      await page.waitForTimeout(200);
+      assert.equal(await page.locator('.mv .bubbles, .drift').count(), 0);
+      assert.equal(await btn.getAttribute('aria-label'), label);
       await close();
     }
   },
@@ -1386,11 +1396,12 @@ const checks = {
     await close();
   },
   async 竖屏少按钮或没有按钮不剩空胶囊() {
-    for (const [standalone, count] of [[false, 1], [true, 0]]) {
-      state = { ...fresh(), session: { ...session, can: { ...session.can, settings: false } } };
-      const { page, video, close } = await open('#/library/tracks', { ...phoneOn, standalone });
-      await tag(page, 1).tap();
-      await video('!v.paused && v.currentTime > .1');
+    // 放不了时没有播放类按钮：管理员只剩「更换 MV」居中显示，普通成员没有按钮时不剩空胶囊
+    for (const [admin, count] of [[true, 1], [false, 0]]) {
+      state = { ...fresh(), session: { ...session, can: { ...session.can, settings: admin } } };
+      const { page, close } = await open('#/library/tracks', { ...phoneOn, standalone: true });
+      await tag(page, 2).tap();
+      await page.locator('.mv[data-phase=blocked]').waitFor();
       assert.equal(await page.locator('.mv-acts button').count(), count);
       if (count) {
         const box = await page.locator('.mv-acts').evaluate((el) => {
@@ -1760,6 +1771,167 @@ const checks = {
     await closed(page);
     assert.equal(await home.getAttribute('aria-label'), '飘出热评气泡', '播放页保持原文字');
     await close();
+  },
+  async 横屏铺满与画幅适配() {
+    const shapes = [['16:9', 1920, 1080], ['4:3', 1440, 1080], ['9:16', 1080, 1920]];
+    const measure = (page) => page.evaluate(() => {
+      const f = document.querySelector('.mv-frame').getBoundingClientRect();
+      const v = document.querySelector('.mv-video video');
+      const d = document.querySelector('.mv-deck').getBoundingClientRect();
+      return {
+        x: Math.round(f.left), w: Math.round(f.width), h: Math.round(f.height),
+        fit: getComputedStyle(v).objectFit, crop: document.querySelector('.mv').classList.contains('mv-crop'),
+        hasToggle: !!document.querySelector('.mv-acts .mv-fit'),
+        actsBottom: Math.round(document.querySelector('.mv-acts').getBoundingClientRect().bottom),
+        deckOverflow: d.right > innerWidth + 1 || d.left < -1,
+      };
+    });
+    const openShape = async (vw, vh, opts, saved) => {
+      state = { ...fresh(), mvs: { 1: [mv(11, { width: vw, height: vh })] } };
+      const t = await open('#/library/tracks', opts);
+      await t.page.addInitScript(({ vw, vh, saved }) => {
+        if (saved) localStorage.setItem('trackferry.mv.fit', saved);
+        Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', { get: () => vw });
+        Object.defineProperty(HTMLVideoElement.prototype, 'videoHeight', { get: () => vh });
+      }, { vw, vh, saved });
+      await t.page.reload();
+      await tag(t.page, 1).click();
+      await t.video('!v.paused && v.currentTime > .1');
+      return t;
+    };
+
+    // 1. 手机横屏 844x390 与 932x430：16:9 默认铺满且记住选择，4:3 与竖版默认完整但可手切
+    for (const [width, height] of [[844, 390], [932, 430]]) {
+      for (const [label, vw, vh] of shapes) {
+        const t = await openShape(vw, vh, { phone: true, size: { width, height } });
+        const m = await measure(t.page);
+        assert.equal(m.hasToggle, true, `${width}×${height} ${label} 底栏有铺满切换`);
+        assert.equal(m.deckOverflow, false, `${width}×${height} ${label} 底栏不溢出`);
+        if (label === '16:9') {
+          assert.equal(m.crop, true, `${width}×${height} 16:9 默认铺满`);
+          assert.equal(m.fit, 'cover');
+          assert.ok(m.x <= 0 && m.w >= width - 1, `16:9 横屏占满屏宽：${JSON.stringify(m)}`);
+          await t.page.getByRole('button', { name: '完整画面' }).click();
+          const full = await measure(t.page);
+          assert.equal(full.crop, false);
+          assert.equal(full.fit, 'contain');
+          assert.ok(full.w < width - 40, `切回完整画面恢复原始比例：${JSON.stringify(full)}`);
+          assert.equal(await t.page.evaluate(() => localStorage.getItem('trackferry.mv.fit')), 'contain', '记住选择');
+        } else {
+          assert.equal(m.crop, false, `${width}×${height} ${label} 默认完整画面`);
+          assert.equal(m.fit, 'contain');
+          assert.ok(m.w < width - 100, `${label} 完整居中不裁切：${JSON.stringify(m)}`);
+          await t.page.getByRole('button', { name: '铺满画面' }).click();
+          const filled = await measure(t.page);
+          assert.equal(filled.crop, true, `${label} 用户仍可手动切铺满`);
+          assert.equal(filled.fit, 'cover');
+          assert.ok(filled.w >= width - 1);
+          await t.page.getByRole('button', { name: '完整画面' }).click();
+          assert.equal((await measure(t.page)).crop, false);
+        }
+        await t.close();
+      }
+    }
+    // 偏好持久化：保存为完整画面后重开 16:9 仍保持完整，再切回铺满后记住铺满
+    {
+      const t = await openShape(1920, 1080, { phone: true, size: { width: 844, height: 390 } }, 'contain');
+      assert.equal((await measure(t.page)).crop, false, '重开 16:9 保持记住的完整画面');
+      await t.page.getByRole('button', { name: '铺满画面' }).click();
+      assert.equal((await measure(t.page)).crop, true);
+      assert.equal(await t.page.evaluate(() => localStorage.getItem('trackferry.mv.fit')), 'cover');
+      await t.close();
+    }
+
+    // 2. 手机竖屏 390x844 与电脑 1280x800：三种视频都完整显示，不出现铺满切换
+    for (const [name, opts] of [['手机竖屏', { phone: true, size: { width: 390, height: 844 } }], ['电脑窗口', { size: { width: 1280, height: 800 } }]]) {
+      for (const [label, vw, vh] of shapes) {
+        const t = await openShape(vw, vh, opts);
+        const m = await measure(t.page);
+        assert.equal(m.crop, false, `${name} ${label} 不裁切`);
+        assert.equal(m.fit, 'contain');
+        assert.equal(m.hasToggle, false, `${name} ${label} 不显示铺满切换`);
+        assert.ok(m.actsBottom <= opts.size.height, `${name} ${label} 底栏完整可见`);
+        await t.close();
+      }
+    }
+  },
+  async 按钮第一帧就在且位置不跳() {
+    const snap = (page) => page.evaluate(() => {
+      const acts = document.querySelector('.mv-acts');
+      const btns = [...acts.querySelectorAll(':scope > button')].map((b) => {
+        const r = b.getBoundingClientRect();
+        return {
+          cls: [...b.classList].filter((c) => c !== 'on' && c !== 'is-off').sort().join('.'),
+          label: b.getAttribute('aria-label'),
+          talk: b.dataset.talk ?? null,
+          disabled: b.disabled,
+          x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height),
+        };
+      });
+      return { lie: document.querySelectorAll('.mv-lie').length, btns };
+    });
+    for (const [desc, opts, withTalk] of [
+      ['竖屏有热评', { phone: true, size: { width: 390, height: 844 } }, true],
+      ['横屏有热评', { phone: true, size: { width: 844, height: 390 } }, true],
+      ['竖屏无热评+主屏幕无小窗', { phone: true, standalone: true, size: { width: 390, height: 844 } }, false],
+      ['电脑不支持全屏', { iphone: true, size: { width: 1280, height: 800 } }, true],
+    ]) {
+      state = { ...fresh(), talk: withTalk ? talk : { on: true, total: 0, items: [], more: false } };
+      const { page, video, close } = await open('#/library/tracks', opts);
+      await tag(page, 1).evaluate((b) => b.click());
+      await page.locator('.mv-acts').waitFor();
+      const first = await snap(page);
+      assert.equal(first.lie, 0, `${desc}：不再有浮在画面上的 .mv-lie`);
+      assert.equal(first.btns[0].talk, 'loading', `${desc}：第一帧热评按钮就在且为加载中`);
+      assert.equal(first.btns[0].disabled, true);
+      if (opts.standalone) assert.ok(!first.btns.some((b) => b.label === '小窗播放'), `${desc}：第一帧就不显示小窗`);
+      if (opts.iphone && !opts.phone) assert.ok(!first.btns.some((b) => /全屏|横屏/.test(b.label)), `${desc}：第一帧就不显示全屏`);
+      await video('!v.paused && v.currentTime > .1');
+      await page.waitForFunction((want) => document.querySelector('.mv .foot-talk')?.dataset.talk === want, withTalk ? 'ready' : 'empty');
+      const after = await snap(page);
+      assert.equal(after.btns.length, first.btns.length, `${desc}：按钮数量不变`);
+      assert.deepEqual(
+        after.btns.map(({ cls, x, y, w, h }) => ({ cls, x, y, w, h })),
+        first.btns.map(({ cls, x, y, w, h }) => ({ cls, x, y, w, h })),
+        `${desc}：热评就绪前后所有按钮位置与大小不跳`,
+      );
+      await close();
+    }
+  },
+  async 全屏与退出全屏都在底栏() {
+    // 1. 手机竖屏：进入横屏与退出横屏都在 .mv-acts 底栏，关闭 MV 的 .mv-x 留在顶栏
+    {
+      const { page, video, close } = await open('#/library/tracks', { ...phoneOn, iphone: true, size: { width: 390, height: 844 } });
+      await tag(page, 1).tap();
+      await video('!v.paused && v.currentTime > .1');
+      assert.equal(await page.locator('.mv-lie').count(), 0);
+      assert.equal(await page.locator('.mv-acts').getByRole('button', { name: '横屏', exact: true }).count(), 1, '竖屏横屏按钮在底栏');
+      await page.locator('.mv-acts').getByRole('button', { name: '横屏', exact: true }).tap();
+      await page.locator('.mv-turned').waitFor();
+      assert.equal(await page.locator('.mv.mv-crop').count(), 1, '页面内横屏默认铺满屏宽');
+      assert.equal(await page.locator('.mv-acts .mv-fit').count(), 1, '页面内横屏底栏有铺满切换');
+      assert.equal(await page.locator('.mv-acts').getByRole('button', { name: '退出横屏', exact: true }).count(), 1, '退出横屏按钮在底栏');
+      await page.locator('.mv-acts').getByRole('button', { name: '退出横屏', exact: true }).tap();
+      await page.locator('.mv-tall').waitFor();
+      await close();
+    }
+    // 2. 手机横屏 844x390 与电脑 1280x800：进入全屏和退出全屏都在底栏
+    for (const [desc, opts] of [['手机横屏', { phone: true, size: { width: 844, height: 390 } }], ['电脑', { size: { width: 1280, height: 800 } }]]) {
+      const { page, video, close } = await open('#/library/tracks', opts);
+      await tag(page, 1).click();
+      await video('!v.paused && v.currentTime > .1');
+      const enterBtn = page.locator('.mv-acts').getByRole('button', { name: '全屏', exact: true });
+      await enterBtn.waitFor();
+      await enterBtn.click();
+      await page.waitForFunction(() => document.fullscreenElement?.classList.contains('mv'));
+      const exitBtn = page.locator('.mv-acts').getByRole('button', { name: '退出全屏', exact: true });
+      await exitBtn.waitFor();
+      assert.equal(await exitBtn.count(), 1, `${desc}：退出全屏在底栏`);
+      await exitBtn.click();
+      await page.waitForFunction(() => !document.fullscreenElement);
+      await enterBtn.waitFor();
+      await close();
+    }
   },
 };
 try {

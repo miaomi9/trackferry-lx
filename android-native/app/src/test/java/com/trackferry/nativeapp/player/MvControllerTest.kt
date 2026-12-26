@@ -638,21 +638,40 @@ class MvControllerTest {
         collector.cancel()
     }
 
-    @Test
-    fun returningToAdminChecksUnmatchedVideosOnceEvenWithTheSameTag() = runTest {
-        var videos = 1
-        var poolChecks = 0
+    private fun TestScope.unmatchedVideos(hasVideos: () -> Boolean): MvController {
         val server = object : MvHost by host {
             override suspend fun list(
                 etag: String, canAdmin: Boolean, adminSupported: Boolean?, recheckAdmin: Boolean,
             ): MvList? {
                 if (etag == "\"r1\"") return null // 304：没有歌配上，清单版本不变
-                if (canAdmin) poolChecks++
-                return MvList("\"r1\"", emptySet(), rev = "r1", anyVideo = canAdmin && videos > 0,
+                return MvList("\"r1\"", emptySet(), rev = "r1", anyVideo = canAdmin && hasVideos(),
                     adminSupported = if (canAdmin) true else adminSupported)
             }
         }
-        val mv = MvController(server, backgroundScope, StandardTestDispatcher(testScheduler))
+        return MvController(server, backgroundScope, StandardTestDispatcher(testScheduler))
+    }
+
+    @Test
+    fun clearingUnmatchedVideosElsewhereHidesThemOnNextRefresh() = runTest {
+        host.canAdmin = true
+        var videos = true
+        val mv = unmatchedVideos { videos }
+        mv.refresh()
+        runCurrent()
+        assertTrue(mv.owned.value.isEmpty())
+        assertTrue(mv.anyVideo.value)
+
+        videos = false
+        mv.refresh()
+        runCurrent()
+        assertFalse(mv.anyVideo.value)
+    }
+
+    @Test
+    fun returningToAdminChecksUnmatchedVideosEvenWithTheSameTag() = runTest {
+        var videos = 1
+        var poolChecks = 0
+        val mv = unmatchedVideos { poolChecks++; videos > 0 }
         fun refresh(admin: Boolean) {
             host.canAdmin = admin
             mv.refresh()
@@ -666,14 +685,14 @@ class MvControllerTest {
         assertTrue(mv.adminSupported.value)
         assertTrue(mv.anyVideo.value)
         assertEquals(2, poolChecks)
-        refresh(true)
-        assertEquals(2, poolChecks)
 
         // 清空文件夹也可能不改变配对清单，扫描后仍须核对视频池。
         videos = 0
         mv.trackFolderScan(folders("empty"), saved = true) { error("扫描已结束") }
         runCurrent()
         assertFalse(mv.anyVideo.value)
+        assertEquals(3, poolChecks)
+        refresh(true)
         assertEquals(3, poolChecks)
     }
 

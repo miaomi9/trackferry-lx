@@ -156,7 +156,6 @@ class MvController(
 
     private val infos = mutableMapOf<Long, List<MvItem>>()
     private var etag = ""
-    private var poolNeedsCheck = false
     private var adminKnown: Boolean? = null
     private var adminCheckedAtMs = Long.MIN_VALUE
     private var account = 0
@@ -206,12 +205,12 @@ class MvController(
                 val recheck = canAdmin && adminKnown == false &&
                     (adminCheckedAtMs == Long.MIN_VALUE || started - adminCheckedAtMs >= MV_ADMIN_RECHECK_MS)
                 val isZeroTag = etag == "0" || etag == "\"0\"" || etag == "W/\"0\""
-                // ETag 只覆盖配上歌的视频。纯听查不了视频池，切回管理员或扫描后补查一次。
-                val checkPool = poolNeedsCheck && _owned.value.isEmpty() && adminKnown == true
-                if (canAdmin && !isZeroTag && (adminKnown == null || recheck || checkPool)) etag = ""
-                poolNeedsCheck = !canAdmin
+                // 别处清空未配对的视频时，配对清单的 ETag 可能不变。
+                val skipEtag = (_owned.value.isEmpty() && _anyVideo.value) ||
+                    (canAdmin && !isZeroTag && (adminKnown == null || recheck))
+                val sendTag = if (skipEtag) "" else etag
                 val got = try {
-                    host.list(etag, canAdmin, adminKnown, recheck)
+                    host.list(sendTag, canAdmin, adminKnown, recheck)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -219,7 +218,9 @@ class MvController(
                 }
                 if (mine != account) return@launch
                 if (got != null) {
-                    etag = got.etag
+                    // 纯听查不了视频池，切回管理员后要能重新核实。
+                    val uncheckedPool = !canAdmin && got.tracks.isEmpty() && got.rev.isNotBlank() && got.rev != "0"
+                    etag = if (uncheckedPool) "" else got.etag
                     infos.clear()
                     _owned.value = got.tracks
                     _anyVideo.value = got.anyVideo || got.tracks.isNotEmpty()
@@ -274,11 +275,7 @@ class MvController(
         resumeFolderScan = null
         _folderScanError.value = null
         _folderScanPayload.value = initial.payload
-        fun refreshPool() {
-            poolNeedsCheck = true
-            if (visible) refresh()
-        }
-        if (saved || wasWatching && !initial.scanning) refreshPool()
+        if (visible && (saved || wasWatching && !initial.scanning)) refresh()
         if (!initial.scanning) return
 
         var prevVideos = initial.videos
@@ -309,7 +306,7 @@ class MvController(
                     failures = 0
                     _folderScanError.value = null
                     _folderScanPayload.value = now.payload
-                    if (!now.scanning || now.videos != prevVideos) refreshPool()
+                    if (!now.scanning || now.videos != prevVideos) refresh()
                     prevVideos = now.videos
                     if (!now.scanning) {
                         resumeFolderScan = null
@@ -350,7 +347,6 @@ class MvController(
         listing?.cancel()
         listing = null
         etag = ""
-        poolNeedsCheck = false
         adminKnown = null
         adminCheckedAtMs = Long.MIN_VALUE
         infos.clear()

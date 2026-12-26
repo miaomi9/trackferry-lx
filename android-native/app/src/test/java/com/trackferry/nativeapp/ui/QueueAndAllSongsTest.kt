@@ -21,6 +21,29 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class QueueAndAllSongsTest {
+    @Test fun duetHidesOnlyTheCurrentArtistAndKeepsEachGuestOnce() {
+        assertEquals(true to listOf("乙", "Guest"), artistCredits("甲 / 乙 feat. Guest & guest", "甲"))
+        assertEquals(true to emptyList<String>(), artistCredits("甲", "甲 & 乙"))
+        assertEquals(false to listOf("乙"), artistCredits("Unknown Artist / 乙", "甲"))
+    }
+
+    @Test fun nestedDetailRestoresEachVisitAndExternalOrigin() {
+        val history = LibraryHistory()
+        history.open(LibraryRoute.ArtistsCatalog, from = RootTab.Search)
+        val catalog = history.current
+        history.open(LibraryRoute.ArtistDetail("a", name = "甲"))
+        val artist = history.current
+        history.open(LibraryRoute.AlbumDetail("b"))
+        val restored = LibraryHistory.restore(history.save())
+        assertEquals(history.current, restored.current)
+        restored.back()
+        assertEquals(artist, restored.current)
+        restored.back()
+        assertEquals(catalog, restored.current)
+        assertEquals(RootTab.Search, restored.back())
+        assertEquals(LibraryRoute.Root, restored.current.route)
+    }
+
     @Test fun favoritesAppendKeepsOffsetAndPlaybackUsesWholeSelection() = runBlocking {
         val first = ClientApiService.parseFavoritePage("""{"tracks":[{"id":"1","title":"甲"}],"total":3}""")
         val more = ClientApiService.parseFavoritePage("""{"tracks":[{"id":"1","title":"甲"},{"id":"2","title":"乙"}],"total":3}""", from = 1)

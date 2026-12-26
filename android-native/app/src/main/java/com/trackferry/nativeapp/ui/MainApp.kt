@@ -238,7 +238,9 @@ fun TrackFerryRoot(
     val discoveredServers by app.serverDiscovery.servers.collectAsState()
     val dataRevision by app.networkRepository.dataRevision.collectAsState()
 
-    var activeTab by remember { mutableStateOf(RootTab.Home) }
+    var activeTab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(RootTab.Home) }
+    val previousTab = remember { arrayOf(activeTab) }
+    SideEffect { previousTab[0] = activeTab }
     var pendingLibraryRoute by remember { mutableStateOf<LibraryRoute?>(null) }
     var pendingSearchQuery by remember { mutableStateOf("") }
     val batchHost = remember { mutableStateOf<TrackSelection?>(null) }
@@ -776,6 +778,8 @@ fun TrackFerryRoot(
 
                         if (mountedTabs[RootTab.Library] == true) {
                             KeepAliveTabSlot(active = activeTab == RootTab.Library, constrainWidth = true) {
+                                androidx.compose.runtime.key(serverConfig.serverId, serverConfig.lanUrl, serverConfig.wanUrl,
+                                    serverConfig.deviceToken.hashCode(), currentMe.userId, serverConfig.isSandboxMode, writingMode) {
                                 LibraryScreen(
                                     library = library,
                                     currentTrackId = currentTrack?.id,
@@ -797,8 +801,11 @@ fun TrackFerryRoot(
                                     onPageChange = { libraryPage = it },
                                     onToggleDownload = { app.repository.toggleDownload(it) },
                                     pendingRoute = pendingLibraryRoute,
+                                    pendingOrigin = previousTab[0].takeUnless { it == RootTab.Library },
+                                    onReturnToTab = { activeTab = it },
                                     onConsumePendingRoute = { pendingLibraryRoute = null },
                                 )
+                                }
                             }
                         }
 

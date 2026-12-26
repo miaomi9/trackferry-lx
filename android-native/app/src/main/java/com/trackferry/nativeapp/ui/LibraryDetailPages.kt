@@ -284,7 +284,7 @@ internal fun PlaylistsCatalogScreenV2(
     var readError by remember(sourceFilter, session, live) { mutableStateOf<String?>(null) }
     var retry by remember { mutableStateOf(0) }
     LaunchedEffect(sourceFilter, session, active, live, retry) {
-        if (!active || !live || app == null || session == null) return@LaunchedEffect
+        if (!active || !live || app == null) return@LaunchedEffect
         readError = null
         playbackResult {
             if (sourceFilter == "all") app.networkRepository.refreshPlaylists().getOrThrow()
@@ -333,7 +333,7 @@ internal fun PlaylistsCatalogScreenV2(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                LibraryBackLink(label = "曲库", onClick = onBack)
+                LibraryBackLink(label = LocalLibraryBackLabel.current, onClick = onBack)
                 OutputPillBadge(activeOutput = activeOutput, onClick = onOpenOutputSheet)
             }
         }
@@ -936,8 +936,8 @@ internal fun NeteasePlaylistDetailScreen(
     val scope = rememberCoroutineScope()
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
     val shuffling = rememberShuffling(app)
-    var onlyLibrary by remember(playlist.id) { mutableStateOf(false) }
-    var query by remember(playlist.id) { mutableStateOf("") }
+    var onlyLibrary by rememberSaveable(playlist.id) { mutableStateOf(false) }
+    var query by rememberSaveable(playlist.id) { mutableStateOf("") }
     var statusNotice by remember(playlist.id) { mutableStateOf<String?>(null) }
     var confirmDrop by remember { mutableStateOf(false) }
     var showMissingExpanded by remember(playlist.id) { mutableStateOf(false) }
@@ -1156,7 +1156,7 @@ internal fun NeteasePlaylistDetailScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    LibraryBackLink(label = if (online != null) onlineBackLabel else "曲库", onClick = onBack)
+                    LibraryBackLink(label = if (online != null) onlineBackLabel else LocalLibraryBackLabel.current, onClick = onBack)
                     OutputPillBadge(activeOutput = activeOutput, onClick = onOpenOutputSheet)
                 }
             }
@@ -1763,7 +1763,7 @@ internal fun LibraryCatalogScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     // 一页 50 首，同网页的「全部歌曲」目录
-    val songs = remember(repository) { AllSongsState(CATALOG_PAGE) }
+    val songs = rememberAllSongs(CATALOG_PAGE)
     val selection = rememberSongsSelection(songs)
     var drawing by remember { mutableStateOf(false) }
     if (isTracks) {
@@ -1869,7 +1869,7 @@ internal fun LibraryCatalogScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    LibraryBackLink(label = "曲库", onClick = onBack)
+                    LibraryBackLink(label = LocalLibraryBackLabel.current, onClick = onBack)
                     OutputPillBadge(activeOutput = activeOutput, onClick = onOpenOutputSheet)
                 }
             }
@@ -2236,7 +2236,7 @@ internal fun PlaylistDetailScreen(
     val app = remember(context) { context.applicationContext as? TrackFerryApp }
     val scope = rememberCoroutineScope()
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
-    var query by remember(playlist.id) { mutableStateOf("") }
+    var query by rememberSaveable(playlist.id) { mutableStateOf("") }
     var displayName by remember(playlist.id, playlist.name) { mutableStateOf(playlist.name) }
     val session = LocalListSession.current
     val listen = LocalListening.current
@@ -2440,7 +2440,7 @@ internal fun PlaylistDetailScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    LibraryBackLink(label = "曲库", onClick = onBack)
+                    LibraryBackLink(label = LocalLibraryBackLabel.current, onClick = onBack)
                     OutputPillBadge(activeOutput = activeOutput, onClick = onOpenOutputSheet)
                 }
             }
@@ -2770,7 +2770,7 @@ internal fun FavoritesDetailScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                LibraryBackLink(label = "曲库", onClick = onBack)
+                LibraryBackLink(label = LocalLibraryBackLabel.current, onClick = onBack)
                 OutputPillBadge(activeOutput = activeOutput, onClick = onOpenOutputSheet)
             }
         }
@@ -2931,13 +2931,9 @@ internal fun FavoriteEntryRow(
                     modifier = Modifier.alpha(if (failed) dim else 1f),
                 )
                 MvLine(track.takeIf { row.linked }) {
-                    Text(
-                        text = favoriteMeta(row),
-                        color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.caption,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    val actions = LocalTrackFerryActions.current
+                    LibraryCredits(track.artist, track, extra = favoriteMeta(row, includeArtist = false),
+                        search = if (row.linked) null else ({ actions?.searchFor("${track.title} ${track.artist}".trim()) }))
                 }
             }
             Row(
@@ -2990,8 +2986,8 @@ internal fun FavoriteEntryRow(
 }
 
 /** “歌手 · 来源、来源”，放不了的接着写原因。 */
-internal fun favoriteMeta(row: ClientApiService.FavoriteRow): String = listOfNotNull(
-    row.track.artist.ifBlank { null },
+internal fun favoriteMeta(row: ClientApiService.FavoriteRow, includeArtist: Boolean = true): String = listOfNotNull(
+    row.track.artist.takeIf { includeArtist && it.isNotBlank() },
     row.places.joinToString("、").ifBlank { null },
     row.why.ifBlank { null }?.let { "$it，放的时候跳过" },
 ).joinToString(" · ")
@@ -3010,7 +3006,6 @@ internal fun AlbumDetailScreen(
     currentTrackId: String?,
     activeOutput: OutputTarget,
     onOpenOutputSheet: () -> Unit,
-    onOpenArtist: (String) -> Unit,
     onBack: () -> Unit,
     onPlayFromIndex: (List<Track>, Int) -> Unit,
     onToggleFavorite: (String) -> Unit,
@@ -3133,12 +3128,7 @@ internal fun AlbumDetailScreen(
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = album.artist,
-                    color = palette.ink2,
-                    fontSize = DesignTokens.TypeSize.body,
-                    modifier = Modifier.clickable { onOpenArtist(album.artistId) },
-                )
+                LibraryCredits(album.artist)
                 Text(
                     text = "${tracks.size} 首，${totalMinutes} 分钟",
                     color = palette.ink2,
@@ -3247,7 +3237,7 @@ internal fun AlbumDetailScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                LibraryBackLink(label = "曲库", onClick = onBack)
+                LibraryBackLink(label = LocalLibraryBackLabel.current, onClick = onBack)
                 OutputPillBadge(activeOutput = activeOutput, onClick = onOpenOutputSheet)
             }
         }
@@ -3327,6 +3317,7 @@ internal fun AlbumDetailScreen(
                 track = track,
                 indexNumber = idx + 1,
                 showAlbum = false,
+                besides = album.artist,
                 isCurrent = track.id == currentTrackId,
                 showDivider = idx < orderedTracks.lastIndex,
                 onClick = {
@@ -3361,7 +3352,7 @@ internal fun ArtistDetailScreen(
 ) {
     val palette = LocalPalette.current
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
-    var query by remember(artist.id) { mutableStateOf("") }
+    var query by rememberSaveable(artist.id) { mutableStateOf("") }
     val lead = remember(albums) { albums.sortedByDescending { it.songCount }.firstOrNull { !it.coverUrl.isNullOrBlank() } }
     if (lead != null) WaterBackdrop(WaterPicture.Cover(lead.coverUrl.orEmpty(), lead.artwork))
     val filteredTracks = remember(tracks, query) {
@@ -3394,7 +3385,7 @@ internal fun ArtistDetailScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                LibraryBackLink(label = "曲库", onClick = onBack)
+                LibraryBackLink(label = LocalLibraryBackLabel.current, onClick = onBack)
                 OutputPillBadge(activeOutput = activeOutput, onClick = onOpenOutputSheet)
             }
         }
@@ -3555,6 +3546,7 @@ internal fun ArtistDetailScreen(
                         track = track,
                         indexNumber = null,
                         showAlbum = true,
+                        besides = artist.name,
                         isCurrent = track.id == currentTrackId,
                         showDivider = idx < filteredTracks.lastIndex,
                         onClick = { onPlayFromIndex(filteredTracks, idx) },
@@ -3715,6 +3707,7 @@ private fun DetailTrackRow(
     track: Track,
     indexNumber: Int?,
     showAlbum: Boolean,
+    besides: String = "",
     isCurrent: Boolean,
     showDivider: Boolean,
     onClick: () -> Unit,
@@ -3816,20 +3809,9 @@ private fun DetailTrackRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp / 2))
-                val meta = buildString {
-                    append(track.artist)
-                    if (showAlbum && track.album.isNotBlank()) append(" · ${track.album}")
-                    // 手机上不写时长，宽屏才写（同网页）
-                    if (wide) append(" · ${formatDuration(track.durationMs)}")
-                }
                 MvLine(track, interactive = batch == null) {
-                    Text(
-                        text = meta,
-                        color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.caption,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    LibraryCredits(track.artist, track, besides, showAlbum, batch == null,
+                        if (wide) formatDuration(track.durationMs) else "")
                 }
             }
             if (batch != null) {

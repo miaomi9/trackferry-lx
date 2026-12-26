@@ -249,3 +249,57 @@ internal fun connectionReport(homeUrl: String, awayUrl: String, route: String): 
         else -> "还没设置" to "填上地址后，音箱、手机和电脑就能连接这台 TrackFerry"
     }
 }
+
+/** 一项设置连续改动时，只有最后一次写还能改界面；旧请求晚到的失败不能盖掉新值。 */
+internal class LatestWriteGate {
+    private var latest = 0L
+    fun begin(): Long = ++latest
+    fun isCurrent(token: Long): Boolean = token == latest
+}
+
+internal data class ListeningPrefsValues(
+    val on: Boolean,
+    val intervalLabel: String,
+    val idleOn: Boolean,
+    val quietMin: Int,
+    val idleLabel: String,
+    val together: Boolean,
+    val sleepOn: Boolean,
+    val sleepFrom: String,
+    val sleepTo: String,
+)
+
+internal data class PlayingPrefsValues(
+    val singleRandom: Boolean,
+    val pool: String,
+    val hoursLabel: String,
+)
+
+/** 设置里“去改 / 去看看 / 去添加”要跳到的分组、页签、展开项和列表项。 */
+internal data class SettingOpenTarget(
+    val group: String?,
+    val deckTabKey: String? = null,
+    val deckTab: String? = null,
+    val expandIds: List<String>,
+    val listItemKey: String,
+)
+
+internal fun settingsOpenTarget(id: String): SettingOpenTarget = when (id) {
+    "quality" -> SettingOpenTarget("play", expandIds = listOf("quality"), listItemKey = "quality_card")
+    "storage" -> SettingOpenTarget(
+        "device",
+        deckTabKey = "ops_storage",
+        deckTab = "storage",
+        expandIds = listOf("deck_ops_storage", "storage"),
+        listItemKey = "deck_ops_storage",
+    )
+    "servers" -> SettingOpenTarget(
+        "find",
+        deckTabKey = "find_sources",
+        deckTab = "servers",
+        expandIds = listOf("deck_find_sources", "servers"),
+        listItemKey = "deck_find_sources",
+    )
+    "folders_view" -> SettingOpenTarget("library", expandIds = listOf("folders_view"), listItemKey = "library_folders")
+    else -> SettingOpenTarget(null, expandIds = listOf(id), listItemKey = id)
+}

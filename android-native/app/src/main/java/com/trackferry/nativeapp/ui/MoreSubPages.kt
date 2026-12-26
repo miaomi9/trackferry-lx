@@ -41,6 +41,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -72,6 +73,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -95,6 +98,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -169,6 +173,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -3453,6 +3458,29 @@ internal class QualityWrites {
 }
 
 private class SettingsExtraUiState {
+    var confirmRotateHookId by mutableStateOf<String?>(null)
+    var hookSecretBannerIsError by mutableStateOf(false)
+    var feiniuNoticeIsError by mutableStateOf(false)
+    var feiniuConnecting by mutableStateOf(false)
+    var mediaConnectingKind by mutableStateOf<String?>(null)
+    var navidromeNoticeIsError by mutableStateOf(false)
+    var jellyfinNoticeIsError by mutableStateOf(false)
+    var embyNoticeIsError by mutableStateOf(false)
+    var listenError by mutableStateOf<String?>(null)
+    val listeningWrites = LatestWriteGate()
+    var listenConfirmed: ListeningPrefsValues? = null
+    var playingError by mutableStateOf<String?>(null)
+    val playingWrites = LatestWriteGate()
+    var playingConfirmed: PlayingPrefsValues? = null
+    var deviceNameMsgIsError by mutableStateOf(false)
+    var haBusy by mutableStateOf(false)
+    var haError by mutableStateOf<String?>(null)
+    val qualityBring = BringIntoViewRequester()
+    val storageBring = BringIntoViewRequester()
+    val serversBring = BringIntoViewRequester()
+    val foldersBring = BringIntoViewRequester()
+    var openCardRequest by mutableStateOf<Pair<String, Int>?>(null)
+    var openCardSeq by mutableIntStateOf(0)
     var folderForgetMsg by mutableStateOf<String?>(null)
     var folderNoticeIsError by mutableStateOf(false)
     var folderCanForgetEmpty by mutableStateOf(false)
@@ -3871,10 +3899,6 @@ fun SettingsSubPage(
     var logsSheetOpen by remember { mutableStateOf(false) }
     var backupSheetOpen by remember { mutableStateOf(false) }
     var logQuery by remember { mutableStateOf("") }
-    val openCard: (String) -> Unit = { id ->
-        app?.haptics?.lightTick()
-        expandedMap[id] = true
-    }
 
     // ── 分组 0：客户端连接 状态 ──
     var lanDraft by remember(serverConfig.lanUrl) { mutableStateOf(serverConfig.lanUrl) }
@@ -4267,48 +4291,104 @@ fun SettingsSubPage(
         return if (sec % 1.0 == 0.0) "${sec.toInt()} 秒" else "$sec 秒"
     }
 
-    fun pushListeningSettings(
-        on: Boolean = listenOn,
-        intervalLabel: String = listenIntervalSec,
-        idleOn: Boolean = listenIdleOn,
-        quietMin: Int = listenQuietMin,
-        idleLabel: String = listenIdleSec,
-        together: Boolean = listenTogether,
-        sleepOn: Boolean = listenSleepOn,
-        sleepFrom: String = listenSleepFrom,
-        sleepTo: String = listenSleepTo,
-    ) {
-        if (!AdminApiHelper.isLive(app)) return
-        val intervalMs = parseSecMs(intervalLabel)
-        val idleMs = maxOf(parseSecMs(idleLabel), intervalMs)
+    fun currentListening() = ListeningPrefsValues(
+        on = listenOn,
+        intervalLabel = listenIntervalSec,
+        idleOn = listenIdleOn,
+        quietMin = listenQuietMin,
+        idleLabel = listenIdleSec,
+        together = listenTogether,
+        sleepOn = listenSleepOn,
+        sleepFrom = listenSleepFrom,
+        sleepTo = listenSleepTo,
+    )
+
+    fun applyListening(v: ListeningPrefsValues) {
+        listenOn = v.on
+        listenIntervalSec = v.intervalLabel
+        listenIdleOn = v.idleOn
+        listenQuietMin = v.quietMin
+        listenIdleSec = v.idleLabel
+        listenTogether = v.together
+        listenSleepOn = v.sleepOn
+        listenSleepFrom = v.sleepFrom
+        listenSleepTo = v.sleepTo
+    }
+
+    fun saveListening(next: ListeningPrefsValues, previous: ListeningPrefsValues = currentListening()) {
+        val prev = previous
+        applyListening(next)
+        extraUi.listenError = null
+        if (!AdminApiHelper.isLive(app)) {
+            extraUi.listenConfirmed = next
+            return
+        }
+        val token = extraUi.listeningWrites.begin()
+        val intervalMs = parseSecMs(next.intervalLabel)
+        val idleMs = maxOf(parseSecMs(next.idleLabel), intervalMs)
         scope.launch {
             val body = JSONObject()
-                .put("listen", on)
+                .put("listen", next.on)
                 .put("interval_ms", intervalMs)
-                .put("idle", idleOn)
-                .put("quiet_min", quietMin)
+                .put("idle", next.idleOn)
+                .put("quiet_min", next.quietMin)
                 .put("idle_ms", idleMs)
-                .put("together", together)
-                .put("sleep", sleepOn)
-                .put("sleep_from", sleepFrom)
-                .put("sleep_to", sleepTo)
+                .put("together", next.together)
+                .put("sleep", next.sleepOn)
+                .put("sleep_from", next.sleepFrom)
+                .put("sleep_to", next.sleepTo)
             AdminApiHelper.requestJson(app, "PUT", "/api/listening", body)
+                .onSuccess {
+                    if (extraUi.listeningWrites.isCurrent(token)) {
+                        extraUi.listenError = null
+                        extraUi.listenConfirmed = next
+                    }
+                }
+                .onFailure { err ->
+                    if (extraUi.listeningWrites.isCurrent(token)) {
+                        applyListening(extraUi.listenConfirmed ?: prev)
+                        extraUi.listenError = err.message?.takeIf { it.isNotBlank() } ?: "听歌识别设置没有保存，请重试"
+                    }
+                }
         }
     }
 
-    fun pushPlayingSettings(
-        singleRandom: Boolean = playingSingleRandom,
-        pool: String = playingPool,
-        hoursLabel: String = playingHours,
-    ) {
-        if (!AdminApiHelper.isLive(app)) return
-        val hours = if (hoursLabel == "不限") 0 else hoursLabel.removeSuffix(" 小时").trim().toIntOrNull() ?: 3
+    fun currentPlaying() = PlayingPrefsValues(playingSingleRandom, playingPool, playingHours)
+
+    fun applyPlaying(v: PlayingPrefsValues) {
+        playingSingleRandom = v.singleRandom
+        playingPool = v.pool
+        playingHours = v.hoursLabel
+    }
+
+    fun savePlaying(next: PlayingPrefsValues) {
+        val prev = currentPlaying()
+        applyPlaying(next)
+        extraUi.playingError = null
+        if (!AdminApiHelper.isLive(app)) {
+            extraUi.playingConfirmed = next
+            return
+        }
+        val token = extraUi.playingWrites.begin()
+        val hours = if (next.hoursLabel == "不限") 0 else next.hoursLabel.removeSuffix(" 小时").trim().toIntOrNull() ?: 3
         scope.launch {
             val body = JSONObject()
-                .put("single", singleRandom)
-                .put("pool", pool)
+                .put("single", next.singleRandom)
+                .put("pool", next.pool)
                 .put("hours", hours)
             AdminApiHelper.requestJson(app, "PUT", "/api/playing", body)
+                .onSuccess {
+                    if (extraUi.playingWrites.isCurrent(token)) {
+                        extraUi.playingError = null
+                        extraUi.playingConfirmed = next
+                    }
+                }
+                .onFailure { err ->
+                    if (extraUi.playingWrites.isCurrent(token)) {
+                        applyPlaying(extraUi.playingConfirmed ?: prev)
+                        extraUi.playingError = err.message?.takeIf { it.isNotBlank() } ?: "连续播放设置没有保存，请重试"
+                    }
+                }
         }
     }
 
@@ -4637,10 +4717,12 @@ fun SettingsSubPage(
         byKey: Boolean,
         onResult: (Boolean, String) -> Unit,
     ) {
+        if (extraUi.mediaConnectingKind != null) return
         if (!AdminApiHelper.isLive(app)) {
             onResult(true, "连上了，正在设为曲库（演示）")
             return
         }
+        extraUi.mediaConnectingKind = kind
         scope.launch {
             val body = JSONObject().put("url", url.trim())
             if (byKey) {
@@ -4677,6 +4759,7 @@ fun SettingsSubPage(
                     }
                 }
                 .onFailure { err -> onResult(false, err.message ?: "连接失败") }
+            extraUi.mediaConnectingKind = null
         }
     }
 
@@ -4690,6 +4773,7 @@ fun SettingsSubPage(
                     feiniuConfirmUnlink = false
                     feiniuEditing = false
                     feiniuNotice = "已断开飞牛音乐"
+                    extraUi.feiniuNoticeIsError = false
                     expandedMap["feiniu"] = false
                 }
                 "navidrome" -> {
@@ -4698,6 +4782,7 @@ fun SettingsSubPage(
                     navidromeConfirmUnlink = false
                     navidromeFormOpen = false
                     navidromeNotice = "已断开 Navidrome"
+                    extraUi.navidromeNoticeIsError = false
                     expandedMap["navidrome"] = false
                 }
                 "jellyfin" -> {
@@ -4706,6 +4791,7 @@ fun SettingsSubPage(
                     jellyfinConfirmUnlink = false
                     jellyfinFormOpen = false
                     jellyfinNotice = "已断开 Jellyfin"
+                    extraUi.jellyfinNoticeIsError = false
                     expandedMap["jellyfin"] = false
                 }
                 "emby" -> {
@@ -4714,6 +4800,7 @@ fun SettingsSubPage(
                     embyConfirmUnlink = false
                     embyFormOpen = false
                     embyNotice = "已断开 Emby"
+                    extraUi.embyNoticeIsError = false
                     expandedMap["emby"] = false
                 }
             }
@@ -4742,10 +4829,10 @@ fun SettingsSubPage(
                 .onFailure { err ->
                     val msg = err.message?.ifBlank { null } ?: "断开失败，请稍后重试"
                     when (kind) {
-                        "feiniu" -> feiniuNotice = msg
-                        "navidrome" -> navidromeNotice = msg
-                        "jellyfin" -> jellyfinNotice = msg
-                        "emby" -> embyNotice = msg
+                        "feiniu" -> { feiniuNotice = msg; extraUi.feiniuNoticeIsError = true }
+                        "navidrome" -> { navidromeNotice = msg; extraUi.navidromeNoticeIsError = true }
+                        "jellyfin" -> { jellyfinNotice = msg; extraUi.jellyfinNoticeIsError = true }
+                        "emby" -> { embyNotice = msg; extraUi.embyNoticeIsError = true }
                     }
                 }
             unlinkingLibKind = null
@@ -5218,6 +5305,7 @@ fun SettingsSubPage(
                     listenSleepOn = obj.optBoolean("sleep", listenSleepOn)
                     obj.optString("sleep_from").takeIf { it.length == 5 }?.let { listenSleepFrom = it }
                     obj.optString("sleep_to").takeIf { it.length == 5 }?.let { listenSleepTo = it }
+                    extraUi.listenConfirmed = currentListening()
                 }
             }
             launch {
@@ -5226,6 +5314,7 @@ fun SettingsSubPage(
                     obj.optString("pool").takeIf { it.isNotBlank() }?.let { playingPool = it }
                     val h = obj.optInt("hours", -1)
                     if (h >= 0) playingHours = if (h == 0) "不限" else "$h 小时"
+                    extraUi.playingConfirmed = currentPlaying()
                 }
             }
             launch {
@@ -5423,6 +5512,52 @@ fun SettingsSubPage(
     fun deckTabOf(key: String, fallback: String) = deckTabsState[key] ?: fallback
     fun setDeckTab(key: String, value: String) { deckTabsState[key] = value }
     fun showGroup(key: String) = selectedGroup == "all" || selectedGroup == key
+    val openCard: (String) -> Unit = { id ->
+        app?.haptics?.lightTick()
+        val target = settingsOpenTarget(id)
+        target.group?.let { deckTabsState["group"] = it }
+        target.deckTabKey?.let { key -> target.deckTab?.let { deckTabsState[key] = it } }
+        target.expandIds.forEach { expandedMap[it] = true }
+        extraUi.openCardSeq += 1
+        extraUi.openCardRequest = id to extraUi.openCardSeq
+    }
+    LaunchedEffect(extraUi.openCardSeq) {
+        if (extraUi.openCardSeq == 0) return@LaunchedEffect
+        val id = extraUi.openCardRequest?.first ?: return@LaunchedEffect
+        val target = settingsOpenTarget(id)
+        val requester = when (id) {
+            "quality" -> extraUi.qualityBring
+            "storage" -> extraUi.storageBring
+            "servers" -> extraUi.serversBring
+            "folders_view" -> extraUi.foldersBring
+            else -> null
+        }
+        try {
+            withFrameNanos {}
+            withFrameNanos {}
+            listState.scrollToItem(0)
+            withFrameNanos {}
+            val step = with(density) { 360.dp.toPx() }
+            var guard = 0
+            while (guard++ < 30) {
+                if (listState.layoutInfo.visibleItemsInfo.any { it.key == target.listItemKey }) break
+                val lastIdx = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                if (lastIdx >= listState.layoutInfo.totalItemsCount - 1) break
+                listState.animateScrollBy(step)
+                withFrameNanos {}
+            }
+            val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == target.listItemKey }
+            if (item != null) {
+                listState.animateScrollToItem(item.index)
+                withFrameNanos {}
+                delay(180)
+                requester?.bringIntoView()
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+        }
+    }
 
     // 分组胶囊上的点：这一组里有要处理的才亮，规则同网页
     // 只盯有没有新版本，下载进度走动时整页不重画
@@ -5555,6 +5690,8 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                                 } else {
                                     val prevServing = feiniuServing
                                     val prevExpanded = isExpanded("feiniu")
+                                    feiniuNotice = null
+                                    extraUi.feiniuNoticeIsError = false
                                     feiniuServing = next
                                     if (!next) {
                                         feiniuEditing = false
@@ -5564,6 +5701,7 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                                         feiniuServing = prevServing
                                         expandedMap["feiniu"] = prevExpanded
                                         feiniuNotice = err
+                                        extraUi.feiniuNoticeIsError = true
                                     }
                                 }
                             },
@@ -5598,12 +5736,13 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                                                 scope.launch {
                                                     if (AdminApiHelper.isLive(app)) {
                                                         AdminApiHelper.requestJson(app, "POST", "/api/library/scan")
-                                                            .onSuccess { feiniuNotice = "已通知服务端重新同步曲库" }
-                                                            .onFailure { feiniuNotice = it.message ?: "触发同步失败" }
+                                                            .onSuccess { feiniuNotice = "已通知服务端重新同步曲库"; extraUi.feiniuNoticeIsError = false }
+                                                            .onFailure { feiniuNotice = it.message ?: "触发同步失败"; extraUi.feiniuNoticeIsError = true }
                                                     } else {
                                                         delay(500L)
                                                         feiniuTracks = library?.tracks?.size ?: feiniuTracks
                                                         feiniuNotice = "同步完成，共 $feiniuTracks 首"
+                                                        extraUi.feiniuNoticeIsError = false
                                                     }
                                                     feiniuSyncing = false
                                                 }
@@ -5648,6 +5787,7 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                                                     feiniuSyncInterval = prevFeiniu
                                                     folderScanInterval = prevFolder
                                                     feiniuNotice = err
+                                                    extraUi.feiniuNoticeIsError = true
                                                 }
                                             }
                                         },
@@ -5691,12 +5831,14 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                                                                 if (fallback.isNotBlank()) {
                                                                     feiniuDraftUrl = fallback
                                                                     feiniuNotice = "已填入候选地址：$fallback"
+                                                                    extraUi.feiniuNoticeIsError = false
                                                                 } else {
                                                                     feiniuNotice = "局域网未自动发现飞牛音乐，请手动填写地址"
+                                                                    extraUi.feiniuNoticeIsError = false
                                                                 }
                                                             }
                                                         }
-                                                        .onFailure { err -> feiniuNotice = err.message ?: "自动发现失败" }
+                                                        .onFailure { err -> feiniuNotice = err.message ?: "自动发现失败"; extraUi.feiniuNoticeIsError = true }
                                                     feiniuDiscovering = false
                                                 }
                                             }
@@ -5710,6 +5852,7 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                                                     feiniuDraftUrl = base
                                                     if (gate) feiniuShowCode = true
                                                     feiniuNotice = "已填入 $base"
+                                                    extraUi.feiniuNoticeIsError = false
                                                 }
                                             }
                                         }
@@ -5745,9 +5888,11 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                                 }
                                 Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                                    SubActionPill("连接", accent = true) {
+                                    SubActionPill(if (extraUi.feiniuConnecting) "正在连接…" else "连接", accent = true, enabled = !extraUi.feiniuConnecting) {
+                                        if (extraUi.feiniuConnecting) return@SubActionPill
                                         if (feiniuDraftUrl.isBlank() || feiniuDraftUser.isBlank()) {
                                             feiniuNotice = "请填写飞牛地址和用户名"
+                                            extraUi.feiniuNoticeIsError = true
                                         } else if (!AdminApiHelper.isLive(app)) {
                                             feiniuUrl = feiniuDraftUrl.trim()
                                             feiniuUser = feiniuDraftUser.trim()
@@ -5755,8 +5900,11 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                                             feiniuServing = true
                                             feiniuEditing = false
                                             feiniuNotice = null
+                                            extraUi.feiniuNoticeIsError = false
                                         } else {
-                                            feiniuNotice = "正在连接飞牛音乐…"
+                                            extraUi.feiniuConnecting = true
+                                            feiniuNotice = null
+                                            extraUi.feiniuNoticeIsError = false
                                             scope.launch {
                                                 val body = JSONObject()
                                                     .put("base", feiniuDraftUrl.trim())
@@ -5772,14 +5920,17 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                                                         feiniuServing = true
                                                         feiniuEditing = false
                                                         feiniuNotice = "连接成功，正在同步曲库"
+                                                        extraUi.feiniuNoticeIsError = false
                                                     }
                                                     .onFailure { err ->
                                                         feiniuNotice = err.message ?: "连接飞牛音乐失败"
+                                                        extraUi.feiniuNoticeIsError = true
                                                     }
+                                                extraUi.feiniuConnecting = false
                                             }
                                         }
                                     }
-                                    SubActionPill("取消") {
+                                    SubActionPill("取消", enabled = !extraUi.feiniuConnecting) {
                                         feiniuEditing = false
                                         if (!feiniuLinked) expandedMap["feiniu"] = false
                                     }
@@ -5794,7 +5945,11 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                             }
                             if (!feiniuNotice.isNullOrBlank()) {
                                 Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                                Text(feiniuNotice.orEmpty(), color = palette.teal, fontSize = DesignTokens.TypeSize.micro)
+                                Text(
+                                    feiniuNotice.orEmpty(),
+                                    color = if (extraUi.feiniuNoticeIsError) palette.bad else palette.teal,
+                                    fontSize = DesignTokens.TypeSize.micro,
+                                )
                             }
                         }
                     })
@@ -5816,7 +5971,9 @@ LibraryServerSettingCard(
                         byKey = false,
                         confirmUnlink = navidromeConfirmUnlink,
                         unlinking = unlinkingLibKind == "navidrome",
+                        connecting = extraUi.mediaConnectingKind == "navidrome",
                         notice = navidromeNotice,
+                        noticeIsError = extraUi.navidromeNoticeIsError,
                         expanded = (navidromeServing || navidromeFormOpen || navidromeLinked) && isExpanded("navidrome"),
                         onToggleExpand = { if (navidromeServing || navidromeFormOpen || navidromeLinked) toggleCard("navidrome") },
                         onUrlChange = { navidromeUrl = it },
@@ -5830,6 +5987,8 @@ LibraryServerSettingCard(
                             } else {
                                 val prevServing = navidromeServing
                                 val prevExpanded = isExpanded("navidrome")
+                                navidromeNotice = null
+                                extraUi.navidromeNoticeIsError = false
                                 navidromeServing = next
                                 if (!next) {
                                     navidromeFormOpen = false
@@ -5839,12 +5998,14 @@ LibraryServerSettingCard(
                                     navidromeServing = prevServing
                                     expandedMap["navidrome"] = prevExpanded
                                     navidromeNotice = err
+                                    extraUi.navidromeNoticeIsError = true
                                 }
                             }
                         },
                         onConnect = {
                             if (navidromeUrl.isNotBlank() && navidromeUser.isNotBlank()) {
                                 navidromeNotice = "正在探测并连接 Navidrome…"
+                                extraUi.navidromeNoticeIsError = false
                                 pushMediaServerConnect("navidrome", navidromeUrl, navidromeUser, navidromePw, false) { ok, msg ->
                                     if (ok) {
                                         navidromeLinked = true
@@ -5853,6 +6014,7 @@ LibraryServerSettingCard(
                                         navidromePw = ""
                                     }
                                     navidromeNotice = msg
+                                    extraUi.navidromeNoticeIsError = !ok
                                 }
                             }
                         },
@@ -5868,11 +6030,12 @@ LibraryServerSettingCard(
                             if (AdminApiHelper.isLive(app)) {
                                 scope.launch {
                                     AdminApiHelper.requestJson(app, "POST", "/api/library/scan")
-                                        .onSuccess { navidromeNotice = "已通知服务端同步 Navidrome" }
-                                        .onFailure { navidromeNotice = it.message ?: "触发同步失败" }
+                                        .onSuccess { navidromeNotice = "已通知服务端同步 Navidrome"; extraUi.navidromeNoticeIsError = false }
+                                        .onFailure { navidromeNotice = it.message ?: "触发同步失败"; extraUi.navidromeNoticeIsError = true }
                                 }
                             } else {
                                 navidromeNotice = "已触发 Navidrome 同步"
+                                extraUi.navidromeNoticeIsError = false
                             }
                         },
                     )
@@ -5895,7 +6058,9 @@ LibraryServerSettingCard(
                         byKey = jellyfinByKey,
                         confirmUnlink = jellyfinConfirmUnlink,
                         unlinking = unlinkingLibKind == "jellyfin",
+                        connecting = extraUi.mediaConnectingKind == "jellyfin",
                         notice = jellyfinNotice,
+                        noticeIsError = extraUi.jellyfinNoticeIsError,
                         expanded = (jellyfinServing || jellyfinFormOpen || jellyfinLinked) && isExpanded("jellyfin"),
                         onToggleExpand = { if (jellyfinServing || jellyfinFormOpen || jellyfinLinked) toggleCard("jellyfin") },
                         onUrlChange = { jellyfinUrl = it },
@@ -5909,6 +6074,8 @@ LibraryServerSettingCard(
                             } else {
                                 val prevServing = jellyfinServing
                                 val prevExpanded = isExpanded("jellyfin")
+                                jellyfinNotice = null
+                                extraUi.jellyfinNoticeIsError = false
                                 jellyfinServing = next
                                 if (!next) {
                                     jellyfinFormOpen = false
@@ -5918,12 +6085,14 @@ LibraryServerSettingCard(
                                     jellyfinServing = prevServing
                                     expandedMap["jellyfin"] = prevExpanded
                                     jellyfinNotice = err
+                                    extraUi.jellyfinNoticeIsError = true
                                 }
                             }
                         },
                         onConnect = {
                             if (jellyfinUrl.isNotBlank() && (jellyfinByKey || jellyfinUser.isNotBlank())) {
                                 jellyfinNotice = "正在探测并连接 Jellyfin…"
+                                extraUi.jellyfinNoticeIsError = false
                                 pushMediaServerConnect("jellyfin", jellyfinUrl, jellyfinUser, jellyfinSecret, jellyfinByKey) { ok, msg ->
                                     if (ok) {
                                         jellyfinLinked = true
@@ -5932,6 +6101,7 @@ LibraryServerSettingCard(
                                         jellyfinSecret = ""
                                     }
                                     jellyfinNotice = msg
+                                    extraUi.jellyfinNoticeIsError = !ok
                                 }
                             }
                         },
@@ -5947,11 +6117,12 @@ LibraryServerSettingCard(
                             if (AdminApiHelper.isLive(app)) {
                                 scope.launch {
                                     AdminApiHelper.requestJson(app, "POST", "/api/library/scan")
-                                        .onSuccess { jellyfinNotice = "已通知服务端同步 Jellyfin" }
-                                        .onFailure { jellyfinNotice = it.message ?: "触发同步失败" }
+                                        .onSuccess { jellyfinNotice = "已通知服务端同步 Jellyfin"; extraUi.jellyfinNoticeIsError = false }
+                                        .onFailure { jellyfinNotice = it.message ?: "触发同步失败"; extraUi.jellyfinNoticeIsError = true }
                                 }
                             } else {
                                 jellyfinNotice = "已触发 Jellyfin 同步"
+                                extraUi.jellyfinNoticeIsError = false
                             }
                         },
                     )
@@ -5974,7 +6145,9 @@ LibraryServerSettingCard(
                         byKey = embyByKey,
                         confirmUnlink = embyConfirmUnlink,
                         unlinking = unlinkingLibKind == "emby",
+                        connecting = extraUi.mediaConnectingKind == "emby",
                         notice = embyNotice,
+                        noticeIsError = extraUi.embyNoticeIsError,
                         expanded = (embyServing || embyFormOpen || embyLinked) && isExpanded("emby"),
                         onToggleExpand = { if (embyServing || embyFormOpen || embyLinked) toggleCard("emby") },
                         onUrlChange = { embyUrl = it },
@@ -5988,6 +6161,8 @@ LibraryServerSettingCard(
                             } else {
                                 val prevServing = embyServing
                                 val prevExpanded = isExpanded("emby")
+                                embyNotice = null
+                                extraUi.embyNoticeIsError = false
                                 embyServing = next
                                 if (!next) {
                                     embyFormOpen = false
@@ -5997,12 +6172,14 @@ LibraryServerSettingCard(
                                     embyServing = prevServing
                                     expandedMap["emby"] = prevExpanded
                                     embyNotice = err
+                                    extraUi.embyNoticeIsError = true
                                 }
                             }
                         },
                         onConnect = {
                             if (embyUrl.isNotBlank() && (embyByKey || embyUser.isNotBlank())) {
                                 embyNotice = "正在探测并连接 Emby…"
+                                extraUi.embyNoticeIsError = false
                                 pushMediaServerConnect("emby", embyUrl, embyUser, embySecret, embyByKey) { ok, msg ->
                                     if (ok) {
                                         embyLinked = true
@@ -6011,6 +6188,7 @@ LibraryServerSettingCard(
                                         embySecret = ""
                                     }
                                     embyNotice = msg
+                                    extraUi.embyNoticeIsError = !ok
                                 }
                             }
                         },
@@ -6026,11 +6204,12 @@ LibraryServerSettingCard(
                             if (AdminApiHelper.isLive(app)) {
                                 scope.launch {
                                     AdminApiHelper.requestJson(app, "POST", "/api/library/scan")
-                                        .onSuccess { embyNotice = "已通知服务端同步 Emby" }
-                                        .onFailure { embyNotice = it.message ?: "触发同步失败" }
+                                        .onSuccess { embyNotice = "已通知服务端同步 Emby"; extraUi.embyNoticeIsError = false }
+                                        .onFailure { embyNotice = it.message ?: "触发同步失败"; extraUi.embyNoticeIsError = true }
                                 }
                             } else {
                                 embyNotice = "已触发 Emby 同步"
+                                extraUi.embyNoticeIsError = false
                             }
                         },
                     )
@@ -6351,7 +6530,9 @@ FolderSettingCard(
 
             item(key = "library_folders") {
                 Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
-                    FoldersViewCard(app, extraUi.folderView, visibleLibraries, isExpanded("folders_view"), { toggleCard("folders_view") }, onSaveFailed = { openCard("folders_view") }, actionScope = scope)
+                    Box(modifier = Modifier.fillMaxWidth().bringIntoViewRequester(extraUi.foldersBring)) {
+                        FoldersViewCard(app, extraUi.folderView, visibleLibraries, isExpanded("folders_view"), { toggleCard("folders_view") }, onSaveFailed = { openCard("folders_view") }, actionScope = scope)
+                    }
                     MvFoldersCard(app, extraUi.mv, isExpanded("mv_folders"), { toggleCard("mv_folders") }, actionScope = scope)
                 }
             }
@@ -6373,7 +6554,7 @@ FolderSettingCard(
             }
         }
 
-        item {
+        item(key = "quality_card") {
             val serverCfg by (app?.serverConfig?.collectAsState() ?: remember { mutableStateOf(com.trackferry.nativeapp.model.ServerConfig()) })
             val hasBoth = serverCfg.lanUrl.isNotBlank() && serverCfg.wanUrl.isNotBlank() && serverCfg.lanUrl != serverCfg.wanUrl
             val usingAway = app?.isAwayQualityContext() == true
@@ -6407,6 +6588,7 @@ FolderSettingCard(
                 if (canSettings && onlineQuality == "standard") "线上省流量" else null,
             ).joinToString(" · ")
 
+            Box(modifier = Modifier.fillMaxWidth().bringIntoViewRequester(extraUi.qualityBring)) {
             SettingAccordionCard(
                 title = "音质",
                 says = qualitySays,
@@ -6598,6 +6780,7 @@ FolderSettingCard(
                     color = palette.ink3,
                     fontSize = DesignTokens.TypeSize.caption,
                 )
+            }
             }
         }
 
@@ -7247,8 +7430,7 @@ FolderSettingCard(
                     subtitle = "关掉后语音点歌不再响应，从网页、电视推歌照常",
                     checked = listenOn,
                     onCheckedChange = {
-                        listenOn = it
-                        pushListeningSettings(on = it)
+                        saveListening(currentListening().copy(on = it))
                     },
                 )
                 if (listenOn) {
@@ -7259,12 +7441,10 @@ FolderSettingCard(
                         options = listOf("1 秒", "1.5 秒", "2 秒", "3 秒", "4 秒", "5 秒", "8 秒", "10 秒"),
                         selected = listenIntervalSec,
                         onSelect = { sel ->
-                            listenIntervalSec = sel
+                            val prev = currentListening()
                             val nextMs = parseSecMs(sel)
-                            if (parseSecMs(listenIdleSec) < nextMs) {
-                                listenIdleSec = sel
-                            }
-                            pushListeningSettings(intervalLabel = sel, idleLabel = listenIdleSec)
+                            val nextIdle = if (parseSecMs(prev.idleLabel) < nextMs) sel else prev.idleLabel
+                            saveListening(prev.copy(intervalLabel = sel, idleLabel = nextIdle))
                         },
                     )
                     SettingThinDivider()
@@ -7273,8 +7453,7 @@ FolderSettingCard(
                         subtitle = "音箱 $listenQuietMin 分钟没人说话就改用下面的间隔，一有人说话马上恢复。放慢时第一句点歌会慢一点",
                         checked = listenIdleOn,
                         onCheckedChange = {
-                            listenIdleOn = it
-                            pushListeningSettings(idleOn = it)
+                            saveListening(currentListening().copy(idleOn = it))
                         },
                     )
                     if (listenIdleOn) {
@@ -7286,8 +7465,7 @@ FolderSettingCard(
                             selected = "$listenQuietMin 分钟",
                             onSelect = { label ->
                                 val qm = label.removeSuffix(" 分钟").toIntOrNull() ?: 10
-                                listenQuietMin = qm
-                                pushListeningSettings(quietMin = qm)
+                                saveListening(currentListening().copy(quietMin = qm))
                             },
                         )
                         Spacer(Modifier.height(6.dp))
@@ -7301,8 +7479,7 @@ FolderSettingCard(
                             options = idleOptions,
                             selected = if (listenIdleSec in idleOptions) listenIdleSec else idleOptions.first(),
                             onSelect = { sel ->
-                                listenIdleSec = sel
-                                pushListeningSettings(idleLabel = sel)
+                                saveListening(currentListening().copy(idleLabel = sel))
                             },
                         )
                     }
@@ -7312,8 +7489,7 @@ FolderSettingCard(
                         subtitle = "一台被拒，同账号的音箱一起歇一会儿（最多 5 分钟），更不容易一直被拒",
                         checked = listenTogether,
                         onCheckedChange = {
-                            listenTogether = it
-                            pushListeningSettings(together = it)
+                            saveListening(currentListening().copy(together = it))
                         },
                     )
                     SettingThinDivider()
@@ -7322,8 +7498,7 @@ FolderSettingCard(
                         subtitle = "这段时间完全不读，说话点歌没反应，网页送歌照常",
                         checked = listenSleepOn,
                         onCheckedChange = {
-                            listenSleepOn = it
-                            pushListeningSettings(sleepOn = it)
+                            saveListening(currentListening().copy(sleepOn = it))
                         },
                     )
                     if (listenSleepOn) {
@@ -7341,14 +7516,16 @@ FolderSettingCard(
                                     label = "开始",
                                     value = listenSleepFrom,
                                     onValueChange = { v ->
-                                        listenSleepFrom = v.take(5)
-                                        if (!hhmmRe.matches(listenSleepFrom)) {
+                                        val prev = currentListening()
+                                        val next = prev.copy(sleepFrom = v.take(5))
+                                        applyListening(next)
+                                        if (!hhmmRe.matches(next.sleepFrom)) {
                                             listenSleepError = "请按 HH:MM 填写（例如 01:00）"
-                                        } else if (listenSleepFrom == listenSleepTo) {
+                                        } else if (next.sleepFrom == next.sleepTo) {
                                             listenSleepError = "开始与结束时间不能相同"
                                         } else {
                                             listenSleepError = null
-                                            pushListeningSettings(sleepFrom = listenSleepFrom, sleepTo = listenSleepTo)
+                                            saveListening(next, prev)
                                         }
                                     },
                                 )
@@ -7359,14 +7536,16 @@ FolderSettingCard(
                                     label = "结束",
                                     value = listenSleepTo,
                                     onValueChange = { v ->
-                                        listenSleepTo = v.take(5)
-                                        if (!hhmmRe.matches(listenSleepTo)) {
+                                        val prev = currentListening()
+                                        val next = prev.copy(sleepTo = v.take(5))
+                                        applyListening(next)
+                                        if (!hhmmRe.matches(next.sleepTo)) {
                                             listenSleepError = "请按 HH:MM 填写（例如 07:00）"
-                                        } else if (listenSleepFrom == listenSleepTo) {
+                                        } else if (next.sleepFrom == next.sleepTo) {
                                             listenSleepError = "开始与结束时间不能相同"
                                         } else {
                                             listenSleepError = null
-                                            pushListeningSettings(sleepFrom = listenSleepFrom, sleepTo = listenSleepTo)
+                                            saveListening(next, prev)
                                         }
                                     },
                                 )
@@ -7383,6 +7562,10 @@ FolderSettingCard(
                             fontSize = 11.5.sp,
                         )
                     }
+                }
+                if (!extraUi.listenError.isNullOrBlank()) {
+                    Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                    Text(extraUi.listenError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
                 }
             }
 
@@ -7402,8 +7585,7 @@ FolderSettingCard(
                     selected = if (playingSingleRandom) "继续随机放音乐" else "播完停止",
                     onSelect = { sel ->
                         val next = sel == "继续随机放音乐"
-                        playingSingleRandom = next
-                        pushPlayingSettings(singleRandom = next)
+                        savePlaying(currentPlaying().copy(singleRandom = next))
                     },
                 )
                 if (playingSingleRandom) {
@@ -7415,8 +7597,7 @@ FolderSettingCard(
                         selected = if (playingPool == "library") "音乐曲库" else "音乐收藏",
                         onSelect = { sel ->
                             val next = if (sel == "音乐曲库") "library" else "favorites"
-                            playingPool = next
-                            pushPlayingSettings(pool = next)
+                            savePlaying(currentPlaying().copy(pool = next))
                         },
                     )
                 }
@@ -7435,10 +7616,13 @@ FolderSettingCard(
                     options = playingHourChoices,
                     selected = playingHours,
                     onSelect = { sel ->
-                        playingHours = sel
-                        pushPlayingSettings(hoursLabel = sel)
+                        savePlaying(currentPlaying().copy(hoursLabel = sel))
                     },
                 )
+                if (!extraUi.playingError.isNullOrBlank()) {
+                    Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                    Text(extraUi.playingError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
+                }
             }
 
                         },
@@ -7500,6 +7684,7 @@ FolderSettingCard(
             var neteaseLoginOpen by remember { mutableStateOf(false) }
             var neteasePasteMode by remember { mutableStateOf(false) }
             var neteaseCookieDraft by remember { mutableStateOf("") }
+            var sourcesCardError by remember { mutableStateOf<String?>(null) }
 
             SettingAccordionCard(
                 title = "在线音源",
@@ -7623,15 +7808,19 @@ FolderSettingCard(
                                             onCheckedChange = { on ->
                                                 if (neteasePreferSaving) return@TfSwitch
                                                 neteasePreferVip = on
+                                                sourcesCardError = null
                                                 if (AdminApiHelper.isLive(app)) {
                                                     neteasePreferSaving = true
                                                     scope.launch {
                                                         try {
                                                             AdminApiHelper.requestJson(app, "PUT", "/api/sources/netease/prefer", JSONObject().put("prefer_vip", on))
-                                                                .onSuccess(::readNeteaseVip)
+                                                                .onSuccess {
+                                                                    readNeteaseVip(it)
+                                                                    sourcesCardError = null
+                                                                }
                                                                 .onFailure {
                                                                     neteasePreferVip = !on
-                                                                    android.widget.Toast.makeText(ctx, "「会员优先」没有保存，请重试", android.widget.Toast.LENGTH_LONG).show()
+                                                                    sourcesCardError = "「会员优先」没有保存，请重试"
                                                                 }
                                                         } finally { neteasePreferSaving = false }
                                                     }
@@ -7662,6 +7851,7 @@ FolderSettingCard(
                             TfSwitch(
                                 checked = src.enabled,
                                 onCheckedChange = { on ->
+                                    sourcesCardError = null
                                     setSourceEnabled(src.key, on)
                                     if (AdminApiHelper.isLive(app)) {
                                         scope.launch {
@@ -7673,9 +7863,10 @@ FolderSettingCard(
                                             ).onSuccess { res ->
                                                 SourceCatalog.learnFromSourcesJson(res.optJSONArray("sources"), whole = true)
                                                 SourceCatalog.notifySourcesChanged(src.key, on)
+                                                sourcesCardError = null
                                             }.onFailure { err ->
                                                 setSourceEnabled(src.key, src.enabled)
-                                                android.widget.Toast.makeText(ctx, err.message ?: "来源开关没有保存", android.widget.Toast.LENGTH_LONG).show()
+                                                sourcesCardError = err.message?.takeIf { it.isNotBlank() } ?: "来源开关没有保存，请重试"
                                             }
                                         }
                                     } else {
@@ -7860,11 +8051,17 @@ FolderSettingCard(
                     Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
                     Text(extraUi.onlineCacheError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
                 }
+                if (!sourcesCardError.isNullOrBlank()) {
+                    Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                    Text(sourcesCardError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
+                }
             }
 
                         },
                         SettingDeckTabSpec("servers", "Subsonic", subsonic.light) {
             val enabledSubCount = subsonicServers.count { it.enabled }
+            var subsonicToggleError by remember { mutableStateOf<String?>(null) }
+            Box(modifier = Modifier.fillMaxWidth().bringIntoViewRequester(extraUi.serversBring)) {
             SettingAccordionCard(
                 title = "Subsonic 服务器",
                 says = if (subsonicServers.isNotEmpty()) "算作在线音源一起问，排在所有平台前面" else "Gonic、Airsonic 这类服务器上的歌，不当曲库也能搜、能点、能放",
@@ -7956,6 +8153,7 @@ FolderSettingCard(
                                         checked = srv.enabled,
                                         onCheckedChange = { on ->
                                             val srcKey = "subsonic-${srv.id}"
+                                            subsonicToggleError = null
                                             setSourceEnabled(srcKey, on)
                                             if (AdminApiHelper.isLive(app)) {
                                                 scope.launch {
@@ -7963,10 +8161,11 @@ FolderSettingCard(
                                                         .onSuccess { res ->
                                                             SourceCatalog.learnFromSourcesJson(res.optJSONArray("sources"), whole = true)
                                                             SourceCatalog.notifySourcesChanged(srcKey, on)
+                                                            subsonicToggleError = null
                                                         }
                                                         .onFailure { err ->
                                                             setSourceEnabled(srcKey, srv.enabled)
-                                                            android.widget.Toast.makeText(ctx, err.message ?: "来源开关没有保存", android.widget.Toast.LENGTH_LONG).show()
+                                                            subsonicToggleError = err.message?.takeIf { it.isNotBlank() } ?: "来源开关没有保存，请重试"
                                                         }
                                                 }
                                             } else {
@@ -8174,6 +8373,10 @@ FolderSettingCard(
                         SubActionPill("取消") { showAddSubsonic = false }
                     }
                 }
+                if (!subsonicToggleError.isNullOrBlank()) {
+                    Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                    Text(subsonicToggleError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
+                }
 
                 SettingThinDivider()
                 Text(
@@ -8191,6 +8394,7 @@ FolderSettingCard(
                         lineHeight = DesignTokens.TypeSize.bodyLarge,
                     )
                 }
+            }
             }
 
                         },
@@ -8561,7 +8765,7 @@ FolderSettingCard(
                         SubAddressField(
                             label = "名字 · ${extraUi.deviceNameNote.ifEmpty { "最多 20 个字" }}",
                             value = deviceNameDraft,
-                            onValueChange = { deviceNameDraft = it.take(20); deviceNameMsg = null },
+                            onValueChange = { deviceNameDraft = it.take(20); deviceNameMsg = null; extraUi.deviceNameMsgIsError = false },
                         )
                     }
                     SubActionPill("保存", accent = deviceNameDraft.trim().isNotEmpty() && deviceNameDraft.trim() != deviceName) {
@@ -8570,6 +8774,7 @@ FolderSettingCard(
                             if (!AdminApiHelper.isLive(app)) {
                                 deviceName = trimmed
                                 deviceNameMsg = "已改名"
+                                extraUi.deviceNameMsgIsError = false
                             } else {
                                 scope.launch {
                                     AdminApiHelper.requestJson(app, "PUT", "/api/me", JSONObject().put("name", trimmed))
@@ -8578,9 +8783,13 @@ FolderSettingCard(
                                             deviceName = saved
                                             deviceNameDraft = saved
                                             deviceNameMsg = "已改名"
+                                            extraUi.deviceNameMsgIsError = false
                                             extraUi.deviceNameNote = ""
                                         }
-                                        .onFailure { err -> deviceNameMsg = err.message ?: "改名失败" }
+                                        .onFailure { err ->
+                                            deviceNameMsg = err.message ?: "改名失败"
+                                            extraUi.deviceNameMsgIsError = true
+                                        }
                                 }
                             }
                         }
@@ -8588,7 +8797,11 @@ FolderSettingCard(
                 }
                 if (!deviceNameMsg.isNullOrBlank()) {
                     Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                    Text(deviceNameMsg.orEmpty(), color = palette.ok, fontSize = DesignTokens.TypeSize.micro)
+                    Text(
+                        deviceNameMsg.orEmpty(),
+                        color = if (extraUi.deviceNameMsgIsError) palette.bad else palette.ok,
+                        fontSize = DesignTokens.TypeSize.micro,
+                    )
                 }
                 SettingThinDivider()
                 SettingSegmentedRow(
@@ -8797,6 +9010,30 @@ FolderSettingCard(
                             SettingDeckTabSpec("home", "Home Assistant", home.light) {
             @Suppress("DEPRECATION")
             val haClipboard = LocalClipboardManager.current
+            fun requestHaToken() {
+                if (extraUi.haBusy) return
+                extraUi.haError = null
+                if (!AdminApiHelper.isLive(app)) {
+                    haHasToken = true
+                    haGeneratedToken = "tfha_demo_${(100000..999999).random()}"
+                    haCopied = false
+                    haAskingRotate = false
+                    return
+                }
+                extraUi.haBusy = true
+                scope.launch {
+                    AdminApiHelper.requestJson(app, "POST", "/api/home/token")
+                        .onSuccess { obj ->
+                            haHasToken = true
+                            haGeneratedToken = obj.optString("token")
+                            haCopied = false
+                            haAskingRotate = false
+                        }
+                        .onFailure { err -> extraUi.haError = err.message?.takeIf { it.isNotBlank() } ?: "生成令牌失败，请重试" }
+                    extraUi.haBusy = false
+                }
+            }
+            Column {
             SettingSwitchedCard(
                 title = "Home Assistant",
                 says = "把音箱正在放的歌、歌词和封面实时给它，也能从它那里点歌、播报和控制音箱",
@@ -8811,17 +9048,33 @@ FolderSettingCard(
                 stateLabel = home.state,
                 checked = haEnabled,
                 onCheckedChange = { on ->
-                    haEnabled = on
-                    if (!on) {
-                        haGeneratedToken = null
-                        haAskingRotate = false
-                        expandedMap["home"] = false
-                    } else {
-                        expandedMap["home"] = true
-                    }
-                    if (AdminApiHelper.isLive(app)) {
-                        scope.launch {
-                            AdminApiHelper.requestJson(app, "PUT", "/api/home", JSONObject().put("enabled", on))
+                    if (!extraUi.haBusy) {
+                        extraUi.haError = null
+                        val prevEnabled = haEnabled
+                        val prevToken = haGeneratedToken
+                        val prevAsking = haAskingRotate
+                        val prevExpanded = expandedMap["home"] == true
+                        haEnabled = on
+                        if (!on) {
+                            haGeneratedToken = null
+                            haAskingRotate = false
+                            expandedMap["home"] = false
+                        } else {
+                            expandedMap["home"] = true
+                        }
+                        if (AdminApiHelper.isLive(app)) {
+                            extraUi.haBusy = true
+                            scope.launch {
+                                AdminApiHelper.requestJson(app, "PUT", "/api/home", JSONObject().put("enabled", on))
+                                    .onFailure { err ->
+                                        haEnabled = prevEnabled
+                                        haGeneratedToken = prevToken
+                                        haAskingRotate = prevAsking
+                                        expandedMap["home"] = prevExpanded
+                                        extraUi.haError = err.message?.takeIf { it.isNotBlank() } ?: "Home Assistant 开关没有保存，请重试"
+                                    }
+                                extraUi.haBusy = false
+                            }
                         }
                     }
                 },
@@ -8855,49 +9108,29 @@ FolderSettingCard(
                         text = "换新后旧令牌立即失效，Home Assistant 要重新填写。",
                         confirmLabel = "换新",
                         onConfirm = {
-                            if (!AdminApiHelper.isLive(app)) {
-                                haHasToken = true
-                                haGeneratedToken = "tfha_demo_${(100000..999999).random()}"
-                                haCopied = false
-                                haAskingRotate = false
-                            } else {
-                                scope.launch {
-                                    AdminApiHelper.requestJson(app, "POST", "/api/home/token")
-                                        .onSuccess { obj ->
-                                            haHasToken = true
-                                            haGeneratedToken = obj.optString("token")
-                                            haCopied = false
-                                            haAskingRotate = false
-                                        }
-                                }
-                            }
+                            requestHaToken()
                         },
                         onCancel = { haAskingRotate = false },
                     )
                 } else {
-                    SubActionPill(if (haHasToken) "换新令牌" else "生成令牌", accent = !haHasToken) {
+                    SubActionPill(if (haHasToken) "换新令牌" else "生成令牌", accent = !haHasToken, enabled = !extraUi.haBusy) {
                         if (haHasToken) {
                             haAskingRotate = true
-                        } else if (!AdminApiHelper.isLive(app)) {
-                            haHasToken = true
-                            haGeneratedToken = "tfha_demo_${(100000..999999).random()}"
-                            haCopied = false
                         } else {
-                            scope.launch {
-                                AdminApiHelper.requestJson(app, "POST", "/api/home/token")
-                                    .onSuccess { obj ->
-                                        haHasToken = true
-                                        haGeneratedToken = obj.optString("token")
-                                        haCopied = false
-                                    }
-                            }
+                            requestHaToken()
                         }
                     }
                 }
             }
+            if (!extraUi.haError.isNullOrBlank()) {
+                Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                Text(extraUi.haError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
+            }
+            }
 
                             },
                             SettingDeckTabSpec("hooks", "事件推送", hooks.light) {
+            var hookToggleError by remember { mutableStateOf<String?>(null) }
             val providerNames = mapOf(
                 "dingtalk" to "钉钉",
                 "feishu" to "飞书",
@@ -8965,6 +9198,7 @@ FolderSettingCard(
                                         checked = hook.enabled,
                                         enabled = hook.id != editingHookId && hook.id != extraUi.savingHookId,
                                         onCheckedChange = { on ->
+                                            hookToggleError = null
                                             hookTargets.updateHook(hook.id) { it.copy(enabled = on) }
                                             if (AdminApiHelper.isLive(app)) {
                                                 scope.launch {
@@ -8986,9 +9220,10 @@ FolderSettingCard(
                                                             }
                                                         }
                                                     AdminApiHelper.requestJson(app, "PUT", "/api/hooks/${hook.id}", body)
+                                                        .onSuccess { hookToggleError = null }
                                                         .onFailure { err ->
                                                             hookTargets.updateHook(hook.id) { it.copy(enabled = hook.enabled) }
-                                                            android.widget.Toast.makeText(ctx, err.message ?: "推送开关没有保存", android.widget.Toast.LENGTH_LONG).show()
+                                                            hookToggleError = err.message?.takeIf { it.isNotBlank() } ?: "推送开关没有保存，请重试"
                                                         }
                                                 }
                                             }
@@ -9042,18 +9277,7 @@ FolderSettingCard(
                                     }
                                     if (hook.provider == "generic") {
                                         SubActionPill("换新密钥") {
-                                            if (AdminApiHelper.isLive(app)) {
-                                                scope.launch {
-                                                    AdminApiHelper.requestJson(app, "POST", "/api/hooks/${hook.id}/secret")
-                                                        .onSuccess { res ->
-                                                            val sec = res.optString("secret").ifBlank { res.optString("signing_secret") }
-                                                            hookSecretBanner = if (sec.isNotBlank()) "新签名密钥（仅显示一次）：$sec" else "已轮换签名密钥"
-                                                        }
-                                                        .onFailure { err -> hookSecretBanner = err.message ?: "轮换密钥失败" }
-                                                }
-                                            } else {
-                                                hookSecretBanner = "新签名密钥（演示）：tfhk_demo_${(100000..999999).random()}"
-                                            }
+                                            extraUi.confirmRotateHookId = hook.id
                                         }
                                     }
                                     SubActionPill("删除") {
@@ -9078,12 +9302,48 @@ FolderSettingCard(
                                         onCancel = { confirmDeleteHookId = null },
                                     )
                                 }
+                                if (extraUi.confirmRotateHookId == hook.id) {
+                                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                                    SettingConfirmBox(
+                                        text = "换新后旧密钥立即失效，接收端也要换成新的。",
+                                        confirmLabel = "更换密钥",
+                                        onConfirm = {
+                                            extraUi.confirmRotateHookId = null
+                                            extraUi.hookSecretBannerIsError = false
+                                            if (AdminApiHelper.isLive(app)) {
+                                                scope.launch {
+                                                    AdminApiHelper.requestJson(app, "POST", "/api/hooks/${hook.id}/secret")
+                                                        .onSuccess { res ->
+                                                            val sec = res.optString("secret").ifBlank { res.optString("signing_secret") }
+                                                            extraUi.hookSecretBannerIsError = false
+                                                            hookSecretBanner = if (sec.isNotBlank()) "新签名密钥（仅显示一次）：$sec" else "已轮换签名密钥"
+                                                        }
+                                                        .onFailure { err ->
+                                                            extraUi.hookSecretBannerIsError = true
+                                                            hookSecretBanner = err.message?.takeIf { it.isNotBlank() } ?: "轮换密钥失败"
+                                                        }
+                                                }
+                                            } else {
+                                                hookSecretBanner = "新签名密钥（演示）：tfhk_demo_${(100000..999999).random()}"
+                                            }
+                                        },
+                                        onCancel = { extraUi.confirmRotateHookId = null },
+                                    )
+                                }
                             }
                         }
                     }
+                    if (!hookToggleError.isNullOrBlank()) {
+                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                        Text(hookToggleError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
+                    }
                     if (!hookSecretBanner.isNullOrBlank()) {
                         Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                        Text(hookSecretBanner.orEmpty(), color = palette.stone, fontSize = DesignTokens.TypeSize.micro)
+                        Text(
+                            hookSecretBanner.orEmpty(),
+                            color = if (extraUi.hookSecretBannerIsError) palette.bad else palette.stone,
+                            fontSize = DesignTokens.TypeSize.micro,
+                        )
                     }
                     Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
                 }
@@ -9440,6 +9700,7 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
                 ?: if (limitMb <= 0) "不限" else "上限 ${if (limitMb >= 1024) "${limitMb / 1024} GB" else "$limitMb MB"}"
             val scaleMb = maxOf(limitMb.coerceAtLeast(0), totalUsedMb, 1).toFloat()
 
+            Box(modifier = Modifier.fillMaxWidth().bringIntoViewRequester(extraUi.storageBring)) {
             SettingAccordionCard(
                 title = "缓存与空间",
                 says = spaceSays,
@@ -9639,7 +9900,7 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
                     if (storageSongsCanCache) {
                         SettingSegmentedRow(
                             title = "听过的歌放哪",
-                            subtitle = "切换后后台自动迁移已有缓存",
+                            subtitle = "换地方后，原来存的歌会删掉，再听到时重新存。",
                             options = listOf("数据目录", "缓存目录"),
                             selected = if (storageSongsPlace == "cache") "缓存目录" else "数据目录",
                             onSelect = { sel ->
@@ -9670,7 +9931,7 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
                         Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
                         SettingSegmentedRow(
                             title = "转码的文件放哪",
-                            subtitle = "切换后转码产物写入对应磁盘",
+                            subtitle = "换地方后，原来转好的会删掉，用到时再转。",
                             options = listOf("数据目录", "缓存目录"),
                             selected = if (storageTranscodePlace == "cache") "缓存目录" else "数据目录",
                             onSelect = { sel ->
@@ -9860,6 +10121,7 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
                         fontSize = DesignTokens.TypeSize.micro,
                     )
                 }
+            }
             }
 
                             },
@@ -11331,7 +11593,9 @@ private fun LibraryServerSettingCard(
     byKey: Boolean,
     confirmUnlink: Boolean,
     unlinking: Boolean = false,
+    connecting: Boolean = false,
     notice: String?,
+    noticeIsError: Boolean = false,
     expanded: Boolean,
     onToggleExpand: () -> Unit,
     onUrlChange: (String) -> Unit,
@@ -11400,8 +11664,13 @@ private fun LibraryServerSettingCard(
             SubPasswordField(label = if (byKey) "API 密钥" else "密码", value = secret, onValueChange = onSecretChange)
             Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
             Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                SubActionPill("连接", accent = true, onClick = onConnect)
-                SubActionPill("取消", onClick = onCancelForm)
+                SubActionPill(
+                    label = if (connecting) "正在连接…" else "连接",
+                    accent = true,
+                    enabled = !connecting,
+                    onClick = onConnect,
+                )
+                SubActionPill("取消", enabled = !connecting, onClick = onCancelForm)
             }
             Spacer(Modifier.height(6.dp))
             Text(
@@ -11442,7 +11711,7 @@ private fun LibraryServerSettingCard(
         }
         if (!notice.isNullOrBlank()) {
             Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-            Text(notice, color = palette.teal, fontSize = DesignTokens.TypeSize.micro)
+            Text(notice, color = if (noticeIsError) palette.bad else palette.teal, fontSize = DesignTokens.TypeSize.micro)
         }
     }
 }

@@ -61,13 +61,14 @@ internal fun PlaybackSnapshot.canMoveFrom(output: OutputTarget, live: LiveSnapsh
     }
 }
 
+/** 不能拖的原因，同网页 `Home.tsx` 传给 Progress 的：能拖时缓冲中也能拖。本机没就绪前先当能拖，电视没报就当不能。 */
 internal fun seekBlockReason(kind: OutputKind, waiting: Boolean, duration: Long, seekable: Boolean?): String? {
     val tv = kind == OutputKind.Tv || kind == OutputKind.Cast
     return when {
-        waiting -> if (tv) "电视正在缓冲，稍候即可拖动" else "正在缓冲，稍候即可拖动"
-        seekable != false && duration > 0L -> null
-        tv -> "电视当前暂不支持拖动进度"
+        duration > 0L && (seekable ?: (kind == OutputKind.Local)) -> null
+        tv -> if (waiting) "电视正在缓冲，稍候即可拖动" else "电视当前暂不支持拖动进度"
         kind == OutputKind.XiaoAi -> "这首歌在音箱上暂不支持拖动进度"
+        waiting && seekable != false -> "正在缓冲，稍候即可拖动"
         else -> "当前音频流不支持拖动进度"
     }
 }

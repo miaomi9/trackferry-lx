@@ -77,6 +77,9 @@ import com.trackferry.nativeapp.data.inLibrary
 import com.trackferry.nativeapp.network.AdminApiException
 import com.trackferry.nativeapp.network.LiveFlow
 import com.trackferry.nativeapp.network.LiveSnapshot
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -1835,6 +1838,8 @@ private fun SpeakerQueueSheetContent(
     var total by remember(deviceId) { mutableIntStateOf(playback.remoteQueueCount) }
     var left by remember(deviceId) { mutableIntStateOf(0) }
     var busyKey by remember(deviceId) { mutableStateOf("") }
+    var sending by remember(deviceId) { mutableStateOf(false) }
+    var keepError by remember(deviceId) { mutableStateOf(false) }
     val wishes = remember(deviceId) { mutableStateListOf<RemoteQueueRow>() }
     val songs = remember(deviceId) { mutableStateListOf<RemoteQueueRow>() }
 
@@ -1875,52 +1880,61 @@ private fun SpeakerQueueSheetContent(
 
     // 首次、切歌或修改后重读已展开的部分。新一轮刷新会取消旧请求。
     LaunchedEffect(deviceId, playback.currentTrack?.id, refresh) {
+        val round = refresh
         loading = true
         errorMsg = null
         moreError = null
-        try {
-            playbackResult {
-                val baseUrl = app.activeBaseUrl()
-                var root = page(0)
-                val next = parseRows(root.optJSONArray("songs"), baseUrl).toMutableList()
-                while (root.optInt("left") > 0 && next.size < songs.size) {
-                    val extra = page(next.size)
-                    val rows = parseRows(extra.optJSONArray("songs"), baseUrl)
-                    if (rows.isEmpty()) break
-                    next.addAll(rows)
-                    root = extra
-                }
-                listName = if (root.optBoolean("aside")) "" else root.optString("list")
-                about = ListAbout.from(root)
-                total = root.optInt("total")
-                left = root.optInt("left")
-                modeLabel = when (root.optString("mode")) {
-                    "order" -> "顺序播放"
-                    "loop" -> "顺序循环"
-                    "one" -> "单曲循环"
-                    "shuffle" -> "随机播放"
-                    else -> playback.playMode.label
-                }
-                wishes.clear()
-                wishes.addAll(parseRows(root.optJSONArray("wishes"), baseUrl))
-                songs.clear()
-                songs.addAll(next)
-            }.onFailure { errorMsg = it.message ?: "读取播放列表失败" }
-        } finally { loading = false }
+        val result = playbackResult {
+            val baseUrl = app.activeBaseUrl()
+            var root = page(0)
+            val next = parseRows(root.optJSONArray("songs"), baseUrl).toMutableList()
+            while (root.optInt("left") > 0 && next.size < songs.size) {
+                val extra = page(next.size)
+                val rows = parseRows(extra.optJSONArray("songs"), baseUrl)
+                if (rows.isEmpty()) break
+                next.addAll(rows)
+                root = extra
+            }
+            listName = if (root.optBoolean("aside")) "" else root.optString("list")
+            about = ListAbout.from(root)
+            total = root.optInt("total")
+            left = root.optInt("left")
+            modeLabel = when (root.optString("mode")) {
+                "order" -> "顺序播放"
+                "loop" -> "顺序循环"
+                "one" -> "单曲循环"
+                "shuffle" -> "随机播放"
+                else -> playback.playMode.label
+            }
+            wishes.clear()
+            wishes.addAll(parseRows(root.optJSONArray("wishes"), baseUrl))
+            songs.clear()
+            songs.addAll(next)
+        }.onFailure { errorMsg = it.message ?: "读取播放列表失败" }
+        if (round != refresh) return@LaunchedEffect // 又要重读了，由那一轮收尾
+        loading = false
+        if (!sending) busyKey = ""
+        // 这次操作自己的失败留到再下一次刷新
+        if (result.isSuccess) {
+            if (!keepError) actionError = null
+            keepError = false
+        }
     }
 
     fun sendQueueAction(rowKey: String, body: JSONObject) {
         if (busyKey.isNotEmpty() || loading) return
         busyKey = rowKey
+        sending = true
         actionError = null
+        keepError = false
         scope.launch {
-            try {
-                val failure = playbackResult { AdminApiHelper.requestJson(app, "POST", path, body).getOrThrow() }.exceptionOrNull()
-                actionError = if ((failure as? AdminApiException)?.errorCode == "moved") "列表刚刚变了，已经刷新"
-                    else failure?.message
-                loading = true
-                refresh++
-            } finally { busyKey = "" }
+            val failure = playbackResult { AdminApiHelper.requestJson(app, "POST", path, body).getOrThrow() }.exceptionOrNull()
+            actionError = if ((failure as? AdminApiException)?.errorCode == "moved") "列表刚刚变了，已经刷新"
+                else failure?.let { it.message ?: "队列操作失败" }
+            keepError = failure != null
+            sending = false
+            loading = true
+            refresh++ // 转圈到这轮刷新完
         }
     }
 
@@ -2105,7 +2119,8 @@ internal fun PlayHistoryEntry.replayTrack(): Track {
     return Track(
         id = localId?.toString() ?: "online:$key", title = title, artist = artist, artistId = "",
         album = album, albumId = "", durationMs = 0L, coverUrl = coverUrl, artwork = artwork,
-        sourcePlatform = sourceLabel, sourceKey = if (localId != null) "library" else key.substringBefore(':', "online"),
+        sourcePlatform = sourceLabel, sourceKey = if (localId != null) "library"
+            else SourceCatalog.sourceKeyOf(key, sourceKey.takeUnless { it == "library" || isNative || isFavoriteCmd }),
     )
 }
 
@@ -2163,12 +2178,13 @@ internal fun HistorySheetContent(
         }
     }
 
-    suspend fun loadOlder(app: TrackFerryApp) {
+    /** older 接着往前翻一页；否则取最新一页按编号合并，已翻出的旧页和翻到哪都不动。 */
+    suspend fun load(app: TrackFerryApp, older: Boolean) {
         check(isLive) { "暂时连不上服务器" }
         val baseUrl = app.activeBaseUrl()
         val parsed = mutableListOf<PlayHistoryEntry>()
         val cmdRunByCmdId = state.runs
-        if (state.before == 0L) {
+        if (!older) {
             val runs = AdminApiHelper.requestJson(app, "GET", "/api/takeover/runs?limit=200")
                 .getOrThrow().optJSONArray("runs") ?: JSONArray()
             for (i in 0 until runs.length()) {
@@ -2218,7 +2234,7 @@ internal fun HistorySheetContent(
                 )
             }
         }
-        val cursor = if (state.before > 0L) "&before=${state.before}" else ""
+        val cursor = if (older) "&before=${state.before}" else ""
         val response = AdminApiHelper.requestJson(app, "GET", "/api/commands?limit=$HISTORY_PAGE$cursor").getOrThrow()
         val cmds = if (response.isNull("commands") && response.has("commands")) JSONArray() else response.getJSONArray("commands")
         for (i in 0 until cmds.length()) {
@@ -2288,9 +2304,11 @@ internal fun HistorySheetContent(
             )
         }
         val next = cmds.optJSONObject(cmds.length() - 1)?.optLong("id") ?: 0L
-        state.more = cmds.length() == HISTORY_PAGE && next > 0 && (state.before == 0L || next < state.before)
-        state.before = next
-        state.entries = (state.entries + parsed).distinctBy { it.id }.sortedByDescending { it.playedAtMs }
+        if (older || state.before == 0L) {
+            state.more = cmds.length() == HISTORY_PAGE && next > 0 && (state.before == 0L || next < state.before)
+            state.before = next
+        }
+        state.entries = (parsed + state.entries).distinctBy { it.id }.sortedByDescending { it.playedAtMs }
     }
 
     val effectiveHistory = if (remote) state.entries else history
@@ -2331,8 +2349,22 @@ internal fun HistorySheetContent(
     val needMore = historyNeedsMore(filteredHistory.size, page, more)
     val loading = needMore && state.error == null
     LaunchedEffect(loading, state.before, isLive) {
-        if (loading && app != null) playbackResult { loadOlder(app) }
+        if (loading && state.before > 0L && app != null) playbackResult { load(app, older = true) }
             .onFailure { state.error = it.message ?: "读取点歌记录失败" }
+    }
+    // 同网页 Home：开着时每 8 秒、实时流有变化时重读最新一页，断网恢复也靠它；退到后台就停。
+    val owner = LocalLifecycleOwner.current
+    var retry by remember { mutableIntStateOf(0) }
+    val beat = liveSnapshot.flows.lastOrNull { it.kind != "try" }?.let { listOf(it.id, it.title, it.outcome, it.phase, it.done) }
+    LaunchedEffect(owner, remote, isLive, beat, retry) {
+        if (remote) owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                playbackResult { load(app!!, older = false) }
+                    .onSuccess { state.error = null }
+                    .onFailure { state.error = it.message ?: "读取点歌记录失败" }
+                delay(8_000L)
+            }
+        }
     }
     val pageSize = HISTORY_ROWS
     val totalPages = ((filteredHistory.size + pageSize - 1) / pageSize).coerceAtLeast(1)
@@ -2481,7 +2513,7 @@ internal fun HistorySheetContent(
 
         state.error?.let { error ->
             Text(error, color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
-            SheetEndAction("再试一次") { state.error = null }
+            SheetEndAction("再试一次") { state.error = null; retry++ }
         }
         if (filteredHistory.isEmpty()) {
             if (loading) LoadingState("正在翻更早的记录")

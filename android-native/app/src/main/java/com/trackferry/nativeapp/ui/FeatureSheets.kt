@@ -53,7 +53,11 @@ import com.trackferry.nativeapp.design.TfIcon
 import com.trackferry.nativeapp.design.TfVectorIcon
 import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.network.AdminApiHelper
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -462,10 +466,12 @@ internal fun LyricsPickerDialog(
     var selectedId by remember { mutableStateOf("auto") }
     var filter by remember { mutableStateOf("all") }
     var candidates by remember { mutableStateOf<List<NativeLyricCandidate>>(emptyList()) }
+    var search by remember { mutableStateOf<Job?>(null) }
     val shortTitle = track.title.trim()
 
     fun fetchCandidates(customQuery: String? = null) {
-        scope.launch {
+        search?.cancel()
+        search = scope.launch {
             loading = true
             errorMsg = ""
             val qParam = customQuery?.trim().orEmpty()
@@ -511,12 +517,32 @@ internal fun LyricsPickerDialog(
                         }
                     }
                 }
-                .onFailure { err -> errorMsg = err.message ?: "候选歌词加载失败" }
+                .onFailure { err ->
+                    candidates = emptyList()
+                    errorMsg = err.message ?: "候选歌词加载失败"
+                }
             loading = false
         }
     }
 
     LaunchedEffect(track.id) { fetchCandidates(null) }
+
+    // 点了就存到底，弹窗关掉也不取消；结果落到打开弹窗时的这首歌。
+    fun save(id: String, failed: String, request: suspend () -> Result<com.trackferry.nativeapp.network.LyricsPayload>) {
+        savingId = id
+        errorMsg = ""
+        scope.launch(NonCancellable, CoroutineStart.UNDISPATCHED) {
+            request().onSuccess {
+                onApplied(it)
+                if (scope.isActive) onDismiss()
+            }.onFailure { err ->
+                val message = err.message ?: failed
+                if (scope.isActive) errorMsg = message
+                else app?.playbackStore?.setErrorMessage("《${track.title}》$failed：$message")
+            }
+            savingId = ""
+        }
+    }
 
     val builtinCount = candidates.count { it.origin == "builtin" }
     val onlineCount = candidates.count { it.origin != "builtin" }
@@ -594,7 +620,7 @@ internal fun LyricsPickerDialog(
                 if (loading) {
                     Text("正在检索内置与在线歌词候选…", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
                 } else if (shown.isEmpty()) {
-                    Text(
+                    if (errorMsg.isBlank()) Text(
                         text = if (filter == "builtin") "这首歌暂无内置歌词，可切到「网络」选用在线匹配。" else "没有找到匹配歌词，试试换个关键词重搜。",
                         color = palette.ink3,
                         fontSize = DesignTokens.TypeSize.caption,
@@ -612,9 +638,7 @@ internal fun LyricsPickerDialog(
                             val isExp = expandedId == c.id
                             val cardShape = RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp)
                             val applyCandidate: () -> Unit = {
-                                scope.launch {
-                                    savingId = c.id
-                                    errorMsg = ""
+                                save(c.id, "切换歌词失败") {
                                     val result = if (numericId != null) {
                                         val body = JSONObject()
                                             .put("mode", if (c.origin == "builtin") "builtin" else "online")
@@ -630,17 +654,12 @@ internal fun LyricsPickerDialog(
                                             .put("lyrics", c.lyrics)
                                         AdminApiHelper.requestJson(app, "PUT", "/api/client/v1/online/lyrics/choice", body)
                                     }
-                                    result.onSuccess { res ->
-                                        onApplied(com.trackferry.nativeapp.network.LyricsPayload(
+                                    result.map { res ->
+                                        com.trackferry.nativeapp.network.LyricsPayload(
                                             lrc = res.optString("lyrics", c.lyrics), from = res.optString("from", c.source),
                                             choice = res.optString("choice", c.id), origin = res.optString("origin", c.origin),
-                                        ))
-                                        onDismiss()
-                                    }.onFailure { err ->
-                                        if (err is kotlinx.coroutines.CancellationException) throw err
-                                        errorMsg = err.message ?: "切换歌词失败"
+                                        )
                                     }
-                                    savingId = ""
                                 }
                             }
                             Column(
@@ -768,21 +787,13 @@ internal fun LyricsPickerDialog(
                             small = true,
                             enabled = savingId.isBlank(),
                             onClick = {
-                                scope.launch {
-                                    savingId = "auto"
+                                save("auto", "恢复自动匹配失败") {
                                     AdminApiHelper.requestJson(
                                         app,
                                         "PUT",
                                         "/api/client/v1/tracks/$numericId/lyrics/choice",
                                         JSONObject().put("mode", "auto"),
-                                    ).onSuccess { res ->
-                                        onApplied(com.trackferry.nativeapp.network.ClientApiService.parseLyricsJson(res.toString()))
-                                        onDismiss()
-                                    }.onFailure { err ->
-                                        if (err is kotlinx.coroutines.CancellationException) throw err
-                                        errorMsg = err.message ?: "恢复自动匹配失败"
-                                    }
-                                    savingId = ""
+                                    ).mapCatching { com.trackferry.nativeapp.network.ClientApiService.parseLyricsJson(it.toString()) }
                                 }
                             },
                         )

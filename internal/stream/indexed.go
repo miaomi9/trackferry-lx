@@ -81,7 +81,12 @@ func (s *Server) index(ctx context.Context, key string, it *item) {
 		if x.head == nil {
 			return
 		}
-		if _, size, err := it.peek(ctx, 0, 4); err == nil && size != x.size {
+		if it.media != nil {
+			if it.media.Size != x.size {
+				s.indexes.drop(key, x)
+				continue
+			}
+		} else if _, size, err := it.peek(ctx, 0, 4); err == nil && size != x.size {
 			s.indexes.drop(key, x) // the file has changed
 			continue
 		}
@@ -93,6 +98,26 @@ func (s *Server) index(ctx context.Context, key string, it *item) {
 // flacIndex returns what stands before the frames of a FLAC file in an MP4, and where its
 // frames and the file end.
 func flacIndex(ctx context.Context, it *item) (head []byte, off, size int64, err error) {
+	if it.media != nil && it.media.FLACLayout != nil {
+		layout, err := it.media.FLACLayout(ctx)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		if len(layout.StreamInfo) != 34 || len(layout.Sizes) == 0 || len(layout.Sizes) != len(layout.Samples) {
+			return nil, 0, 0, ErrNoSeek
+		}
+		starts := make([]int64, len(layout.Sizes))
+		times := make([]int64, len(layout.Sizes))
+		var pos, sample int64
+		for i := range layout.Sizes {
+			starts[i] = pos
+			times[i] = sample
+			pos += layout.Sizes[i]
+			sample += layout.Samples[i]
+		}
+		lastLen := layout.Samples[len(layout.Samples)-1]
+		return mp4Head(layout.StreamInfo, starts, times, lastLen, pos), layout.AudioStart, layout.AudioStart + pos, nil
+	}
 	first, size, err := it.peek(ctx, 0, 64<<10)
 	if err != nil {
 		return nil, 0, 0, err

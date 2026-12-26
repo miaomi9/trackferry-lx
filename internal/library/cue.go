@@ -254,6 +254,9 @@ func (l *Library) Media(rel string) *media.Representation {
 	if t.Cue.Local != nil {
 		m.Local = true
 		m.Open = func(ctx context.Context) (media.Reader, error) { return l.openLocalCue(ctx, t) }
+		if t.Cue.Local.FLAC != nil {
+			m.FLACLayout = func(ctx context.Context) (*media.FLACLayout, error) { return l.localFLACLayout(ctx, t) }
+		}
 		return m
 	}
 	if srv := l.ServerOf(rel); srv == nil || !srv.Ready() || l.CueCache == nil || l.CueCache.NeedsCheck(t.Cue) || l.CueCache.Scope() != t.Cue.Source.Scope {

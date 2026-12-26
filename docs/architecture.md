@@ -82,7 +82,7 @@ Go 单进程：对话轮询、路由、接管、音频服务和管理接口都�
 
 ### 飞牛分轨
 
-音乐文件夹扫描在已读取的目录项中发现外置 CUE 后才分组。internal/cue 按 FILE 校验时间轴。internal/library/local_cue.go 生成独立单曲，真实位置保存在 tracks.cue 的 Local 中，虚拟路径只用作身份。cue_assets 按目录作用域保存母文件指纹和成员顺序。internal/store/local_cue.go 在同一事务中更新曲目、变更记录、收藏及歌单。旧整轨的数字编号交给首轨。WAV 通过独立文件头和 data 块内的采样区间提供随机读取。
+音乐文件夹扫描在已读取的目录项中发现外置 CUE 后才分组。internal/cue 按 FILE 校验时间轴。internal/library/local_cue.go 生成独立单曲，真实位置保存在 tracks.cue 的 Local 中，虚拟路径只用作身份。cue_assets 按目录作用域保存母文件指纹、成员顺序和 FLAC 紧凑帧索引。internal/store/local_cue.go 在同一事务中更新曲目、变更记录、收藏及歌单。旧整轨的数字编号交给首轨。WAV 通过独立文件头和 data 块内的采样区间提供随机读取；FLAC 复用持久化帧索引按需读取中间原帧并仅重建首尾边界帧，同时直接提供 WebKit MP4 封装所需的帧表。
 
 飞牛列表中带 `isCue` 的歌按 GUID 保留身份。普通歌先发布，`internal/library/cue.go` 在后台逐首核对，分批更新索引。重启后通过启动同步继续核验。已通过的歌曲在 `tracks.cue` 记录整轨规格、账号范围、缓存标识、音频摘要和缺尾时长。起点无效或时长不符的来源摘要保存在 `cue_rejections`，临时错误留到下次同步重试。
 

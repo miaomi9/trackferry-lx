@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	mediaflac "trackferry/internal/media/flac"
 	"trackferry/internal/store"
 )
 
@@ -261,5 +262,224 @@ func TestLocalCueExtraFolderAndIsolation(t *testing.T) {
 	wantStart := 44 + rows[0].Cue.Local.Start*2
 	if !bytes.Equal(joined, wav[wantStart:]) {
 		t.Fatal("pregap tracks pcm mismatch")
+	}
+}
+
+// buildValidFLAC 用纯 Go 生成带有效 CRC-8/CRC-16、非零 MD5 和可选内嵌封面的真实 FLAC 文件。
+func buildValidFLAC(rate, channels, bps, frameSize, frames int, pic []byte) ([]byte, [][]int64) {
+	total := frameSize * frames
+	pcm := make([][]int64, channels)
+	for ch := range channels {
+		pcm[ch] = make([]int64, total)
+		for i := range total {
+			pcm[ch][i] = int64(((i*29 + ch*131) % 6000) - 3000)
+		}
+	}
+	// STREAMINFO (34 bytes)
+	info := make([]byte, 34)
+	binary.BigEndian.PutUint16(info[0:2], uint16(frameSize))
+	binary.BigEndian.PutUint16(info[2:4], uint16(frameSize))
+	v := (uint64(rate) << 44) | (uint64(channels-1) << 41) | (uint64(bps-1) << 36) | uint64(total)
+	binary.BigEndian.PutUint64(info[10:18], v)
+	info[18], info[33] = 0x12, 0x34 // 非零 MD5
+
+	out := append([]byte("fLaC"), 0, 0, 0, 34)
+	if len(pic) == 0 {
+		out[4] |= 0x80
+	}
+	out = append(out, info...)
+	if len(pic) > 0 {
+		// PICTURE block (type 6, last=true)
+		var pb []byte
+		pb = binary.BigEndian.AppendUint32(pb, 3)
+		pb = binary.BigEndian.AppendUint32(pb, uint32(len("image/jpeg")))
+		pb = append(pb, "image/jpeg"...)
+		pb = binary.BigEndian.AppendUint32(pb, 0)
+		pb = binary.BigEndian.AppendUint32(pb, 1)
+		pb = binary.BigEndian.AppendUint32(pb, 1)
+		pb = binary.BigEndian.AppendUint32(pb, 24)
+		pb = binary.BigEndian.AppendUint32(pb, 0)
+		pb = binary.BigEndian.AppendUint32(pb, uint32(len(pic)))
+		pb = append(pb, pic...)
+		n := len(pb)
+		out = append(out, 0x80|6, byte(n>>16), byte(n>>8), byte(n))
+		out = append(out, pb...)
+	}
+
+	crc8 := func(b []byte) byte {
+		var c byte
+		for _, x := range b {
+			c ^= x
+			for range 8 {
+				if c&0x80 != 0 {
+					c = (c << 1) ^ 0x07
+				} else {
+					c <<= 1
+				}
+			}
+		}
+		return c
+	}
+	crc16 := func(b []byte) uint16 {
+		var c uint16
+		for _, x := range b {
+			c ^= uint16(x) << 8
+			for range 8 {
+				if c&0x8000 != 0 {
+					c = (c << 1) ^ 0x8005
+				} else {
+					c <<= 1
+				}
+			}
+		}
+		return c
+	}
+	utf8Int := func(n int64) []byte {
+		switch {
+		case n < 0x80:
+			return []byte{byte(n)}
+		case n < 0x800:
+			return []byte{byte(0xC0 | (n >> 6)), byte(0x80 | (n & 0x3F))}
+		default:
+			return []byte{byte(0xE0 | (n >> 12)), byte(0x80 | ((n >> 6) & 0x3F)), byte(0x80 | (n & 0x3F))}
+		}
+	}
+	for fi := range frames {
+		// 固定块长 frameSize=1024 -> bsCode=10；rate=8000 -> srCode=4；channels=2 -> chAssign=1；bps=16 -> ssCode=4
+		hdr := []byte{0xFF, 0xF8, (10 << 4) | 4, (byte(channels-1) << 4) | (4 << 1)}
+		hdr = append(hdr, utf8Int(int64(fi))...)
+		hdr = append(hdr, crc8(hdr))
+		frame := append([]byte{}, hdr...)
+		for ch := range channels {
+			frame = append(frame, 0x02) // VERBATIM
+			base := fi * frameSize
+			for i := range frameSize {
+				frame = binary.BigEndian.AppendUint16(frame, uint16(int16(pcm[ch][base+i])))
+			}
+		}
+		frame = binary.BigEndian.AppendUint16(frame, crc16(frame))
+		out = append(out, frame...)
+	}
+	return out, pcm
+}
+
+func TestLocalCueFLACLifecycle(t *testing.T) {
+	ctx := t.Context()
+	// 8000 Hz * 3 秒 = 24000 采样（24 帧 * 1024 = 24576 采样，3.072 秒），切点 00:01:10 落在第 9 帧中间。
+	pic := picture(4, 4)
+	rawFLAC, origPCM := buildValidFLAC(8000, 2, 16, 1024, 24, pic)
+	flacSheet := "TITLE 静夜\nPERFORMER 远山\nREM DATE 2025\nFILE disc.wav WAVE\nTRACK 01 AUDIO\nTITLE 初雪\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE 晨光\nINDEX 00 00:01:05\nINDEX 01 00:01:10\nTRACK 03 AUDIO\nTITLE 归途\nINDEX 01 00:02:15\n"
+
+	l, d := newLib(t, map[string][]byte{"A/disc.flac": rawFLAC})
+	scan(t, l, 1)
+	whole, _ := l.ByPath("A/disc.flac")
+	pl, _ := l.st.CreateList(ctx, "FLAC歌单")
+	if _, err := l.st.AddListItems(ctx, pl.ID, []store.ListItem{{Ref: "lib:" + whole.ListPath()}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 放入扩展名写成 .wav 的外置 .cue，自动匹配同名 disc.flac 并拆成 3 首。
+	put(t, d, "A/album.cue", []byte(flacSheet))
+	scan(t, l, 3)
+
+	one, ok := l.Track(whole.ID)
+	if !ok || one.Title != "初雪" || one.Format != "flac" || one.Cue == nil || one.Cue.Local == nil || one.Cue.Local.FLAC == nil {
+		t.Fatalf("first track: %+v", one)
+	}
+	// 内嵌封面应正常可读。
+	if one.Cover != localCoverID("A/disc.flac") {
+		t.Fatalf("cover = %q", one.Cover)
+	}
+	if mime, data, err := l.Cover(one.Cover); err != nil || mime != "image/jpeg" || len(data) == 0 {
+		t.Fatalf("read embedded cover: %q len=%d err=%v", mime, len(data), err)
+	}
+	// 清空内存帧索引缓存，模拟重启后冷启动按需从 SQLite cue_assets.frames 加载并读取末曲。
+	l.flacCache = flacIndexCache{}
+
+	// 全部 3 首单曲读取解码并拼接，必须与原 FLAC 逐采样一致！
+	rows := l.index().rows
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d", len(rows))
+	}
+	joined := make([][]int64, 2)
+	for _, r := range rows {
+		m := l.Media(r.Path)
+		if m == nil || m.FLACLayout == nil {
+			t.Fatalf("missing media/layout for %+v", r)
+		}
+		rd, err := m.Open(ctx)
+		if err != nil {
+			t.Fatalf("open %s: %v", r.Title, err)
+		}
+		b, err := io.ReadAll(m.View(rd, nil, 0))
+		rd.Close()
+		if err != nil || int64(len(b)) != r.Size {
+			t.Fatalf("read %s: len=%d want=%d err=%v", r.Title, len(b), r.Size, err)
+		}
+		_, subPCM, err := mediaflac.DecodeAll(bytes.NewReader(b), int64(len(b)))
+		if err != nil {
+			t.Fatalf("decode %s: %v", r.Title, err)
+		}
+		for ch := range 2 {
+			joined[ch] = append(joined[ch], subPCM[ch]...)
+		}
+	}
+	for ch := range 2 {
+		if len(joined[ch]) != len(origPCM[ch]) {
+			t.Fatalf("ch %d len=%d want=%d", ch, len(joined[ch]), len(origPCM[ch]))
+		}
+		for i := range origPCM[ch] {
+			if joined[ch][i] != origPCM[ch][i] {
+				t.Fatalf("ch %d sample %d: got=%d want=%d", ch, i, joined[ch][i], origPCM[ch][i])
+			}
+		}
+	}
+
+	// 歌单展开为 3 首且保持曲序。
+	items, err := l.st.ListItems(ctx, pl.ID)
+	if err != nil || len(items) != 3 || items[0].Title != "初雪" || items[1].Title != "晨光" || items[2].Title != "归途" {
+		t.Fatalf("playlist items: %+v %v", items, err)
+	}
+
+	// 未变动重扫不重写。
+	scan(t, l, 3)
+	if l.Status().Last.Added != 0 {
+		t.Fatalf("unchanged flac rewritten: added=%d", l.Status().Last.Added)
+	}
+
+	// 挪动整个目录并微调第 2 首切点与歌名：ID 保持不变，版本号变化，且复用已存帧索引。
+	two := rows[1]
+	if err := os.Rename(filepath.Join(d, "A"), filepath.Join(d, "B")); err != nil {
+		t.Fatal(err)
+	}
+	edited := strings.ReplaceAll(strings.ReplaceAll(flacSheet, "晨光", "微光"), "00:01:10", "00:01:12")
+	put(t, d, "B/album.cue", []byte(edited))
+	scan(t, l, 3)
+	movedTwo, ok := l.Track(two.ID)
+	if !ok || movedTwo.Title != "微光" || movedTwo.Path != two.Path || movedTwo.Cue.Version == two.Cue.Version {
+		t.Fatalf("moved/edited track2: %+v", movedTwo)
+	}
+
+	// 删除 CUE 后退回整轨一首，旧首轨 ID 保留。
+	if err := os.Remove(filepath.Join(d, "B/album.cue")); err != nil {
+		t.Fatal(err)
+	}
+	scan(t, l, 1)
+	if back, ok := l.Track(whole.ID); !ok || back.Path != "B/disc.flac" || back.Cue != nil {
+		t.Fatalf("restored whole flac: %+v", back)
+	}
+
+	// 损坏的 FLAC（尾字节 CRC-16 错误）与越界 CUE 均不拆，保留整轨并写清原因。
+	badFLAC := bytes.Clone(rawFLAC)
+	badFLAC[len(badFLAC)-1] ^= 0xFF
+	lBad, _ := newLib(t, map[string][]byte{
+		"Bad/disc.flac": badFLAC,
+		"Bad/disc.cue":  []byte(flacSheet),
+		"OOB/disc.flac": rawFLAC,
+		"OOB/disc.cue":  []byte(strings.ReplaceAll(flacSheet, "00:02:15", "37:12:00")),
+	})
+	scan(t, lBad, 2)
+	if lBad.Status().Last.Skipped < 2 || !strings.Contains(fmt.Sprint(lBad.Status().Last.SkippedBy), "37:12") {
+		t.Fatalf("expected bad flac + oob cue warnings: %+v", lBad.Status().Last)
 	}
 }

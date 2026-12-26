@@ -20,10 +20,18 @@ type Cue struct {
 	Local     *Local `json:"Local,omitempty"`
 }
 
+// FLACTags keeps only the extra CUE metadata needed to rebuild VORBIS_COMMENT.
+type FLACTags struct {
+	AlbumArtist string `json:"AlbumArtist,omitempty"`
+	Date        string `json:"Date,omitempty"`
+	Genre       string `json:"Genre,omitempty"`
+}
+
 // Local describes only a sample interval. The frame index belongs to the album.
 type Local struct {
 	Path                       string
 	Size, Modified, Start, End int64
-	WAV                        *WAV
+	WAV                        *WAV      `json:"WAV,omitempty"`
+	FLAC                       *FLACTags `json:"FLAC,omitempty"`
 	Sheet                      string
 }

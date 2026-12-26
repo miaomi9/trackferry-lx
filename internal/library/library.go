@@ -164,6 +164,8 @@ type Library struct {
 	thumbs      string // where small covers are kept
 	thumbsGrew  func()
 	thumbWrites atomic.Int64
+
+	flacCache flacIndexCache // 仅在打开本地 FLAC 分轨时按需填充，无 CUE 曲库不占内存
 }
 
 // New returns a Library over dir. Call Run to load the index and keep it fresh.

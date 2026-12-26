@@ -15,15 +15,24 @@ type Reader interface {
 	io.Closer
 }
 
+// FLACLayout describes a FLAC track's output frames so WebKit MP4 wrapping needs no rescan.
+type FLACLayout struct {
+	StreamInfo []byte
+	AudioStart int64
+	Sizes      []int64
+	Samples    []int64
+}
+
 // Representation is immutable. Open must reopen this exact version or fail.
 // All offsets, including those used for indexing and resume, are song-relative.
 type Representation struct {
-	Local    bool
-	Format   string
-	Size     int64
-	Duration time.Duration
-	Version  string
-	Open     func(context.Context) (Reader, error)
+	Local      bool
+	Format     string
+	Size       int64
+	Duration   time.Duration
+	Version    string
+	Open       func(context.Context) (Reader, error)
+	FLACLayout func(context.Context) (*FLACLayout, error)
 }
 
 // View bounds reads to the track. For resume and indexed playback a new

@@ -16,14 +16,72 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"trackferry/internal/audio"
 	"trackferry/internal/cue"
 	"trackferry/internal/media"
+	mediaflac "trackferry/internal/media/flac"
 	"trackferry/internal/names"
 	"trackferry/internal/store"
 )
+
+const maxFLACIndexCache = 16
+
+type flacIndexEntry struct {
+	idx *mediaflac.Index
+	at  time.Time
+}
+
+type flacIndexCache struct {
+	mu sync.Mutex
+	m  map[string]*flacIndexEntry
+}
+
+func (c *flacIndexCache) get(id string) *mediaflac.Index {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.m[id]; e != nil {
+		e.at = time.Now()
+		return e.idx
+	}
+	return nil
+}
+
+func (c *flacIndexCache) put(id string, idx *mediaflac.Index) {
+	if id == "" || idx == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil {
+		c.m = make(map[string]*flacIndexEntry, 4)
+	}
+	c.m[id] = &flacIndexEntry{idx: idx, at: time.Now()}
+	for len(c.m) > maxFLACIndexCache {
+		oldKey := ""
+		for k, v := range c.m {
+			if oldKey == "" || v.at.Before(c.m[oldKey].at) {
+				oldKey = k
+			}
+		}
+		delete(c.m, oldKey)
+	}
+}
+
+func flacTagsOf(t store.TrackRow, albumArtist, date, genre string) mediaflac.Tags {
+	return mediaflac.Tags{
+		Title:       t.Title,
+		Artist:      t.Artist,
+		Album:       t.Album,
+		AlbumArtist: albumArtist,
+		Date:        date,
+		Genre:       genre,
+		TrackNo:     t.TrackNo,
+		DiscNo:      t.DiscNo,
+	}
+}
 
 func virtual(p string) bool { return strings.HasPrefix(p, "@cue/") || strings.Contains(p, "/@cue/") }
 func displayPath(t store.TrackRow) string {
@@ -234,7 +292,7 @@ func (s *cueScan) folder(dir string, entries []fs.DirEntry) error {
 			continue
 		}
 		infos[name] = fi
-		change, err := s.album(f, fi, rel, g, names, files)
+		change, flacIdx, err := s.album(f, fi, rel, g, names, files)
 		f.Close()
 		if err != nil {
 			var bad badAlbum
@@ -272,6 +330,9 @@ func (s *cueScan) folder(dir string, entries []fs.DirEntry) error {
 		}
 		if err = s.l.st.PublishCue(s.ctx, s.scan, change); err != nil {
 			return err
+		}
+		if flacIdx != nil && change.Asset != nil {
+			s.l.flacCache.put(change.Asset.ID, flacIdx)
 		}
 		s.record(rel, len(change.Rows), len(change.Rows), len(change.Drop))
 	}
@@ -321,35 +382,96 @@ func wavKey(f *os.File, w *media.WAV) (string, error) {
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
-func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, names []string, groups map[string]cue.File) (store.CueChange, error) {
+func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, names []string, groups map[string]cue.File) (store.CueChange, *mediaflac.Index, error) {
 	var c store.CueChange
 	whole := store.TrackRow{Path: rel, Root: s.root.Name}
 	s.l.scopeLocal(&whole)
 	a, err := s.l.st.CueAsset(s.ctx, whole.ListRoot, rel, "")
 	if err != nil {
-		return c, err
+		return c, nil, err
 	}
 	ext := strings.ToLower(path.Ext(rel))
-	if ext != ".wav" {
-		return c, badAlbum{errors.New("暂不支持该编码")}
+	var w *media.WAV
+	var flacIdx *mediaflac.Index
+	var rate, bits int
+	var total int64
+	var key string
+	var starts []int64
+
+	switch ext {
+	case ".wav":
+		w, err = media.ReadWAV(f, fi.Size())
+		if err != nil {
+			return c, nil, invalidAlbum(err)
+		}
+		rate, bits, total = w.Rate, w.Bits, w.Samples
+		starts, err = g.Starts(rate, total)
+		if err != nil {
+			return c, nil, badAlbum{err}
+		}
+		key, err = wavKey(f, w)
+		if err != nil {
+			return c, nil, invalidAlbum(err)
+		}
+	case ".flac":
+		info, audioStart, err := mediaflac.ReadInfo(f, fi.Size())
+		if err != nil {
+			return c, nil, invalidAlbum(err)
+		}
+		// 头文件已有总采样数时，先验 CUE 时间点，明显不匹配（如 4 分半配 37 分钟）立即拒绝，不扫整碟。
+		if info.TotalSamples > 0 {
+			if _, err = g.Starts(info.SampleRate, info.TotalSamples); err != nil {
+				return c, nil, badAlbum{err}
+			}
+		}
+		// 若文件未变且已有持久化帧索引（含同目录改 CUE 或带 MD5 的整体挪动目录），直接复用。
+		if a.ID == "" && info.HasMD5() && info.TotalSamples > 0 {
+			h := sha256.New()
+			fmt.Fprintf(h, "flac-md5/%d/%d/%d/%d/%x", info.SampleRate, info.Channels, info.BitsPerSample, info.TotalSamples, info.MD5)
+			md5Key := fmt.Sprintf("%x", h.Sum(nil))
+			moved, err := s.l.st.CueAsset(s.ctx, whole.ListRoot, "", md5Key)
+			if err != nil {
+				return c, nil, err
+			}
+			if moved.ID != "" {
+				if _, err = os.Stat(s.l.File(moved.Path)); errors.Is(err, fs.ErrNotExist) {
+					a = moved
+				}
+			}
+		}
+		if a.ID != "" && a.Size == fi.Size() && a.Modified == fi.ModTime().UnixNano() {
+			if cached := s.l.flacCache.get(a.ID); cached != nil && cached.AudioStart == audioStart && cached.Info == info {
+				flacIdx = cached
+			} else if raw, err := s.l.st.CueFrames(s.ctx, a.ID); err == nil && len(raw) > 0 {
+				if parsed, uerr := mediaflac.UnmarshalIndex(raw); uerr == nil && parsed.AudioStart == audioStart && parsed.Info == info {
+					flacIdx = parsed
+				}
+			}
+		}
+		if flacIdx == nil {
+			flacIdx, err = mediaflac.BuildIndex(s.ctx, f, fi.Size())
+			if err != nil {
+				return c, nil, invalidAlbum(err)
+			}
+			c.Frames = flacIdx.Marshal()
+		}
+		rate, bits, total = flacIdx.Info.SampleRate, flacIdx.Info.BitsPerSample, flacIdx.TotalSamples
+		starts, err = g.Starts(rate, total)
+		if err != nil {
+			return c, nil, badAlbum{err}
+		}
+		key, err = flacIdx.Fingerprint(f)
+		if err != nil {
+			return c, nil, invalidAlbum(err)
+		}
+	default:
+		return c, nil, badAlbum{errors.New("暂不支持该编码")}
 	}
-	w, err := media.ReadWAV(f, fi.Size())
-	if err != nil {
-		return c, invalidAlbum(err)
-	}
-	rate, bits, total := w.Rate, w.Bits, w.Samples
-	starts, err := g.Starts(rate, total)
-	if err != nil {
-		return c, badAlbum{err}
-	}
-	key, err := wavKey(f, w)
-	if err != nil {
-		return c, invalidAlbum(err)
-	}
+
 	if a.ID == "" {
 		moved, err := s.l.st.CueAsset(s.ctx, whole.ListRoot, "", key)
 		if err != nil {
-			return c, err
+			return c, nil, err
 		}
 		if moved.ID != "" {
 			if _, err = os.Stat(s.l.File(moved.Path)); errors.Is(err, fs.ErrNotExist) {
@@ -364,11 +486,13 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 	}
 	old := s.previous[a.Path]
 	prior := s.known[rel]
+	_, _ = f.Seek(0, io.SeekStart)
 	meta, _ := audio.ReadMeta(f, ext, fi.Size())
 	album := cmp.Or(g.Album, meta.Album, path.Base(path.Dir(rel)))
 	if album == "." {
 		album = ""
 	}
+	albumArtist := cmp.Or(g.Artist, meta.AlbumArtist)
 	cover := s.covers.cover(whole, meta.Picture)
 	parent := ""
 	if whole.ListRel != "" {
@@ -392,7 +516,7 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 		title := cmp.Or(tr.Title, fmt.Sprintf("第 %02d 轨", tr.No))
 		artist := cmp.Or(tr.Artist, g.Artist, meta.Artist)
 		t := store.TrackRow{Path: p, Root: whole.Root, Format: formats[ext], Title: title, Artist: artist, Album: album, TrackNo: tr.No, DiscNo: cmp.Or(g.Disc, meta.DiscNo), Tagged: tr.Title != "", Cover: cover, SampleRate: rate, Bits: bits, DurationMS: ((end-start)*1000 + int64(rate)/2) / int64(rate), MTimeMS: fi.ModTime().UnixMilli(), AddedMS: min(fi.ModTime().UnixMilli(), time.Now().UnixMilli())}
-		t.AlbumID = localAlbumID(t.Root, rel, album, cmp.Or(g.Artist, meta.AlbumArtist))
+		t.AlbumID = localAlbumID(t.Root, rel, album, albumArtist)
 		if single, ok := s.single(t, rel, names, groups, used); ok {
 			used[single.Path] = true
 			members = append(members, single)
@@ -409,9 +533,22 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 				t.Cover = before.Cover
 			}
 		}
-		local := &media.Local{Path: rel, Size: fi.Size(), Modified: fi.ModTime().UnixNano(), Start: start, End: end, WAV: w}
-		_, t.Size = w.Slice(f, start, end)
-		version, _ := json.Marshal([]any{"slice1", key, local.Modified, start, end, t.Title, t.Artist, t.Album, t.TrackNo, t.DiscNo, g.Date, g.Genre})
+		local := &media.Local{Path: rel, Size: fi.Size(), Modified: fi.ModTime().UnixNano(), Start: start, End: end}
+		var codecTag string
+		if w != nil {
+			local.WAV = w
+			_, t.Size = w.Slice(f, start, end)
+			codecTag = "wav1"
+		} else {
+			local.FLAC = &media.FLACTags{AlbumArtist: albumArtist, Date: g.Date, Genre: g.Genre}
+			trView, err := mediaflac.OpenTrack(f, flacIdx, start, end, flacTagsOf(t, albumArtist, g.Date, g.Genre))
+			if err != nil {
+				return c, nil, invalidAlbum(err)
+			}
+			t.Size = trView.Size()
+			codecTag = "flac1"
+		}
+		version, _ := json.Marshal([]any{codecTag, key, local.Modified, start, end, t.Title, t.Artist, t.Album, albumArtist, t.TrackNo, t.DiscNo, g.Date, g.Genre})
 		t.Cue = &media.Cue{Local: local, CacheID: a.ID, Version: fmt.Sprintf("%x", sha256.Sum256(version))}
 		s.l.scopeLocal(&t)
 		members = append(members, t)
@@ -445,7 +582,7 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 		a.Members = append(a.Members, t.Path)
 	}
 	c.Asset = &a
-	return c, nil
+	return c, flacIdx, nil
 }
 
 // Prefer an existing single only for a unique title and compatible recording.
@@ -503,7 +640,23 @@ func (s *cueScan) finish() error {
 	return nil
 }
 
-func (l *Library) openLocalCue(ctx context.Context, t store.TrackRow) (media.Reader, error) {
+func (l *Library) loadFLACIndex(ctx context.Context, assetID string) (*mediaflac.Index, error) {
+	if idx := l.flacCache.get(assetID); idx != nil {
+		return idx, nil
+	}
+	raw, err := l.st.CueFrames(ctx, assetID)
+	if err != nil {
+		return nil, err
+	}
+	idx, err := mediaflac.UnmarshalIndex(raw)
+	if err != nil {
+		return nil, err
+	}
+	l.flacCache.put(assetID, idx)
+	return idx, nil
+}
+
+func (l *Library) openLocalFile(ctx context.Context, t store.TrackRow) (*os.File, error) {
 	loc := t.Cue.Local
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -525,6 +678,67 @@ func (l *Library) openLocalCue(ctx context.Context, t store.TrackRow) (media.Rea
 	if err != nil || fi.Size() != loc.Size || fi.ModTime().UnixNano() != loc.Modified {
 		f.Close()
 		return nil, errors.New("整轨已变更，请重新扫描")
+	}
+	return f, nil
+}
+
+func (l *Library) openLocalFLACTrack(ctx context.Context, t store.TrackRow) (*mediaflac.Track, *os.File, error) {
+	loc := t.Cue.Local
+	if loc == nil || loc.FLAC == nil {
+		return nil, nil, errors.New("不是 FLAC 分轨")
+	}
+	idx, err := l.loadFLACIndex(ctx, t.Cue.CacheID)
+	if err != nil {
+		return nil, nil, err
+	}
+	f, err := l.openLocalFile(ctx, t)
+	if err != nil {
+		return nil, nil, err
+	}
+	tr, err := mediaflac.OpenTrack(f, idx, loc.Start, loc.End, flacTagsOf(t, loc.FLAC.AlbumArtist, loc.FLAC.Date, loc.FLAC.Genre))
+	if err != nil || tr.Size() != t.Size {
+		f.Close()
+		if err == nil {
+			err = errors.New("分轨长度已变更")
+		}
+		return nil, nil, err
+	}
+	return tr, f, nil
+}
+
+func (l *Library) localFLACLayout(ctx context.Context, t store.TrackRow) (*media.FLACLayout, error) {
+	tr, f, err := l.openLocalFLACTrack(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	layout := tr.Layout()
+	return &media.FLACLayout{
+		StreamInfo: layout.StreamInfo,
+		AudioStart: layout.AudioStart,
+		Sizes:      layout.Sizes,
+		Samples:    layout.Samples,
+	}, nil
+}
+
+func (l *Library) openLocalCue(ctx context.Context, t store.TrackRow) (media.Reader, error) {
+	loc := t.Cue.Local
+	if loc.FLAC != nil {
+		tr, f, err := l.openLocalFLACTrack(ctx, t)
+		if err != nil {
+			return nil, err
+		}
+		return struct {
+			io.ReaderAt
+			io.Closer
+		}{tr, f}, nil
+	}
+	if loc.WAV == nil {
+		return nil, errors.New("不支持的本地分轨类型")
+	}
+	f, err := l.openLocalFile(ctx, t)
+	if err != nil {
+		return nil, err
 	}
 	r, n := loc.WAV.Slice(f, loc.Start, loc.End)
 	if n != t.Size {

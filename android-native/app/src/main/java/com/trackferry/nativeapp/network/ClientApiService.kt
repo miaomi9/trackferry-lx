@@ -775,6 +775,7 @@ class ClientApiService(
         val byName: Boolean,
         val why: String,
         val linked: Boolean,
+        val ref: String = "",
     )
 
     /** [rows] 和 [tracks] 一一对应；旧服务端没有这些信息时是空的。[sources] 是（标识，名字）。 */
@@ -785,9 +786,10 @@ class ClientApiService(
         val sources: List<Pair<String, String>> = emptyList(),
         val unavailable: List<String> = emptyList(),
         val about: ListAbout? = null,
+        val next: Int = tracks.size,
     ) {
         /** 有几个来源，或有不在曲库里的歌时，每行写明来源和状态（规则同网页收藏页）。 */
-        val mixed: Boolean get() = rows.isNotEmpty() && (sources.size > 1 || rows.any { !it.linked })
+        val mixed: Boolean = rows.isNotEmpty() && (sources.size > 1 || rows.any { !it.linked })
     }
 
     suspend fun getFavorites(
@@ -991,7 +993,7 @@ class ClientApiService(
             val req = authorizedBuilder(url, token).get().build()
             baseClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) error(extractErrorMessage(body, "获取文件夹详情失败：HTTP ${resp.code}"))
+                if (!resp.isSuccessful) throw parseAdminApiException(resp.code, body)
                 parseFolderDetailJson(JSONObject(body), baseUrl, token, qualityKey)
             }
         }
@@ -1863,6 +1865,17 @@ class ClientApiService(
             )
         }
 
+        internal fun entryRow(e: JSONObject, track: Track, ref: String = e.optString("ref")) =
+                FavoriteRow(
+                    track = track,
+                    state = e.optString("state"),
+                    places = e.optJSONArray("locations").objects().map { it.optString("name") }.filter { it.isNotBlank() },
+                    byName = e.optBoolean("by_name"),
+                    why = e.optString("why"),
+                    linked = e.optJSONObject("track") != null,
+                    ref = ref,
+                )
+
         internal fun parseFavoritePage(
             body: String,
             baseUrl: String = "",
@@ -1875,19 +1888,11 @@ class ClientApiService(
             check(entries != null || root.optJSONArray("tracks") != null) { "收藏清单无效" }
             val tracks = parsePlaylistEntriesJson(body, baseUrl, token, qualityKey).map { it.first.copy(isFavorite = true) }
             fun named(key: String) = root.optJSONArray(key).objects().map { it.optString("id") to it.optString("name") }
-            val rows = entries.objects().zip(tracks) { e, track ->
-                FavoriteRow(
-                    track = track,
-                    state = e.optString("state"),
-                    places = e.optJSONArray("locations").objects().map { it.optString("name") }.filter { it.isNotBlank() },
-                    byName = e.optBoolean("by_name"),
-                    why = e.optString("why"),
-                    linked = e.optJSONObject("track") != null,
-                )
-            }
+            val rows = entries.objects().zip(tracks) { e, track -> entryRow(e, track) }
             return FavoritePage(
                 tracks = tracks,
                 total = root.optInt("total", from + tracks.size),
+                next = from + tracks.size,
                 rows = rows,
                 sources = named("sources"),
                 unavailable = named("unavailable").map { it.second },

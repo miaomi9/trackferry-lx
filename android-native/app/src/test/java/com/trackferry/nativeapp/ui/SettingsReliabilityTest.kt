@@ -155,6 +155,15 @@ class SettingsReliabilityTest {
     }
 
     @Test
+    fun editingHookPreservesTemplatesOutsideTheCurrentEvent() {
+        val templates = mapOf("song.started" to "{{title}}", "song.failed" to "{{reason}}")
+        val payload = buildHookSavePayload("generic", "新名称", "", "", "", 0, "", false, "", true,
+            listOf("song.started"), templates)
+        val out = payload.getJSONObject("templates")
+        templates.forEach { (event, template) -> assertEquals(template, out.getString(event)) }
+    }
+
+    @Test
     fun tvListFiltersOutCastDevicesAndKeepsLegacyWithoutKind() {
         val root = JSONObject(
             """

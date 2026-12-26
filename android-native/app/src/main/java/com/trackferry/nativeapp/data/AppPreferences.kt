@@ -268,6 +268,8 @@ class AppPreferences(private val context: Context) {
                             streamUrl = o.optString("stream_url").ifBlank { null },
                             sourcePlatform = o.optString("source_platform", "曲库"),
                             sourceKey = o.optString("source_key", "library"),
+                            origin = o.optString("origin"), note = o.optString("note"), also = o.optString("also"),
+                            restricted = o.optBoolean("restricted"), dead = o.optString("dead"),
                         ),
                     )
                 }
@@ -290,7 +292,8 @@ class AppPreferences(private val context: Context) {
                     .put("cover_url", t.coverUrl.orEmpty())
                     .put("stream_url", t.streamUrl.orEmpty())
                     .put("source_platform", t.sourcePlatform)
-                    .put("source_key", t.sourceKey),
+                    .put("origin", t.origin).put("note", t.note).put("also", t.also)
+                    .put("restricted", t.restricted).put("dead", t.dead).put("source_key", t.sourceKey),
             )
         }
         prefs.edit().putString("search_sent_tracks", arr.toString()).apply()

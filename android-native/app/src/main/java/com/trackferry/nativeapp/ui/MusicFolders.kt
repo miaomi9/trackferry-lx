@@ -82,6 +82,7 @@ internal fun MusicFolders(
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf<MusicFolderState?>(null) }
+    var library by remember { mutableStateOf<JSONObject?>(null) }
     var picking by remember { mutableStateOf(false) }
     var confirming by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -89,7 +90,9 @@ internal fun MusicFolders(
 
     LaunchedEffect(Unit) {
         try {
-            state = musicFolderState(request("GET", "/api/library", null))
+            val result = request("GET", "/api/library", null)
+            state = musicFolderState(result)
+            library = result
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -110,8 +113,14 @@ internal fun MusicFolders(
                     Text("主文件夹", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
                 }
             }
+            MusicMainFolder(library, current, request) { result ->
+                library = result
+                state = musicFolderState(result)
+                onChanged(true)
+            }
             for (folder in current.extras) {
-                FolderLine(folder.name, folder.path, trouble(folder.error)) {
+                val count = rootCount(library, folder.name)
+                FolderLine(folder.name, folder.path, listOfNotNull(count?.let { "$it 首" }, trouble(folder.error).takeIf { it.isNotEmpty() }).joinToString(" · ")) {
                     if (confirming != folder.name) SubActionPill(
                         "移除", modifier = Modifier.semantics { contentDescription = "移除 ${folder.name}" }, enabled = !busy,
                     ) { confirming = folder.name }

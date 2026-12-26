@@ -16,6 +16,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -131,6 +132,7 @@ fun ChartsScreen(
     onPlayTrack: (Track) -> Unit,
     onEnqueueNext: (Track) -> Unit,
     onSearchTrack: ((String) -> Unit)? = null,
+    onOpenPlaylist: (com.trackferry.nativeapp.model.Playlist) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
@@ -150,24 +152,30 @@ fun ChartsScreen(
             ChartPlatformSpec("qq", "QQ 音乐", R.drawable.src_qq, playsDirectly = false),
         )
     }
-    val scope = rememberCoroutineScope()
+    val session = LocalListSession.current
+    val active = LocalTabActive.current
     var selectedPlatformKey by remember { mutableStateOf(platforms.first().key) }
     var selectedBoardIdx by remember { mutableIntStateOf(0) }
     var onlyLibrary by remember { mutableStateOf(false) }
-    var savedNotice by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
-    var loadingBoard by remember { mutableStateOf(false) }
-    var boardError by remember { mutableStateOf<String?>(null) }
+    val scope = androidx.compose.runtime.key(selectedPlatformKey, selectedBoardIdx, active, session) { rememberCoroutineScope() }
+    var savedNotice by remember(scope) { mutableStateOf<String?>(null) }
+    var savedList by remember(scope) { mutableStateOf<Pair<String, com.trackferry.nativeapp.model.Playlist>?>(null) }
+    val saveCsv = rememberDocumentSave("text/csv") { result ->
+        result?.onSuccess { savedNotice = "已导出缺失曲目 CSV" }?.onFailure { savedNotice = it.message ?: "导出失败" }
+    }
+    var saving by remember(scope) { mutableStateOf(false) }
+    var loadingBoard by remember(selectedPlatformKey, selectedBoardIdx, session) { mutableStateOf(false) }
+    var boardError by remember(selectedPlatformKey, selectedBoardIdx, session) { mutableStateOf<String?>(null) }
     var retryTick by remember { mutableIntStateOf(0) }
 
     // 正式模式下缓存服务端返回的各平台榜单列表与单榜详情，彻底解决正式模式 100% 空白
-    val livePlatformBoards = remember { mutableStateMapOf<String, List<ChartBoard>>() }
-    val liveBoardDetails = remember { mutableStateMapOf<String, ChartBoard>() }
+    val livePlatformBoards = remember(session) { mutableStateMapOf<String, List<ChartBoard>>() }
+    val liveBoardDetails = remember(session) { mutableStateMapOf<String, ChartBoard>() }
 
     val activePlatform = platforms.firstOrNull { it.key == selectedPlatformKey } ?: platforms.first()
     val isLive = AdminApiHelper.rememberIsLive(app)
 
-    LaunchedEffect(selectedPlatformKey, isLive, retryTick) {
+    LaunchedEffect(selectedPlatformKey, isLive, retryTick, session) {
         if (!isLive || app == null) return@LaunchedEffect
         if (livePlatformBoards[selectedPlatformKey].isNullOrEmpty()) {
             loadingBoard = true
@@ -228,7 +236,7 @@ fun ChartsScreen(
     }
     val activeBoard = boards.getOrNull(selectedBoardIdx) ?: boards.firstOrNull()
 
-    LaunchedEffect(selectedPlatformKey, activeBoard?.key, isLive, retryTick) {
+    LaunchedEffect(selectedPlatformKey, activeBoard?.key, isLive, retryTick, session) {
         if (!isLive || app == null) return@LaunchedEffect
         val key = activeBoard?.key.orEmpty()
         if (key.isBlank()) return@LaunchedEffect
@@ -284,6 +292,11 @@ fun ChartsScreen(
             it.state != "missing" && (it.state == "library" || it.track.id in libraryTrackIds || it.track.sourceKey == "library")
         }
     }
+    val rowPlayback = rememberEntryPlayback("$selectedPlatformKey:$selectedBoardIdx:${activeBoard?.key}", app?.playbackStore?.state)
+    val playableVisible = remember(visibleItems) {
+        visibleItems.filterNot { it.state == "missing" || it.track.sourceKey == "missing" }
+    }
+    val playableTracks = remember(playableVisible) { playableVisible.map { it.track } }
     val dimIconFilter = remember {
         ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.28f) })
     }
@@ -520,9 +533,6 @@ fun ChartsScreen(
 
                 // 4. 主操作按钮行 `.bd-acts`（严格对齐 app.css .btn border-radius: 6px 圆角方块）
                 val btnShape = RoundedCornerShape(6.dp)
-                val playableVisible = remember(visibleItems) {
-                    visibleItems.filterNot { it.state == "missing" || it.track.sourceKey == "missing" }
-                }
                 val deadCount = remember(activeBoard) { activeBoard.items.count { !it.why.isNullOrBlank() } }
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -541,7 +551,7 @@ fun ChartsScreen(
                             .clip(btnShape)
                             .background(palette.ink)
                             .clickable {
-                                val tracks = playableVisible.map { it.track }
+                                val tracks = playableTracks
                                 if (tracks.isNotEmpty()) {
                                     app?.playbackController?.playQueue(tracks, 0) ?: onPlayTrack(tracks.first())
                                 }
@@ -570,7 +580,7 @@ fun ChartsScreen(
                         kind = PwaBtnKind.Quiet,
                         small = true,
                         minHeight = DesignTokens.Layout.nowBarCoverSizeDp,
-                        onClick = { app?.playbackController?.playInOrder(playableVisible.map { it.track }) },
+                        onClick = { app?.playbackController?.playInOrder(playableTracks) },
                     )
 
                     if (!onlyLibrary) {
@@ -587,33 +597,35 @@ fun ChartsScreen(
                             .border(DesignTokens.Glass.borderWidth, palette.ink.copy(alpha = 0.22f), btnShape)
                             .alpha(if (saving) 0.42f else 1f)
                             .clickable(enabled = !saving) {
-                                if (isLive && app != null && activeBoard.key.isNotBlank()) {
-                                    savedNotice = null
-                                    saving = true
-                                    scope.launch {
-                                        AdminApiHelper.requestJson(app, "POST", "/api/charts/$selectedPlatformKey/${activeBoard.key}/save")
-                                            .onSuccess { res ->
-                                                val listObj = res.optJSONObject("list") ?: res
-                                                val savedName = listObj.optString("name").ifBlank { "${activeBoard.platform}·${activeBoard.boardName}" }
-                                                val added = res.optInt("added", activeBoard.items.size)
-                                                savedNotice = "存好了：歌单“$savedName”，$added 首"
-                                                app.networkRepository.syncLibrary()
+                                if (saving || !active) return@clickable
+                                savedList = null
+                                savedNotice = null
+                                saving = true
+                                val platform = selectedPlatformKey
+                                scope.launch {
+                                    try {
+                                        playbackResult {
+                                            checkNotNull(app) { "未能连接榜单，无法保存" }
+                                            if (isLive && session != null && activeBoard.key.isNotBlank()) {
+                                                val res = session.request("POST", "/api/charts/$platform/${activeBoard.key}/save")
+                                                val row = res.optJSONObject("list") ?: res
+                                                check(row.optString("guid").isNotBlank() || row.optString("id").isNotBlank()) { "没有收到新歌单" }
+                                                val created = com.trackferry.nativeapp.network.ClientApiService.parsePlaylistObject(row, app.activeBaseUrl())
+                                                created to res.optInt("added", activeBoard.items.size)
+                                            } else {
+                                                check(app.switchingRepository.isSandboxMode()) { "未能连接榜单，无法保存" }
+                                                val repo = app.repository
+                                                val created = repo.createPlaylist("${activeBoard.platform}·${activeBoard.boardName}", "")
+                                                activeBoard.items.forEach { repo.addTrackToPlaylist(created.id, it.track.id) }
+                                                created to activeBoard.items.size
                                             }
-                                            .onFailure { err ->
-                                                savedNotice = err.message ?: "保存歌单失败"
-                                            }
-                                        saving = false
-                                    }
-                                } else {
-                                    val repo = app?.repository
-                                    if (repo != null && app.switchingRepository.isSandboxMode()) {
-                                        val plName = "${activeBoard.platform}·${activeBoard.boardName}"
-                                        scope.launch {
-                                            val created = repo.createPlaylist(plName, "")
-                                            activeBoard.items.forEach { repo.addTrackToPlaylist(created.id, it.track.id) }
-                                            savedNotice = "存好了：歌单“${created.name}”，${activeBoard.items.size} 首"
-                                        }
-                                    } else savedNotice = "未能连接榜单，无法保存"
+                                        }.onSuccess { (created, added) ->
+                                            val message = "存好了：歌单“${created.name}”，$added 首"
+                                            savedList = message to created
+                                            savedNotice = message
+                                            if (isLive) app?.networkRepository?.refreshPlaylists()
+                                        }.onFailure { savedNotice = it.message ?: "保存歌单失败" }
+                                    } finally { saving = false }
                                 }
                             }
                             .padding(horizontal = DesignTokens.Layout.space3xlDp),
@@ -636,16 +648,9 @@ fun ChartsScreen(
                     text = listOf(activeBoard.platform, activeBoard.updatedLabel).filter { it.isNotBlank() }.joinToString(" · "),
                     link = if (canExport) "导出曲库没有的" else null,
                     onLink = {
-                        scope.launch {
-                            val id = URLEncoder.encode("chart:$selectedPlatformKey:${activeBoard.key}", "UTF-8").replace("+", "%20")
-                            AdminApiHelper.requestBytes(app!!, "GET", "/api/lists/$id/missing.csv")
-                                .onSuccess { bytes ->
-                                    runCatching { java.io.File(context.cacheDir, "trackferry-chart-missing.csv").writeBytes(bytes) }
-                                    val board = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                    board?.setPrimaryClip(android.content.ClipData.newPlainText("${activeBoard.boardName} 缺歌清单", bytes.decodeToString()))
-                                    savedNotice = "已导出缺失曲目 CSV（已保存到缓存并复制到剪贴板）"
-                                }
-                                .onFailure { savedNotice = it.message ?: "导出缺失曲目失败" }
+                        val id = URLEncoder.encode("chart:$selectedPlatformKey:${activeBoard.key}", "UTF-8").replace("+", "%20")
+                        saveCsv("${activeBoard.boardName}-缺歌.csv") {
+                            AdminApiHelper.requestBytes(app, "GET", "/api/lists/$id/missing.csv").getOrThrow()
                         }
                     },
                 )
@@ -692,6 +697,9 @@ fun ChartsScreen(
                                 fontSize = DesignTokens.TypeSize.micro,
                                 modifier = Modifier.weight(1f),
                             )
+                            if (boardError.isNullOrBlank()) savedList?.takeIf { it.first == noticeText }?.let { (_, created) ->
+                                PwaButton(text = "去看看", small = true, onClick = { onOpenPlaylist(created) })
+                            }
                             if (!boardError.isNullOrBlank()) {
                                 PwaButton(
                                     text = "重试",
@@ -828,7 +836,8 @@ fun ChartsScreen(
                                 val isMissing = item.state == "missing" || item.track.sourceKey == "missing"
                                 val inLibrary = !isMissing && (item.state == "library" || item.track.id in libraryTrackIds || item.track.sourceKey == "library")
                                 val rankText = item.rank.toString().padStart(2, '0')
-                                val isFailed = !item.why.isNullOrBlank()
+                                val rowKey = "${item.rank}:${item.track.id}"
+                                val isFailed = !item.why.isNullOrBlank() || rowPlayback.failed(rowKey)
                                 val faded = if (isMissing || isFailed) 0.4f else 1f
                                 val searchText = listOf(item.track.title, item.track.artist).filter { it.isNotBlank() }.joinToString(" ")
                                 val rankColor = when {
@@ -848,25 +857,29 @@ fun ChartsScreen(
                                     else -> FontWeight(560)
                                 }
 
+                                val start: () -> Unit = {
+                                    if (isMissing) onSearchTrack?.invoke(searchText)
+                                    else {
+                                        val at = playableVisible.indexOfFirst { it === item }
+                                        if (at >= 0) rowPlayback.play(rowKey, item.track.id) {
+                                            app?.playbackController?.playQueue(playableTracks, at) ?: onPlayTrack(item.track)
+                                        }
+                                    }
+                                }
+                                val menu: () -> Unit = {
+                                    val song = if (isMissing) item.track.copy(sourceKey = "missing", streamUrl = null) else item.track
+                                    if (actions != null) actions.openEntryMenu(song, start, null, null)
+                                    else if (!isMissing) onEnqueueNext(song)
+                                }
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable(enabled = !isMissing || (onSearchTrack != null && searchText.isNotBlank())) {
-                                                if (isMissing) {
-                                                    onSearchTrack?.invoke(searchText)
-                                                    return@clickable
-                                                }
-                                                val playable = visibleItems.filterNot { it.state == "missing" || it.track.sourceKey == "missing" }.map { it.track }
-                                                val targetIdx = playable.indexOfFirst { it.id == item.track.id }.coerceAtLeast(0)
-                                                if (playable.isNotEmpty()) {
-                                                    app?.playbackController?.playQueue(playable, targetIdx) ?: onPlayTrack(item.track)
-                                                }
-                                            }
+                                            .combinedClickable(onClick = start, onLongClick = menu)
                                             .padding(vertical = DesignTokens.Layout.folderIndentDp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(
+                                        if (rowPlayback.waiting == rowKey) PlaybackSpinner() else Text(
                                             text = rankText,
                                             color = rankColor,
                                             style = TextStyle(
@@ -956,14 +969,10 @@ fun ChartsScreen(
                                                 .offset(x = DesignTokens.Layout.spaceSmDp)
                                                 .size(DesignTokens.Layout.sheetCloseDp)
                                                 .clip(CircleShape)
-                                                .clickable(enabled = !isMissing) {
-                                                    actions?.openTrackMenu(item.track) ?: onEnqueueNext(item.track)
-                                                },
+                                                .clickable(onClick = menu),
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            if (!isMissing) {
-                                                TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink2, size = DesignTokens.Layout.gutterDp)
-                                            }
+                                            TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink2, size = DesignTokens.Layout.gutterDp)
                                         }
                                     }
                                     if (idx < visibleItems.lastIndex) {

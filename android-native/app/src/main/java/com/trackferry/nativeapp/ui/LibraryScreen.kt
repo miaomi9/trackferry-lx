@@ -22,6 +22,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -152,11 +153,11 @@ data class OnlineShelf(
 sealed interface LibraryRoute {
     data object Root : LibraryRoute
     data class AlbumDetail(val albumId: String, val result: Album? = null) : LibraryRoute
-    data class ArtistDetail(val artistId: String, val result: Artist? = null) : LibraryRoute
-    data class PlaylistDetail(val playlistId: String) : LibraryRoute
+    data class ArtistDetail(val artistId: String, val result: Artist? = null, val name: String = result?.name.orEmpty()) : LibraryRoute
+    data class PlaylistDetail(val playlistId: String, val result: Playlist? = null) : LibraryRoute
     data class NeteasePlaylistDetail(val playlistId: String) : LibraryRoute
     /** 在线专辑、在线歌手（搜索页里点开的），只读，同网页 FixedListPage。 */
-    data class OnlineShelfDetail(val shelf: OnlineShelf, val parent: OnlineShelf? = null) : LibraryRoute
+    data class OnlineShelfDetail(val shelf: OnlineShelf) : LibraryRoute
     data object Favorites : LibraryRoute
     data object PlaylistsCatalog : LibraryRoute
     data object AlbumsCatalog : LibraryRoute
@@ -179,11 +180,19 @@ fun LibraryScreen(
     onToggleDownload: (String) -> Unit,
     pendingRoute: LibraryRoute? = null,
     onConsumePendingRoute: () -> Unit = {},
+    pendingOrigin: RootTab? = null,
+    onReturnToTab: (RootTab) -> Unit = {},
     onPageChange: (LibraryRoute) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val actions = LocalTrackFerryActions.current
-    var route by remember { mutableStateOf<LibraryRoute>(LibraryRoute.Root) }
+    val history = rememberSaveable(saver = LibraryHistory.saver) { LibraryHistory() }
+    val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    val current = history.current
+    val route = current.route
+    fun back() {
+        if (history.current.key == current.key) history.back(pages::removeState)?.let(onReturnToTab)
+    }
     val tracksById = remember(library.tracks) { library.tracks.associateBy { it.id } }
     val application = LocalContext.current.applicationContext as? TrackFerryApp
     val mirrorRepository = application?.networkRepository?.takeIf { library.trackCount != null }
@@ -191,7 +200,7 @@ fun LibraryScreen(
     LaunchedEffect(route) { onPageChange(route) }
     LaunchedEffect(pendingRoute) {
         if (pendingRoute != null && (application?.currentMe?.value?.isLocalPlayer != true || pendingRoute != LibraryRoute.Missing)) {
-            route = pendingRoute
+            history.open(pendingRoute, from = pendingOrigin, discard = pages::removeState)
             onConsumePendingRoute()
         }
     }
@@ -203,25 +212,13 @@ fun LibraryScreen(
         actions?.openCreatePlaylist(source)
     }
 
-    // 在线专辑、歌手是从搜索页点进来的：返回回到上一层（歌手页或搜索），跟网页的后退一致
-    fun leaveOnlineShelf(r: LibraryRoute.OnlineShelfDetail) {
-        if (r.parent != null) {
-            route = LibraryRoute.OnlineShelfDetail(r.parent)
-        } else {
-            route = LibraryRoute.Root
-            onOpenSearch("")
-        }
-    }
-    BackHandler(enabled = LocalTabActive.current && route != LibraryRoute.Root) {
-        val r = route
-        if (r is LibraryRoute.OnlineShelfDetail) leaveOnlineShelf(r) else route = LibraryRoute.Root
-    }
+    BackHandler(enabled = LocalTabActive.current && route != LibraryRoute.Root) { back() }
 
     Box(modifier = modifier.fillMaxSize()) {
         AnimatedContent(
-            targetState = route,
+            targetState = current,
             transitionSpec = {
-                if (targetState != LibraryRoute.Root) {
+                if (targetState.key > initialState.key) {
                     (slideInHorizontally(
                         animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
                         initialOffsetX = { (it * 0.26f).toInt() },
@@ -242,9 +239,27 @@ fun LibraryScreen(
                 }
             },
             label = "LibraryRouteTransition",
-        ) { r ->
-            // 退场动画还会短暂保留旧列表，立即释放它的底栏和返回键。
-            CompositionLocalProvider(LocalTabActive provides (LocalTabActive.current && r == route)) {
+        ) { visit ->
+            val r = visit.route
+            val active = LocalTabActive.current && visit.key == current.key
+            fun open(next: LibraryRoute, replace: Boolean = false) {
+                if (active && history.current.key == visit.key) history.open(next, replace, discard = pages::removeState)
+            }
+            val label = when (val previous = history.previous) {
+                LibraryRoute.ArtistsCatalog -> "全部歌手"
+                LibraryRoute.AlbumsCatalog -> "全部专辑"
+                LibraryRoute.TracksCatalog -> "全部歌曲"
+                LibraryRoute.PlaylistsCatalog -> "歌单"
+                LibraryRoute.Favorites -> "收藏的"
+                is LibraryRoute.ArtistDetail -> previous.name.ifBlank { "歌手" }
+                is LibraryRoute.AlbumDetail -> "专辑"
+                is LibraryRoute.PlaylistDetail, is LibraryRoute.NeteasePlaylistDetail -> "歌单"
+                is LibraryRoute.OnlineShelfDetail -> previous.shelf.name
+                else -> history.origin?.label ?: "曲库"
+            }
+            pages.SaveableStateProvider(visit.key) {
+            CompositionLocalProvider(LocalTabActive provides active, LocalLibraryBackLabel provides label,
+                LocalLibraryOpen provides { open(it) }) {
             when (r) {
             LibraryRoute.Root -> LibraryHomeContent(
                 library = library,
@@ -252,18 +267,18 @@ fun LibraryScreen(
                 currentTrackId = currentTrackId,
                 activeOutput = activeOutput,
                 onOpenOutputSheet = onOpenOutputSheet,
-                onOpenSearch = { onOpenSearch("") },
-                onOpenAlbum = { route = LibraryRoute.AlbumDetail(it) },
-                onOpenArtist = { route = LibraryRoute.ArtistDetail(it) },
-                onOpenPlaylist = { route = LibraryRoute.PlaylistDetail(it) },
-                onOpenNeteasePlaylist = { route = LibraryRoute.NeteasePlaylistDetail(it) },
-                onOpenFavorites = { route = LibraryRoute.Favorites },
-                onOpenPlaylistsCatalog = { route = LibraryRoute.PlaylistsCatalog },
-                onOpenAlbumsCatalog = { route = LibraryRoute.AlbumsCatalog },
-                onOpenArtistsCatalog = { route = LibraryRoute.ArtistsCatalog },
-                onOpenTracksCatalog = { route = LibraryRoute.TracksCatalog },
-                onOpenFolders = { route = LibraryRoute.Folders() },
-                onOpenMissing = { route = LibraryRoute.Missing },
+                onOpenSearch = onOpenSearch,
+                onOpenAlbum = { open(LibraryRoute.AlbumDetail(it)) },
+                onOpenArtist = { open(LibraryRoute.ArtistDetail(it.id, it)) },
+                onOpenPlaylist = { open(LibraryRoute.PlaylistDetail(it)) },
+                onOpenNeteasePlaylist = { open(LibraryRoute.NeteasePlaylistDetail(it)) },
+                onOpenFavorites = { open(LibraryRoute.Favorites) },
+                onOpenPlaylistsCatalog = { open(LibraryRoute.PlaylistsCatalog) },
+                onOpenAlbumsCatalog = { open(LibraryRoute.AlbumsCatalog) },
+                onOpenArtistsCatalog = { open(LibraryRoute.ArtistsCatalog) },
+                onOpenTracksCatalog = { open(LibraryRoute.TracksCatalog) },
+                onOpenFolders = { open(LibraryRoute.Folders()) },
+                onOpenMissing = { open(LibraryRoute.Missing) },
                 onOpenCreatePlaylist = { openCreate("local") },
                 onPlayQueue = onPlayQueue,
                 onToggleFavorite = onToggleFavorite,
@@ -271,53 +286,51 @@ fun LibraryScreen(
             )
 
             is LibraryRoute.AlbumDetail -> {
-                val album = remember(library.albums, library.catalogRevision, r.albumId) {
-                    library.albums.firstOrNull { it.id == r.albumId } ?: mirrorRepository?.findAlbum(r.albumId) ?: r.result
-                }
-                if (album != null) {
-                    val tracks = remember(album, tracksById, library.catalogRevision) {
+                val data by androidx.compose.runtime.produceState<Pair<Album, List<Track>>?>(null,
+                    library.albums, library.tracks, library.catalogRevision, mirrorRepository) {
+                    value = withContext(Dispatchers.IO) {
+                        val album = library.albums.firstOrNull { it.id == r.albumId }
+                            ?: mirrorRepository?.findAlbum(r.albumId) ?: r.result ?: return@withContext null
                         val indexed = mirrorRepository?.tracksForAlbum(album.id)?.ifEmpty {
                             mirrorRepository.tracksForAlbum(album.title).orEmpty()
                         }
-                        indexed?.takeIf { it.isNotEmpty() }
-                            ?: album.trackIds.mapNotNull { id -> tracksById[id] ?: mirrorRepository?.getTrack(id) }
+                        album to (indexed?.takeIf { it.isNotEmpty() }
+                            ?: album.trackIds.mapNotNull { id -> tracksById[id] ?: mirrorRepository?.getTrack(id) })
                     }
+                }
+                data?.let { (album, tracks) ->
                     AlbumDetailScreen(
                         album = album,
                         tracks = tracks,
                         currentTrackId = currentTrackId,
                         activeOutput = activeOutput,
                         onOpenOutputSheet = onOpenOutputSheet,
-                        onOpenArtist = { artistId -> route = LibraryRoute.ArtistDetail(artistId) },
-                        onBack = { route = LibraryRoute.Root },
+                        onBack = { if (active) back() },
                         onPlayFromIndex = { list, idx -> onPlayQueue(list, idx) },
                         onToggleFavorite = onToggleFavorite,
                         onOpenTrackMenu = openMenu,
                     )
-                } else {
-                    route = LibraryRoute.Root
-                }
+                } ?: LoadingState("正在加载…")
             }
 
             is LibraryRoute.ArtistDetail -> {
-                val artist = remember(library.artists, library.catalogRevision, r.artistId) {
-                    library.artists.firstOrNull { it.id == r.artistId } ?: mirrorRepository?.findArtist(r.artistId)
-                        ?: r.result?.let { searchResult -> mirrorRepository?.findArtistByName(searchResult.name) ?: searchResult }
+                val data by androidx.compose.runtime.produceState<Triple<Artist, List<Track>, List<Album>>?>(null,
+                    library.artists, library.tracks, library.albums, library.catalogRevision, mirrorRepository) {
+                    value = withContext(Dispatchers.IO) {
+                        val artist = library.artists.firstOrNull {
+                            if (r.name.isNotBlank()) it.name.equals(r.name, true) else it.id == r.artistId
+                        } ?: (if (r.name.isNotBlank()) mirrorRepository?.findArtistByName(r.name) else mirrorRepository?.findArtist(r.artistId))
+                            ?: r.result ?: r.name.takeIf { it.isNotBlank() }?.let {
+                                Artist(r.artistId, it, "", 0, 0, ClientApiService.paletteForSeed(it))
+                            } ?: return@withContext null
+                        val tracks = mirrorRepository?.tracksForArtist(artist.name, artist.id)
+                            ?: NetworkRepository.filterTracksForArtist(library.tracks, artist.name, artist.id)
+                        val albums = if (mirrorRepository != null) tracks.map { it.albumId }.distinct().mapNotNull(mirrorRepository::findAlbum)
+                            else NetworkRepository.filterAlbumsForArtist(library.albums, artist.name, artist.id)
+                        Triple(artist, tracks, albums.sortedByDescending { it.songCount })
+                    }
                 }
-                if (artist != null) {
-                    val artCtx = LocalContext.current
-                    val artApp = artCtx.applicationContext as? TrackFerryApp
-                    val tracks = remember(artist, library.tracks, library.catalogRevision) {
-                        if (artApp != null && !artApp.serverConfig.value.isSandboxMode) {
-                            artApp.networkRepository.tracksForArtist(artist.name, artist.id)
-                        } else {
-                            NetworkRepository.filterTracksForArtist(library.tracks, artist.name, artist.id)
-                        }
-                    }
-                    val artistAlbums = remember(artist, library.albums, tracks, library.catalogRevision) {
-                        if (mirrorRepository != null) tracks.map { it.albumId }.distinct().mapNotNull(mirrorRepository::findAlbum)
-                        else NetworkRepository.filterAlbumsForArtist(library.albums, artist.name, artist.id)
-                    }
+                data?.let { (artist, tracks, artistAlbums) ->
                     ArtistDetailScreen(
                         artist = artist,
                         albums = artistAlbums,
@@ -325,20 +338,18 @@ fun LibraryScreen(
                         currentTrackId = currentTrackId,
                         activeOutput = activeOutput,
                         onOpenOutputSheet = onOpenOutputSheet,
-                        onOpenAlbum = { albumId -> route = LibraryRoute.AlbumDetail(albumId) },
-                        onBack = { route = LibraryRoute.Root },
+                        onOpenAlbum = { open(LibraryRoute.AlbumDetail(it)) },
+                        onBack = { if (active) back() },
                         onPlayFromIndex = { list, idx -> onPlayQueue(list, idx) },
                         onToggleFavorite = onToggleFavorite,
                         onOpenTrackMenu = openMenu,
                     )
-                } else {
-                    route = LibraryRoute.Root
-                }
+                } ?: LoadingState("正在加载…")
             }
 
             is LibraryRoute.PlaylistDetail -> {
                 val pl = remember(library.playlists, r.playlistId) {
-                    library.playlists.firstOrNull { it.id == r.playlistId }
+                    library.playlists.firstOrNull { it.id == r.playlistId || it.guid == r.playlistId } ?: r.result
                 }
                 if (pl != null) {
                     val cachedTracks = application?.networkRepository?.getCachedPlaylistTracks(pl.guid.ifBlank { pl.id }).orEmpty()
@@ -361,18 +372,17 @@ fun LibraryScreen(
                         currentTrackId = currentTrackId,
                         activeOutput = activeOutput,
                         onOpenOutputSheet = onOpenOutputSheet,
-                        onBack = { route = LibraryRoute.Root },
+                        onBack = { if (active) back() },
                         onPlayFromIndex = { list, idx -> onPlayQueue(list, idx) },
-                        onToggleFavorite = onToggleFavorite,
                         onOpenTrackMenu = openMenu,
                         onRenamePlaylist = { nextName -> checkNotNull(actions).renamePlaylist(pl.guid.ifBlank { pl.id }, nextName) },
                         onDeletePlaylist = {
                             checkNotNull(actions).deletePlaylist(pl.guid.ifBlank { pl.id })
-                            if (route == r) route = LibraryRoute.PlaylistsCatalog
+                            if (history.current.key == visit.key) back()
                         },
                     )
                 } else if (route == r) {
-                    route = LibraryRoute.PlaylistsCatalog
+                    LoadingState("正在读取歌单…")
                 }
             }
 
@@ -384,14 +394,14 @@ fun LibraryScreen(
                         currentTrackId = currentTrackId,
                         activeOutput = activeOutput,
                         onOpenOutputSheet = onOpenOutputSheet,
-                        onBack = { route = LibraryRoute.PlaylistsCatalog },
+                        onBack = { if (active) back() },
                         onPlayTracks = { list, idx -> onPlayQueue(list, idx) },
                         onSyncNow = { actions?.syncNeteasePlaylist(ne.id) ?: Result.failure(IllegalStateException("未连接服务器")) },
                         onUnfollow = { actions?.unfollowNeteasePlaylist(ne.id) ?: Result.failure(IllegalStateException("未连接服务器")) },
-                        onOpenSearch = { onOpenSearch("") },
+                        onOpenSearch = onOpenSearch,
                     )
                 } else {
-                    route = LibraryRoute.PlaylistsCatalog
+                    LoadingState("正在读取歌单…")
                 }
             }
 
@@ -411,65 +421,63 @@ fun LibraryScreen(
                     currentTrackId = currentTrackId,
                     activeOutput = activeOutput,
                     onOpenOutputSheet = onOpenOutputSheet,
-                    onBack = { leaveOnlineShelf(r) },
+                    onBack = { if (active) back() },
                     onPlayTracks = { list, idx -> onPlayQueue(list, idx) },
                     onSyncNow = { Result.success(Unit) },
                     onUnfollow = { Result.failure(UnsupportedOperationException()) },
-                    onOpenSearch = { onOpenSearch("") },
+                    onOpenSearch = onOpenSearch,
                     online = sh,
-                    onlineBackLabel = r.parent?.name ?: "搜索",
-                    onOpenOnlineShelf = { route = LibraryRoute.OnlineShelfDetail(it, parent = sh) },
+                    onlineBackLabel = label,
+                    onOpenOnlineShelf = { open(LibraryRoute.OnlineShelfDetail(it)) },
                 )
             }
 
             LibraryRoute.Favorites -> {
-                var favs by remember(mirrorRepository) {
-                    mutableStateOf(library.tracks.filter { it.isFavorite }.let { ClientApiService.FavoritePage(it, it.size) })
-                }
-                var favoriteSource by rememberSaveable { mutableStateOf("") }
-                var favoriteRequest by remember { mutableIntStateOf(0) }
-                var favoriteStatus by remember { mutableStateOf<String?>(null) }
-                LaunchedEffect(library.tracks, library.catalogRevision, mirrorRepository, favoriteRequest) {
-                    if (mirrorRepository == null) {
-                        if (favoriteSource.isNotEmpty()) favoriteSource = ""
-                        favs = library.tracks.filter { it.isFavorite }.let { ClientApiService.FavoritePage(it, it.size) }
-                        return@LaunchedEffect
-                    }
-                    val requestedSource = favoriteSource
-                    favoriteStatus = "正在读取收藏…"
-                    mirrorRepository.readFavorites(source = requestedSource).onSuccess {
-                        // 服务端总是回完整来源；旧服务端没带时留着刚才那排，筛选条不消失
-                        favs = if (it.sources.isEmpty() && favs.sources.isNotEmpty()) it.copy(sources = favs.sources) else it
-                        favoriteStatus = null
-                    }.onFailure {
-                        val local = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { mirrorRepository.favoriteTracks().orEmpty() }
-                        val keptSources = favs.sources
-                        favs = ClientApiService.FavoritePage(local, local.size, sources = keptSources)
-                        favoriteStatus = "收藏读取失败，仅显示本地曲库中的收藏"
-                        // 退回本机曲库时改回“全部收藏”，免得筛选还停在没读到的来源上
-                        if (requestedSource.isNotEmpty()) favoriteSource = ""
-                    }
+                var source by rememberSaveable { mutableStateOf("") }
+                var sources by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
+                val active = LocalTabActive.current
+                val session = LocalListSession.current
+                val state = remember(source, mirrorRepository, session) { FavoritePages(sources) }
+                val scope = androidx.compose.runtime.key(state, active) { rememberCoroutineScope() }
+                LaunchedEffect(state, active, library.tracks, library.catalogRevision, state.request) {
+                    if (!active) return@LaunchedEffect
+                    state.load(mirrorRepository, library, source)
+                    sources = state.page.sources
                 }
                 FavoritesDetailScreen(
-                    page = favs,
-                    source = favoriteSource,
-                    onSource = { id ->
-                        if (id != favoriteSource) {
-                            favs = ClientApiService.FavoritePage(emptyList(), 0, sources = favs.sources)
-                            favoriteStatus = "正在读取收藏…"
-                            favoriteSource = id
-                            favoriteRequest += 1
+                    page = state.page,
+                    source = source,
+                    onSource = { source = it },
+                    onOpenSearch = onOpenSearch,
+                    status = state.status,
+                    busy = state.loading,
+                    local = state.local,
+                    onMore = { state.more() },
+                    onRetry = { state.retry() },
+                    onPlay = { song ->
+                        if (!state.playing && active) scope.launch {
+                            state.playing = true
+                            try {
+                                playbackResult {
+                                    val (queue, start) = favoriteQueue(state.page, song) {
+                                        when {
+                                            mirrorRepository == null -> library.tracks.filter { it.isFavorite }
+                                            state.local -> mirrorRepository.favoriteTracks().orEmpty()
+                                            else -> mirrorRepository.readFavorites(source = source).getOrThrow().tracks
+                                        }
+                                    }
+                                    session?.checkCurrent()
+                                    onPlayQueue(queue, start)
+                                }.onFailure { application?.playbackStore?.setErrorMessage(it.message ?: "收藏读取失败") }
+                            } finally { state.playing = false }
                         }
                     },
-                    onOpenSearch = onOpenSearch,
-                    status = favoriteStatus,
                     fallbackArtwork = library.tracks.firstOrNull()?.artwork
                         ?: ArtworkPalette(Color(0xFF3E2628), Color(0xFF1F1619), Color(0xFFEC6A5C)),
                     currentTrackId = currentTrackId,
                     activeOutput = activeOutput,
                     onOpenOutputSheet = onOpenOutputSheet,
-                    onBack = { route = LibraryRoute.Root },
-                    onPlayFromIndex = { list, idx -> onPlayQueue(list, idx) },
+                    onBack = { if (active) back() },
                     onToggleFavorite = onToggleFavorite,
                     onOpenTrackMenu = openMenu,
                 )
@@ -481,15 +489,15 @@ fun LibraryScreen(
                     library = library,
                     activeOutput = activeOutput,
                     onOpenOutputSheet = onOpenOutputSheet,
-                    onBack = { route = LibraryRoute.Root },
-                    onOpenPlaylist = { route = LibraryRoute.PlaylistDetail(it) },
+                    onBack = { if (active) back() },
+                    onOpenPlaylist = { open(LibraryRoute.PlaylistDetail(it.id, it)) },
                     onPlayPlaylist = { pl ->
                         scope.launch {
                             loadPlayablePlaylist(application, mirrorRepository, tracksById, pl)
                                 .takeIf { it.isNotEmpty() }?.let { onPlayQueue(it, 0) }
                         }
                     },
-                    onOpenNeteasePlaylist = { route = LibraryRoute.NeteasePlaylistDetail(it) },
+                    onOpenNeteasePlaylist = { open(LibraryRoute.NeteasePlaylistDetail(it)) },
                     onPlayNeteasePlaylist = { ne ->
                         // 列表接口只给歌单信息，曲目要另外读；沙盒数据自带曲目。
                         val playable = ne.entries.mapNotNull { it.track }
@@ -520,15 +528,15 @@ fun LibraryScreen(
                     activeOutput = activeOutput,
                     onOpenOutputSheet = onOpenOutputSheet,
                     onSwitchKind = { next ->
-                        route = when (next) {
+                        open(when (next) {
                             CatalogKind.Artists -> LibraryRoute.ArtistsCatalog
                             CatalogKind.Albums -> LibraryRoute.AlbumsCatalog
                             CatalogKind.Tracks -> LibraryRoute.TracksCatalog
-                        }
+                        }, replace = true)
                     },
-                    onBack = { route = LibraryRoute.Root },
-                    onOpenAlbum = { route = LibraryRoute.AlbumDetail(it) },
-                    onOpenArtist = { route = LibraryRoute.ArtistDetail(it) },
+                    onBack = { if (active) back() },
+                    onOpenAlbum = { open(LibraryRoute.AlbumDetail(it)) },
+                    onOpenArtist = { open(LibraryRoute.ArtistDetail(it.id, it)) },
                     repository = mirrorRepository,
                     catalogRevision = library.catalogRevision,
                     // 歌手数和曲库页同一口径，见 LibraryCounts
@@ -551,7 +559,7 @@ fun LibraryScreen(
                 currentTrackId = currentTrackId,
                 activeOutput = activeOutput,
                 onOpenOutputSheet = onOpenOutputSheet,
-                onBack = { route = LibraryRoute.Root },
+                onBack = { if (active) back() },
                 onPlayFolderQueue = { tracks, startIndex, startFromMs, listId, ordered ->
                     val ctrl = application?.playbackController
                     if (ctrl != null) {
@@ -570,9 +578,10 @@ fun LibraryScreen(
             )
 
             LibraryRoute.Missing -> MissingTracksScreen(
-                onBack = { route = LibraryRoute.Root },
+                onBack = { if (active) back() },
                 onSearchTrack = { q -> onOpenSearch(q) },
             )
+            }
             }
             }
         }
@@ -611,9 +620,9 @@ private fun LibraryHomeContent(
     currentTrackId: String?,
     activeOutput: OutputTarget,
     onOpenOutputSheet: () -> Unit,
-    onOpenSearch: () -> Unit,
+    onOpenSearch: (String) -> Unit,
     onOpenAlbum: (String) -> Unit,
-    onOpenArtist: (String) -> Unit,
+    onOpenArtist: (Artist) -> Unit,
     onOpenPlaylist: (String) -> Unit,
     onOpenNeteasePlaylist: (String) -> Unit,
     onOpenFavorites: () -> Unit,
@@ -656,31 +665,42 @@ private fun LibraryHomeContent(
     var favorites by remember(mirrorRepository) { mutableStateOf(library.tracks.filter { it.isFavorite }) }
     var favoriteTotal by remember(mirrorRepository) { mutableStateOf<Int?>(null) }
     val favoriteAction = LocalTrackFerryActions.current?.toggleFavorite
-    val favoriteScope = rememberCoroutineScope()
+    var preview by remember(mirrorRepository) { mutableStateOf<ClientApiService.FavoritePage?>(null) }
+    val actions = LocalTrackFerryActions.current
+    val active = LocalTabActive.current
+    val favoriteScope = androidx.compose.runtime.key(active) { rememberCoroutineScope() }
     LaunchedEffect(mirrorRepository, library.tracks, library.catalogRevision, isLive) {
         if (mirrorRepository == null) {
             favorites = library.tracks.filter { it.isFavorite }
             favoriteTotal = favorites.size
         } else {
             mirrorRepository.readFavorites(12).onSuccess {
+                preview = it
                 favorites = it.tracks
                 favoriteTotal = it.total
             }.onFailure {
+                preview = null
                 favorites = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { mirrorRepository.favoriteTracks(12).orEmpty() }
                 favoriteTotal = null
             }
         }
     }
-    fun playFavorites(index: Int) {
-        val selected = favorites.getOrNull(index) ?: return
+    fun playFavorites(index: Int? = null) {
+        val selected = index?.let(favorites::getOrNull)
+        if (selected?.sourceKey == "missing") {
+            onOpenSearch("${selected.title} ${selected.artist}".trim())
+            return
+        }
+        if (!active) return
         favoriteScope.launch {
-            val all = if (mirrorRepository == null || favoriteTotal == favorites.size) favorites
-                else mirrorRepository.readFavorites().getOrNull()?.tracks
-                    ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { mirrorRepository.favoriteTracks().orEmpty() }
-            val playable = all.filterNot { it.sourceKey == "missing" }
-            val start = playable.indexOfFirst { it.id == selected.id }
-            if (start >= 0) onPlayQueue(playable, start)
-            else app?.playbackStore?.setErrorMessage("这首歌暂时无法播放")
+            playbackResult {
+                val shown = preview ?: ClientApiService.FavoritePage(favorites, favoriteTotal ?: (favorites.size + 1))
+                val (queue, start) = favoriteQueue(shown, selected) {
+                    if (preview == null) mirrorRepository?.favoriteTracks().orEmpty()
+                    else checkNotNull(mirrorRepository).readFavorites().getOrThrow().tracks
+                }
+                onPlayQueue(queue, start)
+            }.onFailure { app?.playbackStore?.setErrorMessage(it.message ?: "收藏读取失败") }
         }
     }
     var drawRequest by remember { mutableStateOf(0) }
@@ -705,7 +725,7 @@ private fun LibraryHomeContent(
     }
     val tracksById = remember(library.tracks) { library.tracks.associateBy(Track::id) }
 
-    val allSongs = remember(mirrorRepository) { AllSongsState() }
+    val allSongs = rememberAllSongs()
     val selection = rememberSongsSelection(allSongs)
     val bottomClearance = contentBottomClearance(hasNowBar = currentTrackId != null || selection.active)
     val homeListState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -853,7 +873,7 @@ private fun LibraryHomeContent(
                         .fillMaxWidth()
                         .height(DesignTokens.Layout.searchBoxHeightDp)
                         .spec(id = "library.search", radius = DesignTokens.Layout.searchBoxRadiusDp)
-                        .clickable(onClick = onOpenSearch),
+                        .clickable { onOpenSearch("") },
                 ) {
                     Row(
                         modifier = Modifier
@@ -980,7 +1000,7 @@ private fun LibraryHomeContent(
                                 .heightIn(min = DesignTokens.Layout.folderGlyphLargeDp)
                                 .clip(CircleShape)
                                 .background(palette.ink.copy(alpha = if (palette.isDark) 0.15f else 0.10f))
-                                .clickable { playFavorites(favorites.indexOfFirst { it.sourceKey != "missing" }) }
+                                .clickable { playFavorites() }
                                 .padding(horizontal = DesignTokens.Layout.space3xlDp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
@@ -1015,7 +1035,12 @@ private fun LibraryHomeContent(
                         Column(modifier = Modifier.fillMaxWidth()) {
                             pageTracks.forEachIndexed { localIdx, track ->
                                 val globalIdx = pageIndex * 4 + localIdx
-                                LibraryPagedTrackRow(
+                                val row = preview?.takeIf { page -> page.rows.any { !it.linked } }?.rows?.getOrNull(globalIdx)
+                                val start = { playFavorites(globalIdx) }
+                                if (row != null) FavoriteEntryRow(
+                                    row = row, isCurrent = track.id == currentTrackId, onClick = start,
+                                    onOpenMenu = { actions?.openEntryMenu?.invoke(track, start, null, null) ?: onOpenTrackMenu(track) },
+                                ) else LibraryPagedTrackRow(
                                     track = track,
                                     isPlayingCurrent = track.id == currentTrackId,
                                     showDivider = localIdx < pageTracks.lastIndex,
@@ -1067,7 +1092,7 @@ private fun LibraryHomeContent(
                     ),
                     horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xlDp),
                 ) {
-                    keyedItemsIndexed(library.playlists, key = { _, it -> it.id }) { idx, pl ->
+                    keyedItemsIndexed(library.playlists.take(12), key = { _, it -> "pl_${it.id}" }) { idx, pl ->
                         PlaylistSquareTile(
                             playlist = pl,
                             markSpec = idx == 0,
@@ -1081,9 +1106,10 @@ private fun LibraryHomeContent(
                         )
                     }
                     // 同步来的网易云歌单不在曲库各来源的清单里，接在后面（同网页 `Playlists`）
-                    keyedItemsIndexed(library.neteasePlaylists, key = { _, it -> it.id }) { _, ne ->
+                    keyedItemsIndexed(library.neteasePlaylists.take(12), key = { _, it -> "ne_${it.id}" }) { _, ne ->
                         PlaylistSquareTile(
                             playlist = ne.asPlaylist(),
+                            subtitle = "网易云 · ${com.trackferry.nativeapp.core.grouped(ne.trackCount)} 首",
                             onOpen = { onOpenNeteasePlaylist(ne.id) },
                             onPlay = {
                                 val ready = ne.entries.mapNotNull { it.track }
@@ -1209,7 +1235,7 @@ private fun LibraryHomeContent(
                                     ArtistCircleTile(
                                         artist = artist,
                                         coverSize = 78.dp,
-                                        onClick = { onOpenArtist(artist.id) },
+                                        onClick = { onOpenArtist(artist) },
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -1280,6 +1306,26 @@ internal fun songsOnline(app: TrackFerryApp?, live: Boolean): Boolean =
     live && app != null && app.routeStatus.collectAsState().value.kind != com.trackferry.nativeapp.model.RouteKind.Offline
 
 private const val LOCAL_NAME_LIMIT = 5000
+internal suspend fun <T> walkMirror(pageSize: Int, fetch: (JSONObject?, Int) -> NetworkRepository.CatalogPage<T>?, cursors: MutableMap<Int, JSONObject>, goal: Int, count: Int): List<T>? {
+    var retriedReset = false
+    var at = cursors.keys.filter { it <= goal }.maxOrNull() ?: 1
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        val got = fetch(cursors[at], pageSize) ?: return null
+        if (got.reset) {
+            if (retriedReset || at == 1) return null
+            cursors.clear()
+            at = 1
+            retriedReset = true
+            continue
+        }
+        if (got.rows.size != minOf(pageSize, count - (at - 1) * pageSize)) return null
+        if (at == goal) return got.rows
+        at++
+        cursors[at] = got.next ?: return null
+    }
+}
+
 private typealias TrackPageReader = (JSONObject?, Int) -> NetworkRepository.CatalogPage<Track>?
 
 /**
@@ -1362,7 +1408,7 @@ internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
                 sortKey == "name" -> readByName(fetchMirrorPage, count, goal)
                 else -> {
                     cursors = HashMap(cursors)
-                    walkMirror(fetchMirrorPage, cursors, goal, count)
+                    walkMirror(pageSize, fetchMirrorPage, cursors, goal, count)
                 }
             }
         }
@@ -1380,7 +1426,15 @@ internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
         show(rows, goal, pageCount, count)
     }
 
-    private companion object {
+    companion object {
+        fun saver(size: Int) = androidx.compose.runtime.saveable.listSaver<AllSongsState, Any>(
+            save = { listOf(it.page, it.preferredSort) },
+            restore = { data -> AllSongsState(size).apply {
+                page = data[0] as Int
+                wanted = page
+                preferredSort = data[1] as String
+            } },
+        )
         /** 手机一页 20 首，完整目录一页 50 首。 */
         const val PAGE_SIZE = ListRules.LIBRARY_PAGE
     }
@@ -1411,26 +1465,6 @@ internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
         return slice(tracks, goal, true)
     }
 
-    private suspend fun walkMirror(fetch: TrackPageReader, cursors: MutableMap<Int, JSONObject>, goal: Int, count: Int): List<Track>? {
-        var retriedReset = false
-        var at = cursors.keys.filter { it <= goal }.maxOrNull() ?: 1
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val got = fetch(cursors[at], pageSize) ?: return null
-            if (got.reset) {
-                if (retriedReset || at == 1) return null
-                cursors.clear()
-                at = 1
-                retriedReset = true
-                continue
-            }
-            if (got.rows.size != minOf(pageSize, count - (at - 1) * pageSize)) return null
-            if (at == goal) return got.rows
-            at++
-            cursors[at] = got.next ?: return null
-        }
-    }
-
     private fun show(rows: List<Track>, at: Int, pageCount: Int, count: Int) {
         items = rows
         page = at
@@ -1442,6 +1476,10 @@ internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
         loading = false
     }
 }
+
+@Composable
+internal fun rememberAllSongs(size: Int = ListRules.LIBRARY_PAGE) =
+    rememberSaveable(size, saver = AllSongsState.saver(size)) { AllSongsState(size) }
 
 @Composable
 internal fun rememberSongsSelection(state: AllSongsState) = rememberTrackSelection(
@@ -1592,15 +1630,15 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.allSongsRows(
         }
     }
     item(key = "all_songs_pager") {
-        if (state.pages > 1) AllSongsPager(state, onTurnPage)
+        if (state.pages > 1) AllSongsPager(state.page, state.pages, onTurnPage)
     }
 }
 
 @Composable
-private fun AllSongsPager(state: AllSongsState, onTurnPage: (Int) -> Unit) {
+internal fun AllSongsPager(page: Int, pages: Int, onTurnPage: (Int) -> Unit) {
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val palette = LocalPalette.current
-    var draft by remember(state.page) { mutableStateOf(state.page.toString()) }
+    var draft by remember(page) { mutableStateOf(page.toString()) }
     val well = palette.ink.copy(alpha = if (palette.isDark) 0.10f else 0.055f)
     @Composable
     fun PagerButton(label: String, enabled: Boolean, target: Int) {
@@ -1612,18 +1650,18 @@ private fun AllSongsPager(state: AllSongsState, onTurnPage: (Int) -> Unit) {
             modifier = Modifier
                 .clip(RoundedCornerShape(DesignTokens.Layout.spaceLgDp))
                 .background(well)
-                .clickable(enabled = enabled) { onTurnPage(target) }
-                .padding(horizontal = DesignTokens.Layout.space2xlDp, vertical = DesignTokens.Layout.spaceMdDp),
+                .clickable(enabled = enabled) { keyboard?.hide(); onTurnPage(target) }
+                .padding(horizontal = DesignTokens.Layout.spaceMdDp, vertical = DesignTokens.Layout.spaceMdDp),
         )
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.space3xlDp),
+            .padding(vertical = DesignTokens.Layout.space3xlDp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceLgDp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp, Alignment.CenterHorizontally),
     ) {
-        PagerButton("上一页", state.page > 1, state.page - 1)
+        PagerButton("上一页", page > 1, page - 1)
         // 页码框：输入页码后按键盘上的「前往」跳页
         BasicTextField(
             value = draft,
@@ -1638,17 +1676,19 @@ private fun AllSongsPager(state: AllSongsState, onTurnPage: (Int) -> Unit) {
             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = {
                 keyboard?.hide()
                 val target = draft.toIntOrNull()
-                if (target != null && target in 1..state.pages && target != state.page) onTurnPage(target)
-                else draft = state.page.toString()
+                if (target != null && target in 1..pages && target != page) onTurnPage(target)
+                else draft = page.toString()
             }),
             modifier = Modifier
-                .width(DesignTokens.Layout.nowBarHeightDp)
+                .weight(1f, fill = false).width(DesignTokens.Layout.nowBarHeightDp)
+                .semantics { contentDescription = "跳转到页码" }
                 .clip(RoundedCornerShape(DesignTokens.Layout.spaceMdDp))
                 .background(well)
                 .padding(vertical = DesignTokens.Layout.spaceMdDp),
         )
-        Text(text = "/ ${state.pages}", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
-        PagerButton("下一页", state.page < state.pages, state.page + 1)
+        Text(text = "/ ${pages}", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+        PagerButton("跳转", draft.toIntOrNull()?.let { it in 1..pages && it != page } == true, draft.toIntOrNull() ?: page)
+        PagerButton("下一页", page < pages, page + 1)
     }
 }
 
@@ -1783,6 +1823,8 @@ private fun LibraryPagedTrackRow(
     onOpenMenu: () -> Unit,
 ) {
     val palette = LocalPalette.current
+    val actions = LocalTrackFerryActions.current
+    val menu = { actions?.openEntryMenu?.invoke(track, onClick, null, null) ?: onOpenMenu() }
     val batch = selection?.let { batchRow(it, track) }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -1791,7 +1833,7 @@ private fun LibraryPagedTrackRow(
                 .heightIn(min = DesignTokens.Layout.dockHeightDp)
                 .then(batch?.modifier ?: Modifier
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClick = onClick))
+                    .combinedClickable(onClick = onClick, onLongClick = menu))
                 .padding(vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1853,13 +1895,7 @@ private fun LibraryPagedTrackRow(
                 )
                 Spacer(Modifier.height(2.dp))
                 MvLine(track, interactive = batch == null) {
-                    Text(
-                        text = listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "),
-                        color = palette.ink2,
-                        fontSize = DesignTokens.TypeSize.caption,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    LibraryCredits(track.artist, track, showAlbum = true, interactive = batch == null)
                 }
             }
             if (batch != null) {
@@ -1883,7 +1919,7 @@ private fun LibraryPagedTrackRow(
                     modifier = Modifier
                         .size(DesignTokens.Layout.folderSearchHeightDp)
                         .clip(CircleShape)
-                        .clickable(onClick = onOpenMenu),
+                        .clickable(onClick = menu),
                     contentAlignment = Alignment.Center,
                 ) {
                     TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = 18.dp)
@@ -1904,6 +1940,7 @@ internal fun PlaylistSquareTile(
     onPlay: () -> Unit,
     modifier: Modifier = Modifier,
     markSpec: Boolean = false,
+    subtitle: String = playlist.fromLabel,
 ) {
     val palette = LocalPalette.current
     val coverRadius = 14.dp
@@ -1944,6 +1981,10 @@ internal fun PlaylistSquareTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (subtitle.isNotBlank()) Text(
+            text = subtitle, color = palette.ink3, fontSize = DesignTokens.TypeSize.caption,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1982,7 +2023,7 @@ private fun AlbumSquareTile(
 
 /** 歌手两行横滑：先上后下、再往右；不到 7 位时一屏三列，多了露出半个提示还能划。 */
 @Composable
-private fun ArtistRail(artists: List<Artist>, onOpenArtist: (String) -> Unit) {
+private fun ArtistRail(artists: List<Artist>, onOpenArtist: (Artist) -> Unit) {
     val shown = remember(artists) { artists.take(24) }
     val columns = remember(shown) { if (shown.size <= 3) shown.map(::listOf) else shown.chunked(2) }
     val gap = DesignTokens.Layout.space3xlDp
@@ -1999,7 +2040,7 @@ private fun ArtistRail(artists: List<Artist>, onOpenArtist: (String) -> Unit) {
         keyedItems(columns, key = { it.first().id }) { pair ->
             Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.gutterDp)) {
                 pair.forEach { artist ->
-                    ArtistCircleTile(artist, tile, { onOpenArtist(artist.id) }, Modifier.width(tile))
+                    ArtistCircleTile(artist, tile, { onOpenArtist(artist) }, Modifier.width(tile))
                 }
             }
         }

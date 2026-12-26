@@ -29,6 +29,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -254,6 +256,9 @@ internal fun FlowDetails(record: FlowRecord) {
     Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space7xlDp), modifier = Modifier.fillMaxWidth()) {
         if (said && record.basisItems.isNotEmpty()) FlowSection("为什么这样") { FlowBasis(record.basisItems) }
         if (said && record.probes.any { it.sourceKey != "xiaomi" }) FlowSection("问过谁") { FlowAsked(record) }
+        if (said && !record.isNative && (record.trackId > 0 || record.hitSourceKey != "library" && record.onlineKey.isNotBlank())) {
+            key(record.id, record.trackId, record.onlineKey) { FlowSongActions(record) }
+        }
         if (record.hasRun) FlowSection("接管") { FlowRun(record) }
         if (record.kind == "command") FlowSection("小爱") {
             FlowText(record.xiaoaiAnswer.ifBlank { "没有语音回答" } + if (record.answeredAudio) "（播放了音频）" else "")
@@ -397,6 +402,56 @@ internal fun FlowPulses(list: List<Pair<String, FlowPulse>>) {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FlowSongActions(record: FlowRecord) {
+    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as? com.trackferry.nativeapp.TrackFerryApp ?: return
+    val actions = LocalTrackFerryActions.current ?: return
+    val session = LocalListSession.current
+    val scope = rememberCoroutineScope()
+    val online = record.trackId == 0L
+    val id = if (online) record.onlineKey else record.trackId.toString()
+    val track = remember(record) {
+        com.trackferry.nativeapp.model.Track(id = id, title = record.songTitle, artist = record.artist, album = record.album,
+            albumId = "", artistId = "", artwork = record.artwork, coverUrl = record.coverUrl, durationMs = record.durationMs,
+            sourceKey = if (online) record.hitSourceKey else "library", sourcePlatform = record.hitSourceName, origin = record.hitOrigin)
+    }
+    var favorite by remember { mutableStateOf(false) }
+    var canAcquire by remember { mutableStateOf(false) }
+    var queued by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    val playback by app.playbackStore.state.collectAsState()
+    val outputs by app.repository.outputTargets.collectAsState()
+    val playing = rememberEntryPlayback(record.id, app.playbackStore.state)
+    LaunchedEffect(session) {
+        if (session != null) {
+            launch { playbackResult { session.favoriteState(track) }.onSuccess { favorite = it.favorite } }
+            if (online) launch { playbackResult { session.request("GET", "/api/acquire") }.onSuccess { canAcquire = it.optJSONObject("status")?.optBoolean("ready") == true } }
+        }
+        app.networkRepository.favoriteChanges.collect { (song, on) -> if (song == id) favorite = on }
+    }
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp), itemVerticalAlignment = Alignment.CenterVertically) {
+        if (playing.waiting != null) PlaybackSpinner() else PwaButton("播放", icon = TfIcon.Play, small = true, onClick = {
+            playing.play(id, id) { app.playbackController.playTrack(track) }
+        })
+        outputs.firstOrNull { it.id == playback.outputTargetId }?.let { OutputPillBadge(it, actions.openOutputSheet) }
+        PwaButton(if (favorite) "取消收藏" else "收藏", icon = if (favorite) TfIcon.HeartFilled else TfIcon.HeartOutline,
+            small = true, onClick = { actions.toggleFavorite(track.copy(isFavorite = favorite)) })
+        PwaButton("加入歌单", small = true, onClick = { actions.openAddToPlaylist(track) })
+        if (canAcquire) {
+            if (saving) PlaybackSpinner() else PwaButton(if (queued) "已加入转存队列" else "转存到曲库", small = true, onClick = {
+                saving = true
+                scope.launch {
+                    app.networkRepository.enqueueAcquire(track).onSuccess {
+                        queued = true
+                        app.playbackStore.showSuccess(if (it == "existed") "《${track.title}》曲库里已经有了" else "《${track.title}》已加入转存队列")
+                    }.onFailure { app.playbackStore.setErrorMessage(it.message ?: "转存失败") }
+                    saving = false
+                }
+            })
         }
     }
 }

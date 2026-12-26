@@ -277,7 +277,7 @@ class NetworkRepository(
     internal var onWriteError: (String) -> Unit = {}
 
     /** [source] 只看某一处的收藏，空的是全部。 */
-    internal suspend fun readFavorites(limit: Int = 0, source: String = ""): Result<ClientApiService.FavoritePage> = withContext(Dispatchers.IO) {
+    internal suspend fun readFavorites(limit: Int = 0, source: String = "", from: Int = 0): Result<ClientApiService.FavoritePage> = withContext(Dispatchers.IO) {
         val generation = syncGeneration.get()
         val (baseUrl, token) = resolveConnection()
             ?: return@withContext Result.failure(IllegalStateException("离线，仅显示本地收藏"))
@@ -286,20 +286,20 @@ class NetworkRepository(
         var first: ClientApiService.FavoritePage? = null
         var total: Int
         do {
-            val page = apiService.getFavorites(baseUrl, token, tracks.size,
+            val page = apiService.getFavorites(baseUrl, token, from + tracks.size,
                 if (limit == 0) 200 else minOf(200, limit - tracks.size), source = source, qualityKey = activeQualityKey())
                 .getOrElse { return@withContext Result.failure(it) }
             if (generation != syncGeneration.get()) return@withContext Result.failure(IllegalStateException("服务端已切换"))
             total = page.total
-            if (page.tracks.isEmpty() && tracks.size < total)
+            if (page.tracks.isEmpty() && from + tracks.size < total)
                 return@withContext Result.failure(IllegalStateException("收藏清单不完整"))
             tracks.addAll(page.tracks)
             rows.addAll(page.rows)
             if (first == null) first = page // 来历说明只有第一页带
-        } while (tracks.size < total && (limit == 0 || tracks.size < limit))
+        } while (from + tracks.size < total && (limit == 0 || tracks.size < limit))
         if (limit == 0 && source.isEmpty()) onlineFavorites.clear()
         tracks.filter { it.id.toLongOrNull() == null }.forEach { onlineFavorites[it.id] = it }
-        Result.success(first!!.copy(tracks = tracks, total = total, rows = rows.takeIf { it.size == tracks.size }.orEmpty()))
+        Result.success(first!!.copy(tracks = tracks, total = total, next = from + tracks.size, rows = rows.takeIf { it.size == tracks.size }.orEmpty()))
     }
 
     internal data class LibraryShelf(val tracks: List<Track>, val albums: List<Album>)
@@ -1399,8 +1399,18 @@ class NetworkRepository(
         postAdminJson(baseUrl, token, "GET", "/api/library/playlists?source=all", null).map { res ->
             val allPlaylists = ClientApiService.parsePlaylistsJson(res.toString(), baseUrl)
             android.util.Log.i("TfCore", "歌单已刷新：count=${allPlaylists.size}，rawKeys=${res.names()}")
-            if (gen == syncGeneration.get() && revision == playlistRevision.get() && res.optJSONArray("playlists") != null &&
-                (allPlaylists.isNotEmpty() || res.optJSONArray("unavailable").let { it == null || it.length() == 0 })) {
+            val unavailable = res.optJSONArray("unavailable")?.let { items ->
+                (0 until items.length()).mapNotNull { items.optJSONObject(it)?.optString("name")?.takeIf(String::isNotBlank) }
+            }.orEmpty()
+            if (gen == syncGeneration.get() && revision == playlistRevision.get() && res.optJSONArray("playlists") != null) {
+                val sources = ClientApiService.playlistSources(res)
+                if (allPlaylists.isEmpty() && unavailable.isNotEmpty()) {
+                    _library.update { cur ->
+                        if (gen != syncGeneration.get() || revision != playlistRevision.get()) cur
+                        else cur.copy(playlistSources = sources, unavailablePlaylists = unavailable)
+                    }
+                    return@map allPlaylists
+                }
                 val prevById = _library.value.playlists.associateBy { it.id }
                 val mergedPls = allPlaylists.map { pl ->
                     val prev = prevById[pl.id] ?: prevById[pl.guid]
@@ -1408,10 +1418,9 @@ class NetworkRepository(
                         pl.copy(trackIds = prev.trackIds)
                     } else pl
                 }
-                val sources = ClientApiService.playlistSources(res)
                 _library.update { cur ->
                     if (gen != syncGeneration.get() || revision != playlistRevision.get()) cur
-                    else cur.copy(playlists = mergedPls, playlistSources = sources)
+                    else cur.copy(playlists = mergedPls, playlistSources = sources, unavailablePlaylists = unavailable)
                 }
                 val handle = ensureRustLibraryHandle()
                 val plArr = res.optJSONArray("playlists")

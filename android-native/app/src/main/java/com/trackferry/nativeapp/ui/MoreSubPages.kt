@@ -81,6 +81,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -2962,6 +2963,10 @@ fun FlowSubPage(onBack: () -> Unit, pick: String? = null, pickKey: Int = 0) {
                             device = "试一句",
                             timeLabel = formatClock(serverNow()),
                             songTitle = route.optString("title").ifBlank { q.take(16) },
+                            trackId = route.optLong("track_id"),
+                            onlineKey = route.optString("online").takeIf { route.optString("source").isNotBlank() }.orEmpty(),
+                            album = route.optString("album"),
+                            durationMs = route.optLong("duration_ms"),
                             artist = route.optString("artist"),
                             artwork = defaultArtworkFor(records.size),
                             hitSourceKey = hitKey,
@@ -3413,6 +3418,9 @@ internal data class OnlineSourceItem(
     val brand: String = "",
     val lastError: String = "",
     val down: Boolean = false,
+    val retryAt: Long = 0,
+    val ok: Int = 0,
+    val failed: Int = 0,
 )
 
 internal fun MutableList<OnlineSourceItem>.setSourceEnabled(key: String, enabled: Boolean) {
@@ -3424,7 +3432,7 @@ internal inline fun <T> rollbackIfCurrent(current: T, submitted: T, rollback: ()
     if (current == submitted) rollback()
 }
 
-private data class SubsonicServerItem(
+internal data class SubsonicServerItem(
     val id: String,
     val name: String,
     val type: String,
@@ -3435,6 +3443,7 @@ private data class SubsonicServerItem(
     val keepMp3: Boolean = false,
     val castMp3: Boolean = false,
     val down: Boolean = false,
+    val info: JSONObject = JSONObject(),
 )
 
 /** 与网页一样，同一项保存成功才更新选中值。 */
@@ -3472,6 +3481,12 @@ private class SettingsExtraUiState {
     var commentsError by mutableStateOf<String?>(null)
     val commentsWrites = SettingWrites<CommentsPrefsValues>()
     /** 转存设置和来源顺序也是整份提交，读到过才能改。 */
+    val acquireWrites = SettingWrites<JSONObject>()
+    var acquireError by mutableStateOf<String?>(null)
+    var acquireScanning by mutableStateOf(false)
+    var fill by mutableStateOf<JSONObject?>(null)
+    var fillSaving by mutableStateOf(false)
+    var neteaseExpired by mutableStateOf(false)
     var acquireKnown by mutableStateOf(false)
     var acquireReadError by mutableStateOf<String?>(null)
     var orderKnown by mutableStateOf(false)
@@ -3500,6 +3515,7 @@ private class SettingsExtraUiState {
     var folderScanning by mutableStateOf(false)
     var folderScanError by mutableStateOf<String?>(null)
     var folderInfoExpanded by mutableStateOf(false)
+    var orderSaving by mutableStateOf(false)
     var libraryOrderError by mutableStateOf<String?>(null)
     var cacheClearSure by mutableStateOf<String?>(null)
     var clearingCacheKind by mutableStateOf<String?>(null)
@@ -3516,6 +3532,8 @@ private class SettingsExtraUiState {
     var feiniuExpired by mutableStateOf(false)
     var xiaomiRelink by mutableStateOf(false)
     var xiaomiSync by mutableStateOf("")
+    var address by mutableStateOf<JSONObject?>(null)
+    var clock by mutableStateOf<JSONObject?>(null)
     var addressKnown by mutableStateOf(false)
     var listsKnown by mutableStateOf(false)
     var listsBusy by mutableStateOf("") // "" | "home" | "copy"
@@ -3523,9 +3541,17 @@ private class SettingsExtraUiState {
     var voiceFormatError by mutableStateOf("")
     var nonMusicWords by mutableStateOf<Int?>(null)
     var acquireStatus by mutableStateOf<JSONObject?>(null)
+    var packing by mutableStateOf(false)
+    var hookData by mutableStateOf<JSONObject?>(null)
+    var hookReadError by mutableStateOf<String?>(null)
+    val textDrafts = mutableStateMapOf<String, String>()
+    val jsonDrafts = mutableStateMapOf<String, String>()
     var hooksFailing by mutableStateOf(emptySet<String>())
     var push by mutableStateOf<SettingReport?>(null)
     var members by mutableStateOf<Int?>(null)
+    var storage by mutableStateOf<JSONObject?>(null)
+    val mediaReports = mutableStateMapOf<String, JSONObject>()
+    var linkedLibraries by mutableStateOf<JSONObject?>(null)
     var storageUsed by mutableStateOf<Long?>(null)
     var storageFallback by mutableStateOf(false)
     val account = MyAccountState()
@@ -3601,6 +3627,7 @@ internal fun buildHookSavePayload(
     keyword: String,
     on: Boolean,
     events: List<String>,
+    templates: Map<String, String>? = null,
 ): JSONObject {
     val isSignedProvider = provider == "dingtalk" || provider == "feishu"
     val trimmedSecret = if (isSignedProvider) signingSecret.trim() else ""
@@ -3617,6 +3644,7 @@ internal fun buildHookSavePayload(
         .put("keyword", if (isSignedProvider) keyword else "")
         .put("on", on)
         .put("events", JSONArray(events))
+        .apply { if (templates != null) put("templates", JSONObject(templates)) }
 }
 
 internal fun resolveFolderOwnTracks(libObj: JSONObject?, orderSize: Int): Int {
@@ -3653,6 +3681,7 @@ private data class LogRowItem(
     val level: String, // "info" | "warn" | "error" | "debug"
     val message: String,
     val attrs: Map<String, String> = emptyMap(),
+    val topic: String = "",
 )
 
 private data class AcquireLayoutOption(
@@ -3892,7 +3921,6 @@ fun SettingsSubPage(
     var updateEarly by remember { mutableStateOf(false) }
     var editingHookId by remember { mutableStateOf<String?>(null) }
     var confirmDeleteHookId by remember { mutableStateOf<String?>(null) }
-    var hookPreviewText by remember { mutableStateOf<String?>(null) }
     var hookSecretBanner by remember(libraryScope) { mutableStateOf<String?>(null) }
     var expandedLogSeq by remember { mutableStateOf<Int?>(null) }
     var updateProxyOpen by remember { mutableStateOf(false) }
@@ -3968,8 +3996,7 @@ fun SettingsSubPage(
     var acquireStatusReady by remember { mutableStateOf<Boolean?>(null) }
     var acquireEffectiveDir by remember { mutableStateOf("") }
     var acquireStatusError by remember { mutableStateOf("") }
-    val acquireFromNames = remember { mutableStateListOf<String>() }
-    val acquireTargetNames = remember { mutableStateListOf<String>() }
+
     var feiniuSyncInterval by remember(libraryScope, liveMode) { mutableStateOf(cached?.feiniuSyncInterval ?: "每 6 小时") }
     var feiniuEditing by remember { mutableStateOf(false) }
     var feiniuConfirmUnlink by remember { mutableStateOf(false) }
@@ -4144,7 +4171,7 @@ fun SettingsSubPage(
             OnlineSourceItem("netease", "网易云", true, lastAt = null, lastMs = 0),
         )
     }
-    var fillMetaOn by remember { mutableStateOf(true) }
+
     var cacheSongsOn by remember { mutableStateOf(true) }
     var cachedSongsCount by remember { mutableIntStateOf(12) }
     var cachedSongsMb by remember { mutableIntStateOf(86) }
@@ -4153,13 +4180,6 @@ fun SettingsSubPage(
     val subsonicServers = remember(libraryScope) { mutableStateListOf<SubsonicServerItem>() }
     var subsonicMax by remember { mutableIntStateOf(8) }
     var showAddSubsonic by remember { mutableStateOf(false) }
-    var subDraftUrl by remember { mutableStateOf("") }
-    var subDraftUser by remember { mutableStateOf("") }
-    var subDraftPw by remember { mutableStateOf("") }
-    var subDraftName by remember { mutableStateOf("") }
-    var subProbePassed by remember(libraryScope) { mutableStateOf(false) }
-    var subProbeNote by remember(libraryScope) { mutableStateOf<Pair<Boolean, String>?>(null) }
-    var subDroppingId by remember { mutableStateOf<String?>(null) }
     var subNoteExpanded by remember { mutableStateOf(false) }
 
     // 转存（AcquireCard.tsx：默认值对齐 flat + lrc=true，路径 /data/downloads + cache）
@@ -4245,12 +4265,6 @@ fun SettingsSubPage(
         ) }
     }
 
-    var backupTab by remember { mutableStateOf("export") } // "export" | "import"
-    var bkSettings by remember { mutableStateOf(true) }
-    var bkDevices by remember { mutableStateOf(true) }
-    var bkSubsonic by remember { mutableStateOf(true) }
-    var bkAlarms by remember { mutableStateOf(true) }
-    var bkCreds by remember { mutableStateOf(false) }
     var backupToast by remember { mutableStateOf<String?>(null) }
 
     // ── 分组 6：关于 状态（对齐 Account.tsx About）──
@@ -4273,7 +4287,7 @@ fun SettingsSubPage(
             time = ts.ifBlank { "--:--:--" },
             level = row.optString("level", "info").lowercase(),
             message = if (topic.isNotBlank() && !msg.startsWith(topic)) "$topic　$msg" else msg,
-            attrs = attrsMap,
+            attrs = attrsMap, topic = topic,
         )
     }
 
@@ -4335,6 +4349,7 @@ fun SettingsSubPage(
         else AdminApiHelper.requestJson(app, "PUT", path, body)
 
     suspend fun readListening() = extraUi.listeningWrites.load({ AdminApiHelper.requestJson(app, "GET", "/api/listening") }) { obj ->
+        extraUi.clock = obj.optJSONObject("clock")
         listenOn = obj.optBoolean("listen", listenOn)
         obj.optLong("interval_ms", 0L).takeIf { it > 0L }?.let { listenIntervalSec = formatSecLabel(it) }
         listenIdleOn = obj.optBoolean("idle", listenIdleOn)
@@ -4462,6 +4477,7 @@ fun SettingsSubPage(
     fun applyAcquireOverview(obj: JSONObject, tasksOnly: Boolean = false) {
         if (!tasksOnly) {
             obj.optJSONObject("settings")?.let { st ->
+                extraUi.acquireWrites.confirm(JSONObject(st.toString()))
                 extraUi.acquireKnown = true
                 extraUi.acquireReadError = null
                 st.optString("place").takeIf { it.isNotBlank() }?.let { acquirePlace = it }
@@ -4490,24 +4506,6 @@ fun SettingsSubPage(
             acquireStatusError = st.optString("error")
             acquireSavedCount = st.optInt("downloaded_files", st.optInt("files", 0))
             acquireSavedMb = (st.optLong("downloaded_bytes", st.optLong("bytes", 0L)) / (1024L * 1024L)).toInt()
-            val fromArr = st.optJSONArray("from")
-            if (fromArr != null) {
-                acquireFromNames.clear()
-                for (i in 0 until fromArr.length()) {
-                    val f = fromArr.optJSONObject(i) ?: continue
-                    val nm = f.optString("name").ifBlank { f.optString("source") }
-                    if (nm.isNotBlank()) acquireFromNames.add(nm)
-                }
-            }
-            val targetArr = st.optJSONArray("targets")
-            if (targetArr != null) {
-                acquireTargetNames.clear()
-                for (i in 0 until targetArr.length()) {
-                    val tg = targetArr.optJSONObject(i) ?: continue
-                    val nm = tg.optString("name").ifBlank { tg.optString("kind") }
-                    if (nm.isNotBlank()) acquireTargetNames.add(nm)
-                }
-            }
             val plArr = st.optJSONArray("places")
             if (plArr != null) {
                 acquirePlaces.clear()
@@ -4518,7 +4516,7 @@ fun SettingsSubPage(
                     val root = p.optString("root")
                     val says = p.optString("says")
                     val ok = p.optBoolean("mounted", true) && p.optBoolean("writable", true)
-                    acquirePlaces.add(QuadAcquirePlace(id, label, root, says, ok))
+                    acquirePlaces.add(QuadAcquirePlace(id, label, root, says, ok, p.optBoolean("mounted", true), p.optLong("free_bytes")))
                 }
             }
         }
@@ -4530,8 +4528,16 @@ fun SettingsSubPage(
 
     suspend fun readAcquire() {
         extraUi.acquireReadError = null
-        AdminApiHelper.requestJson(app, "GET", "/api/acquire").onSuccess(::applyAcquireOverview)
-            .onFailure { if (!extraUi.acquireKnown) extraUi.acquireReadError = it.message?.ifBlank { null } ?: "读取转存设置失败" }
+        extraUi.acquireWrites.load({
+            AdminApiHelper.requestJson(app, "GET", "/api/acquire").mapCatching {
+                check(it.optJSONObject("settings") != null) { "读取转存设置失败" }
+                it
+            }
+        }) { obj ->
+            applyAcquireOverview(obj)
+            obj.getJSONObject("settings")
+        }
+        extraUi.acquireReadError = extraUi.acquireWrites.readError
     }
 
     fun refreshAcquireOverview(onDone: ((String?) -> Unit)? = null) {
@@ -4542,7 +4548,7 @@ fun SettingsSubPage(
         scope.launch {
             AdminApiHelper.requestJson(app, "GET", "/api/acquire")
                 .onSuccess { obj ->
-                    applyAcquireOverview(obj)
+                    applyAcquireOverview(obj, tasksOnly = true)
                     onDone?.invoke(null)
                 }
                 .onFailure { err ->
@@ -4573,7 +4579,7 @@ fun SettingsSubPage(
             }
             AdminApiHelper.requestJson(app, "POST", "/api/acquire/tasks/retry", body)
                 .onSuccess { res ->
-                    res.optJSONObject("overview")?.let(::applyAcquireOverview) ?: refreshAcquireOverview()
+                    res.optJSONObject("overview")?.let { applyAcquireOverview(it, tasksOnly = true) } ?: refreshAcquireOverview()
                     val msg = if (taskId.isBlank()) "已重新排队失败任务" else "已重新排队这首歌"
                     acquireQueueMsg = msg
                     acquireScanNote = msg
@@ -4605,7 +4611,7 @@ fun SettingsSubPage(
         scope.launch {
             AdminApiHelper.requestJson(app, "DELETE", "/api/acquire/tasks")
                 .onSuccess { res ->
-                    res.optJSONObject("overview")?.let(::applyAcquireOverview) ?: refreshAcquireOverview()
+                    res.optJSONObject("overview")?.let { applyAcquireOverview(it, tasksOnly = true) } ?: refreshAcquireOverview()
                     val removed = res.optInt("removed", 0)
                     val msg = if (removed > 0) "已清理 $removed 条已完成记录" else "没有可清理的已完成记录"
                     acquireQueueMsg = msg
@@ -4634,31 +4640,36 @@ fun SettingsSubPage(
         }
         if (!extraUi.acquireKnown) return
         val subdirToSend = if (includeSubdir) acquireSubdir.trim() else acquireSubdirSaved
+        val writes = extraUi.acquireWrites
+        val body = JSONObject(writes.confirmed?.toString() ?: return)
+            .put("place", acquirePlace).put("auto_favorite", acquireAutoFav).put("auto_playlist", acquireAutoPlaylist)
+            .put("auto_scan", acquireAutoScan).put("prefer_quality", acquireQuality).put("duplicate_policy", acquireDupPolicy)
+            .put("layout", acquireLayoutId).put("subdir", subdirToSend).put("embed_tags", acquireEmbedTags)
+            .put("embed_cover", acquireEmbedCover).put("save_album_cover", acquireAlbumCover)
+            .put("embed_lyrics", acquireEmbedLyrics).put("lrc", acquireLrc)
+        if (!writes.offer(body)) return
+        if (includeSubdir) {
+            acquireSubdirSaved = subdirToSend
+            acquireSubdirDirty = false
+        }
+        extraUi.acquireError = null
+        acquireScanNote = null
         scope.launch {
-            val body = JSONObject()
-                .put("place", acquirePlace)
-                .put("auto_favorite", acquireAutoFav)
-                .put("auto_playlist", acquireAutoPlaylist)
-                .put("auto_scan", acquireAutoScan)
-                .put("prefer_quality", acquireQuality)
-                .put("duplicate_policy", acquireDupPolicy)
-                .put("layout", acquireLayoutId)
-                .put("subdir", subdirToSend)
-                .put("embed_tags", acquireEmbedTags)
-                .put("embed_cover", acquireEmbedCover)
-                .put("save_album_cover", acquireAlbumCover)
-                .put("embed_lyrics", acquireEmbedLyrics)
-                .put("lrc", acquireLrc)
-            AdminApiHelper.requestJson(app, "PUT", "/api/acquire/settings", body)
-                .onSuccess {
-                    if (includeSubdir) {
-                        acquireSubdirSaved = subdirToSend
-                        acquireSubdirDirty = false
+            var reply: JSONObject? = null
+            val done = withContext(NonCancellable) {
+                writes.drain { next ->
+                    reply = null
+                    putSettings("/api/acquire/settings", next).onSuccess { result ->
+                        reply = result
+                        result.optJSONObject("settings")?.let { confirmed ->
+                            confirmed.keys().forEach { field -> next.put(field, confirmed.get(field)) }
+                        }
                     }
-                    applyAcquireOverview(it, tasksOnly = false)
-                    if (onSuccessNote != null) acquireScanNote = onSuccessNote
                 }
-                .onFailure { err -> acquireScanNote = err.message ?: "保存转存设置失败" }
+            } ?: return@launch
+            applyAcquireOverview((reply ?: JSONObject()).put("settings", done.confirmed))
+            extraUi.acquireError = done.error?.let { it.message ?: "保存转存设置失败" }
+            if (done.error == null) acquireScanNote = onSuccessNote
         }
     }
 
@@ -4678,45 +4689,22 @@ fun SettingsSubPage(
     var storageTotalBytes by remember { mutableStateOf(0L) }
     var xiaomiLoginOpen by remember { mutableStateOf(false) }
     var xiaomiLoginTab by remember { mutableStateOf("qr") }
-    var xiaomiQrBytes by remember { mutableStateOf<ByteArray?>(null) }
     var xiaomiQrState by remember { mutableStateOf("") }
     var xiaomiPwUser by remember { mutableStateOf("") }
     var xiaomiPwPass by remember { mutableStateOf("") }
     var xiaomiPwChallenge by remember { mutableStateOf("") } // "" | "captcha" | "verify"
     var xiaomiPwCaptchaBytes by remember { mutableStateOf<ByteArray?>(null) }
     var xiaomiPwCode by remember { mutableStateOf("") }
-    var neteaseQrUrl by remember { mutableStateOf("") }
-    var neteaseQrState by remember { mutableStateOf("") }
-    var neteaseLoginErr by remember(libraryScope) { mutableStateOf<String?>(null) }
-    var backupPreviewNote by remember { mutableStateOf<String?>(null) }
-    var backupPendingJson by remember { mutableStateOf<String?>(null) }
-    var backupDryRunSummary by remember { mutableStateOf<String?>(null) }
 
-    fun triggerDownloadDiagnostics(onToast: (String) -> Unit = {}) {
-        if (!AdminApiHelper.isLive(app)) {
-            val msg = "脱敏诊断包已准备好（演示）"
-            diagToast = msg
-            onToast(msg)
-            return
-        }
-        diagToast = "正在导出脱敏诊断包…"
-        onToast("正在导出脱敏诊断包…")
-        scope.launch {
-            AdminApiHelper.requestBytes(app, "GET", "/api/diagnostics")
-                .onSuccess { bytes ->
-                    val file = java.io.File(ctx.cacheDir, "trackferry-diagnostics.txt")
-                    runCatching { file.writeBytes(bytes) }
-                    clipboard.setText(AnnotatedString(bytes.decodeToString().take(80_000)))
-                    val msg = "已导出脱敏诊断包（${bytes.size / 1024} KB，已写入缓存并复制）"
-                    diagToast = msg
-                    onToast(msg)
-                }
-                .onFailure { err ->
-                    val msg = err.message ?: "导出诊断包失败"
-                    diagToast = msg
-                    onToast(msg)
-                }
-        }
+    val saveDiagnostics = rememberDocumentSave("application/json") { result ->
+        extraUi.packing = false
+        diagToast = result?.fold({ "脱敏诊断包已保存" }, { it.message ?: "导出诊断包失败" })
+    }
+    fun triggerDownloadDiagnostics() {
+        if (extraUi.packing) return
+        extraUi.packing = true
+        diagToast = null
+        saveDiagnostics("trackferry-diagnostics.json") { AdminApiHelper.requestBytes(app, "GET", "/api/diagnostics").getOrThrow() }
     }
 
     fun parseEveryMinutes(label: String): Int = when (label) {
@@ -4775,13 +4763,15 @@ fun SettingsSubPage(
     fun pushLibraryOrder(order: List<String>, onFail: (String) -> Unit) {
         if (!AdminApiHelper.isLive(app)) return
         // 后端 SourceFiles 键名就是 "files"，且强校验 order 仅含当前已启用的来源
+        extraUi.orderSaving = true
         val submitted = customLibOrder.toList()
         scope.launch {
-            AdminApiHelper.requestJson(app, "PUT", "/api/library/sources", JSONObject().put("order", JSONArray(order)))
+            putSettings("/api/library/sources", JSONObject().put("order", JSONArray(order)))
                 .onSuccess { extraUi.libraryOrderError = null }
                 .onFailure { err ->
                     rollbackIfCurrent(customLibOrder.toList(), submitted) { onFail(err.message ?: "保存来源顺序失败") }
                 }
+            extraUi.orderSaving = false
         }
     }
 
@@ -4802,6 +4792,7 @@ fun SettingsSubPage(
             return
         }
         extraUi.mediaConnectingKind = kind
+        extraUi.mediaReports.remove(kind)
         scope.launch {
             val body = JSONObject().put("url", url.trim())
             if (byKey) {
@@ -4813,6 +4804,8 @@ fun SettingsSubPage(
             AdminApiHelper.requestJson(app, "POST", "/api/library/servers/$kind", body)
                 .onSuccess { res ->
                     val rep = res.optJSONObject("report")
+                    if (rep != null) extraUi.mediaReports[kind] = rep
+                    if (res.has("libraries")) extraUi.linkedLibraries = res
                     val ok = rep?.optBoolean("ok", true) ?: true
                     if (ok) {
                         SettingsSnapshotCache.update(libraryScope) { old ->
@@ -4997,7 +4990,7 @@ fun SettingsSubPage(
     fun applyLibraryJson(obj: JSONObject) {
         obj.optString("quality").takeIf { it.isNotBlank() }?.let { onlineQuality = it }
         if (obj.has("cast_mp3")) castMp3 = obj.optBoolean("cast_mp3", castMp3)
-        obj.optJSONObject("fill")?.let { fillMetaOn = it.optBoolean("on", fillMetaOn) }
+        if (!extraUi.fillSaving) extraUi.fill = obj.optJSONObject("fill")
         val useObj = obj.optJSONObject("use")
         val everyMin = obj.optInt("every_minutes", -1)
         if (everyMin >= 0) {
@@ -5114,6 +5107,7 @@ fun SettingsSubPage(
                             brand = s.optString("brand").trim(),
                             lastError = s.optString("last_error").trim(),
                             down = sourceDown(s),
+                            retryAt = s.optLong("open_until_ms"), ok = s.optInt("ok"), failed = s.optInt("failed"),
                         ),
                     )
                 }
@@ -5157,6 +5151,50 @@ fun SettingsSubPage(
             extraUi.folderScanning = progress.running
             extraUi.folderScanError = progress.error
         }
+    }
+
+    suspend fun readHooks() {
+                AdminApiHelper.requestJson(app, "GET", "/api/hooks").onSuccess { obj ->
+                    val arr = obj.optJSONArray("hooks") ?: return@onSuccess
+                    extraUi.hookData = obj
+                    extraUi.hookReadError = null
+                    extraUi.hooksFailing = failingHooks(obj)
+                    hookTargets.clear()
+                    for (i in 0 until arr.length()) {
+                        val h = arr.optJSONObject(i) ?: continue
+                        val evArr = h.optJSONArray("events")
+                        val evs = buildList {
+                            if (evArr != null) {
+                                for (j in 0 until evArr.length()) evArr.optString(j).takeIf { it.isNotBlank() }?.let(::add)
+                            }
+                        }
+                        val tplObj = h.optJSONObject("templates")
+                        val tplMap = buildMap<String, String> {
+                            if (tplObj != null) {
+                                val keys = tplObj.keys()
+                                while (keys.hasNext()) {
+                                    val k = keys.next()
+                                    put(k, tplObj.optString(k))
+                                }
+                            }
+                        }
+                        hookTargets.add(
+                            HookTargetItem(
+                                id = h.optString("id"),
+                                provider = h.optString("provider", "generic"),
+                                name = h.optString("name").ifBlank { h.optString("provider", "推送目标") },
+                                target = h.optString("target").ifBlank { h.optString("url") },
+                                enabled = h.optBoolean("on", true),
+                                events = evs,
+                                keyword = h.optString("keyword", ""),
+                                chatId = h.optString("chat_id", ""),
+                                threadId = h.optInt("thread_id", 0),
+                                hasSigningSecret = h.optBoolean("has_signing_secret", false),
+                                templates = tplMap,
+                            ),
+                        )
+                    }
+                }.onFailure { extraUi.hookReadError = it.message ?: "读取推送设置失败" }
     }
 
     suspend fun readMembers() {
@@ -5295,6 +5333,7 @@ fun SettingsSubPage(
                 AdminApiHelper.requestJson(app, "GET", "/api/library/servers").onSuccess { obj ->
                     val arr = obj.optJSONArray("libraries") ?: return@onSuccess
                     extraUi.servers = libraryServerViews(obj)
+                    extraUi.linkedLibraries = obj
                     for (i in 0 until arr.length()) {
                         val s = arr.optJSONObject(i) ?: continue
                         val kind = s.optString("kind")
@@ -5338,6 +5377,7 @@ fun SettingsSubPage(
                 AdminApiHelper.requestJson(app, "GET", "/api/public-url").onSuccess { obj ->
                     val u = resolveJsonUrlParts(obj, "url", "url_parts")
                     streamUrlFrom = obj.optString("from")
+                    extraUi.address = obj
                     extraUi.addressKnown = true
                     if (u.isNotBlank()) {
                         savedStreamUrl = u
@@ -5369,7 +5409,8 @@ fun SettingsSubPage(
             launch { readPlaying() }
             launch {
                 AdminApiHelper.requestJson(app, "GET", "/api/sources/netease/account").onSuccess { obj ->
-                    neteaseLinked = obj.optBoolean("linked", false)
+                    extraUi.neteaseExpired = obj.optBoolean("expired")
+                    neteaseLinked = obj.optBoolean("linked", false) && !extraUi.neteaseExpired
                     neteaseUser = obj.optString("name").ifBlank { obj.optString("nickname") }.ifBlank { obj.optString("user") }
                     readNeteaseVip(obj)
                 }
@@ -5385,32 +5426,13 @@ fun SettingsSubPage(
             launch {
                 AdminApiHelper.requestJson(app, "GET", "/api/sources/subsonic").onSuccess { obj ->
                     obj.optInt("max", 8).takeIf { it > 0 }?.let { subsonicMax = it }
-                    val arr = obj.optJSONArray("servers") ?: return@onSuccess
-                    SourceCatalog.learnFromSubsonicJson(arr, whole = true)
-                    subsonicServers.clear()
-                    for (i in 0 until arr.length()) {
-                        val s = arr.optJSONObject(i) ?: continue
-                        val health = s.optJSONObject("health")
-                        subsonicServers.add(
-                            SubsonicServerItem(
-                                id = s.optString("id"),
-                                name = s.optString("name").ifBlank { "Subsonic 服务器" },
-                                type = s.optString("type", "subsonic"),
-                                url = s.optString("url"),
-                                user = s.optString("user"),
-                                enabled = health?.optBoolean("enabled", true) ?: s.optBoolean("enabled", true),
-                                keep = s.optBoolean("keep", false),
-                                keepMp3 = s.optBoolean("keep_mp3", false),
-                                castMp3 = s.optBoolean("cast_mp3", false),
-                                down = health != null && (sourceDown(health) || health.optBoolean("enabled", true) && health.optString("last_error").isNotBlank()),
-                            ),
-                        )
-                    }
+                    subsonicServers.replaceServers(obj)
                 }
             }
             launch { readAcquire() }
             launch {
                 AdminApiHelper.requestJson(app, "GET", "/api/storage").onSuccess { obj ->
+                    extraUi.storage = obj
                     if (obj.has("used_bytes")) extraUi.storageUsed = obj.optLong("used_bytes")
                     extraUi.storageFallback = obj.optJSONObject("songs")?.optString("fallback").orEmpty().isNotBlank()
                     val lim = obj.optInt("limit_mb", 0)
@@ -5451,45 +5473,7 @@ fun SettingsSubPage(
                 }
             }
             launch {
-                AdminApiHelper.requestJson(app, "GET", "/api/hooks").onSuccess { obj ->
-                    val arr = obj.optJSONArray("hooks") ?: return@onSuccess
-                    extraUi.hooksFailing = failingHooks(obj)
-                    hookTargets.clear()
-                    for (i in 0 until arr.length()) {
-                        val h = arr.optJSONObject(i) ?: continue
-                        val evArr = h.optJSONArray("events")
-                        val evs = buildList {
-                            if (evArr != null) {
-                                for (j in 0 until evArr.length()) evArr.optString(j).takeIf { it.isNotBlank() }?.let(::add)
-                            }
-                        }
-                        val tplObj = h.optJSONObject("templates")
-                        val tplMap = buildMap<String, String> {
-                            if (tplObj != null) {
-                                val keys = tplObj.keys()
-                                while (keys.hasNext()) {
-                                    val k = keys.next()
-                                    put(k, tplObj.optString(k))
-                                }
-                            }
-                        }
-                        hookTargets.add(
-                            HookTargetItem(
-                                id = h.optString("id"),
-                                provider = h.optString("provider", "generic"),
-                                name = h.optString("name").ifBlank { h.optString("provider", "推送目标") },
-                                target = h.optString("target").ifBlank { h.optString("url") },
-                                enabled = h.optBoolean("on", true),
-                                events = evs,
-                                keyword = h.optString("keyword", ""),
-                                chatId = h.optString("chat_id", ""),
-                                threadId = h.optInt("thread_id", 0),
-                                hasSigningSecret = h.optBoolean("has_signing_secret", false),
-                                templates = tplMap,
-                            ),
-                        )
-                    }
-                }
+                readHooks()
             }
             launch {
                 AdminApiHelper.requestJson(app, "GET", "/api/logs?limit=250").onSuccess { parseServerLogs(it) }
@@ -5772,19 +5756,10 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                             canExpand = feiniuServing || wantsForm || feiniuLinked,
                             onToggleExpand = { if (feiniuServing || wantsForm || feiniuLinked) toggleCard("feiniu") },
                         ) {
-                            if (feiniuLinked && !feiniuEditing) {
+                            if (extraUi.feiniuExpired) Text("飞牛音乐登录已失效，请重新登录", color = palette.bad)
+                            if (feiniuLinked && !feiniuEditing && !extraUi.feiniuExpired) {
                                 if (feiniuServing) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.controlSecondaryIconDp),
-                                    ) {
-                                        SettingTallyItem(value = com.trackferry.nativeapp.core.grouped(songsOf("feiniu") ?: feiniuTracks), label = "首歌")
-                                        SettingTallyItem(value = com.trackferry.nativeapp.core.grouped(if (serverArtistCount > 0) serverArtistCount else defaultArtistCount), label = "位歌手")
-                                        SettingTallyItem(
-                                            value = feiniuLastScan.substringBefore(' ').ifBlank { if (AdminApiHelper.isLive(app)) "已同步" else "演示" },
-                                            label = if (feiniuLastScan.isBlank()) "最近同步" else "${feiniuLastScan.substringAfter(' ')}同步",
-                                        )
-                                    }
+                                    LibraryScanInfo(facts?.root, "feiniu")
                                     Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
                                 }
                                 @OptIn(ExperimentalLayoutApi::class)
@@ -5871,7 +5846,7 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
                                     ) {
-                                        SubActionPill(if (feiniuDiscovering) "正在发现…" else "自动发现局域网飞牛") {
+                                        fun discover() {
                                             if (!feiniuDiscovering) {
                                                 feiniuDiscovering = true
                                                 scope.launch {
@@ -5906,12 +5881,14 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                                                 }
                                             }
                                         }
+                                        LaunchedEffect(libraryScope) { discover() }
+                                        SubActionPill(if (feiniuDiscovering) "正在查找…" else "重新查找", enabled = !feiniuDiscovering) { discover() }
                                     }
                                     if (feiniuDiscovered.isNotEmpty()) {
                                         Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
                                         Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp)) {
                                             feiniuDiscovered.forEach { (base, lbl, gate) ->
-                                                SubActionPill("填入：$lbl") {
+                                                SubActionPill("$lbl · $base") {
                                                     feiniuDraftUrl = base
                                                     if (gate) feiniuShowCode = true
                                                     feiniuNotice = "已填入 $base"
@@ -6021,6 +5998,20 @@ LibraryServerSettingCard(
                         name = "Navidrome",
                         report = navidromeReport,
                         view = extraUi.servers["navidrome"],
+                        facts = facts, details = extraUi.linkedLibraries, probe = extraUi.mediaReports["navidrome"],
+                        interval = feiniuSyncInterval, changeInterval = { next ->
+                            val previous = feiniuSyncInterval
+                            pushLibraryEvery(parseEveryMinutes(next)) { err ->
+                                if (feiniuSyncInterval == next) {
+                                    feiniuSyncInterval = previous
+                                    folderScanInterval = previous
+                                }
+                                navidromeNotice = err
+                                extraUi.navidromeNoticeIsError = true
+                            }
+                            feiniuSyncInterval = next
+                            folderScanInterval = next
+                        },
                         defaultPort = 4533,
                         supportsApiKey = false,
                         tokenHint = "密码只用来算出一个令牌，不保存；改了密码，令牌就跟着失效。",
@@ -6109,6 +6100,20 @@ LibraryServerSettingCard(
                         name = "Jellyfin",
                         report = jellyfinReport,
                         view = extraUi.servers["jellyfin"],
+                        facts = facts, details = extraUi.linkedLibraries, probe = extraUi.mediaReports["jellyfin"],
+                        interval = feiniuSyncInterval, changeInterval = { next ->
+                            val previous = feiniuSyncInterval
+                            pushLibraryEvery(parseEveryMinutes(next)) { err ->
+                                if (feiniuSyncInterval == next) {
+                                    feiniuSyncInterval = previous
+                                    folderScanInterval = previous
+                                }
+                                jellyfinNotice = err
+                                extraUi.jellyfinNoticeIsError = true
+                            }
+                            feiniuSyncInterval = next
+                            folderScanInterval = next
+                        },
                         defaultPort = 8096,
                         supportsApiKey = true,
                         tokenHint = "密码只用来换 Jellyfin 发的访问令牌，不保存；在 Jellyfin 控制台的「设备」里能看到并随时撤销。",
@@ -6197,6 +6202,20 @@ LibraryServerSettingCard(
                         name = "Emby",
                         report = embyReport,
                         view = extraUi.servers["emby"],
+                        facts = facts, details = extraUi.linkedLibraries, probe = extraUi.mediaReports["emby"],
+                        interval = feiniuSyncInterval, changeInterval = { next ->
+                            val previous = feiniuSyncInterval
+                            pushLibraryEvery(parseEveryMinutes(next)) { err ->
+                                if (feiniuSyncInterval == next) {
+                                    feiniuSyncInterval = previous
+                                    folderScanInterval = previous
+                                }
+                                embyNotice = err
+                                extraUi.embyNoticeIsError = true
+                            }
+                            feiniuSyncInterval = next
+                            folderScanInterval = next
+                        },
                         defaultPort = 8096,
                         supportsApiKey = true,
                         tokenHint = "密码只用来换 Emby 发的访问令牌，不保存；在 Emby 控制台的「设备」里能看到并随时撤销。",
@@ -6436,8 +6455,12 @@ FolderSettingCard(
                             ) {
                                 Text("${idx + 1}", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.width(DesignTokens.Layout.playerCoverRadiusDp))
-                                Text(libNameOf(key), color = palette.inkBright, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                                SubMiniOrderButton("↑", enabled = idx > 0) {
+                                SourceBadgeIcon(source = if (key == "files") "folder" else key, size = DesignTokens.Layout.gutterDp)
+                                Column(Modifier.weight(1f).padding(start = DesignTokens.Layout.spaceMdDp)) {
+                                    Text(libNameOf(key), color = palette.inkBright, fontSize = DesignTokens.TypeSize.body)
+                                    extraUi.library?.own(key)?.takeIf { it >= 0 }?.let { Text("$it 首", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption) }
+                                }
+                                SubMiniOrderButton("↑", enabled = !extraUi.orderSaving && idx > 0) {
                                     val fromPos = customLibOrder.indexOf(key)
                                     val prevKey = effectiveOrder[idx - 1]
                                     val toPos = customLibOrder.indexOf(prevKey)
@@ -6455,7 +6478,7 @@ FolderSettingCard(
                                     }
                                 }
                                 Spacer(Modifier.width(DesignTokens.Layout.sheetHandleHeightDp))
-                                SubMiniOrderButton("↓", enabled = idx < effectiveOrder.lastIndex) {
+                                SubMiniOrderButton("↓", enabled = !extraUi.orderSaving && idx < effectiveOrder.lastIndex) {
                                     val fromPos = customLibOrder.indexOf(key)
                                     val nextKey = effectiveOrder[idx + 1]
                                     val toPos = customLibOrder.indexOf(nextKey)
@@ -7050,28 +7073,11 @@ FolderSettingCard(
                             xiaomiNotice = "已更新小米账号登录（演示）"
                         } else {
                             xiaomiLoginTab = "qr"
-                            xiaomiQrBytes = null
                             xiaomiPwChallenge = ""
                             xiaomiPwCaptchaBytes = null
                             xiaomiPwCode = ""
-                            xiaomiQrState = "正在获取米家二维码…"
+                            xiaomiQrState = ""
                             xiaomiLoginOpen = true
-                            scope.launch {
-                                AdminApiHelper.requestJson(app, "POST", "/api/xiaomi/qr")
-                                    .onSuccess { qrRes ->
-                                        val qrId = qrRes.optString("id")
-                                        val pngPath = if (qrId.isNotBlank()) {
-                                            "/api/xiaomi/qr.png?id=${java.net.URLEncoder.encode(qrId, "UTF-8")}"
-                                        } else "/api/xiaomi/qr.png"
-                                        AdminApiHelper.requestBytes(app, "GET", pngPath)
-                                            .onSuccess { bytes ->
-                                                xiaomiQrBytes = bytes
-                                                xiaomiQrState = "请用米家 App 扫描二维码并确认"
-                                            }
-                                            .onFailure { xiaomiQrState = it.message ?: "二维码图片加载失败" }
-                                    }
-                                    .onFailure { xiaomiQrState = it.message ?: "启动扫码登录失败" }
-                            }
                         }
                     }
                     if (xiaomiLinked && !confirmUnlinkXiaomi) {
@@ -7098,42 +7104,15 @@ FolderSettingCard(
                     )
                 }
                 if (xiaomiLoginOpen) {
-                    LaunchedEffect(xiaomiLoginOpen, xiaomiLoginTab) {
-                        if (!xiaomiLoginOpen || xiaomiLoginTab != "qr" || !AdminApiHelper.isLive(app)) return@LaunchedEffect
-                        while (xiaomiLoginOpen && xiaomiLoginTab == "qr") {
-                            delay(1500L)
-                            AdminApiHelper.requestJson(app, "GET", "/api/xiaomi/qr").onSuccess { st ->
-                                val state = st.optString("state")
-                                when (state) {
-                                    "linked", "done", "ok", "confirmed" -> {
-                                        AdminApiHelper.requestJson(app, "GET", "/api/xiaomi").onSuccess { x ->
-                                            val acc = x.optJSONObject("account") ?: x
-                                            xiaomiLinked = acc.optBoolean("linked", true)
-                                            xiaomiUserId = acc.optString("user_id", xiaomiUserId)
-                                        }
-                                        xiaomiNotice = "小米账号已关联成功"
-                                        xiaomiLoginOpen = false
-                                    }
-                                    "expired", "failed" -> xiaomiQrState = st.optString("error").ifBlank { "二维码已失效，请重新打开" }
-                                    else -> Unit
-                                }
-                            }
+                    SubActionPill("取消") {
+                        xiaomiLoginOpen = false
+                        xiaomiPwChallenge = ""
+                        xiaomiPwPass = ""
+                        scope.launch {
+                            AdminApiHelper.requestJson(app, "DELETE", "/api/xiaomi/qr")
+                            AdminApiHelper.requestJson(app, "DELETE", "/api/xiaomi/password")
                         }
                     }
-                    SubPageGlassDialogSheet(
-                        title = "关联小米账号",
-                        subtitle = "登录凭据仅保存在你的 NAS 本机",
-                        onDismiss = {
-                            xiaomiLoginOpen = false
-                            xiaomiPwChallenge = ""
-                            if (AdminApiHelper.isLive(app)) {
-                                scope.launch {
-                                    AdminApiHelper.requestJson(app, "DELETE", "/api/xiaomi/qr")
-                                    AdminApiHelper.requestJson(app, "DELETE", "/api/xiaomi/password")
-                                }
-                            }
-                        },
-                    ) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
@@ -7144,33 +7123,11 @@ FolderSettingCard(
                                 onSelect = { xiaomiLoginTab = if (it == "米家扫码") "qr" else "password" },
                             )
                             if (xiaomiLoginTab == "qr") {
-                                val qrBmp = remember(xiaomiQrBytes) {
-                                    xiaomiQrBytes?.let { runCatching { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(DesignTokens.Layout.gutterDp))
-                                        .background(palette.elevated.copy(alpha = 0.65f))
-                                        .padding(DesignTokens.Layout.gutterDp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                                        if (qrBmp != null) {
-                                            Image(
-                                                bitmap = qrBmp.asImageBitmap(),
-                                                contentDescription = "米家登录二维码",
-                                                modifier = Modifier
-                                                    .size(DesignTokens.Layout.playerCoverDp * 2)
-                                                    .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp)),
-                                            )
-                                        }
-                                        Text(
-                                            text = xiaomiQrState.ifBlank { "请用米家 App 扫一扫" },
-                                            color = palette.ink2,
-                                            fontSize = DesignTokens.TypeSize.caption,
-                                        )
-                                    }
+                                XiaomiQr(app) { account ->
+                                    xiaomiLinked = account.optBoolean("linked", true)
+                                    xiaomiUserId = account.optString("user_id", xiaomiUserId)
+                                    xiaomiLoginOpen = false
+                                    xiaomiNotice = "小米账号已关联成功"
                                 }
                             } else {
                                 SubAddressField(label = "小米账号 / 手机号 / 邮箱", value = xiaomiPwUser, onValueChange = { xiaomiPwUser = it })
@@ -7303,7 +7260,6 @@ FolderSettingCard(
                                 }
                             }
                         }
-                    }
                 }
                 if (!xiaomiNotice.isNullOrBlank()) {
                     Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
@@ -7400,7 +7356,7 @@ FolderSettingCard(
                         }
                     }
                     if (streamUrlFrom == "page") {
-                        SubActionPill("恢复默认") {
+                        SubActionPill("恢复成安装时的地址", enabled = !streamUrlTesting) {
                             scope.launch {
                                 AdminApiHelper.requestJson(app, "PUT", "/api/public-url", JSONObject().put("empty", true))
                                     .onSuccess { res ->
@@ -7414,6 +7370,13 @@ FolderSettingCard(
                             }
                         }
                     }
+                }
+                val current = app?.activeBaseUrl().orEmpty().trimEnd('/')
+                val lan = extraUi.address?.optJSONArray("lan_urls")
+                val candidates = listOf(current) + List(lan?.length() ?: 0) { lan!!.optString(it) }
+                candidates.distinct().filter { it.isNotBlank() && it != savedStreamUrl && it != draftStreamUrl && relayAddressLabel(it) == null }.forEach { url ->
+                    PwaButton((if (url == current) "填入当前访问地址" else "填入本机局域网地址") + " ${url.substringAfter("://")}",
+                        small = true, enabled = !streamUrlTesting, onClick = { draftStreamUrl = url; streamUrlResult = null })
                 }
                 if (isLocalDraft && streamUrlResult == null) {
                     Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
@@ -7578,7 +7541,11 @@ FolderSettingCard(
                         subtitle = "这段时间完全不读，说话点歌没反应，网页送歌照常",
                         checked = listenSleepOn,
                         onCheckedChange = {
-                            saveListening(currentListening().copy(sleepOn = it))
+                            val offset = extraUi.clock?.takeIf { c -> c.has("offset_min") }?.optInt("offset_min")
+                            val shift = nasShift(offset)
+                            saveListening(if (it && shift != 0 && listenSleepFrom == "01:00" && listenSleepTo == "07:00")
+                                currentListening().copy(sleepOn = true, sleepFrom = clockText(60 - shift), sleepTo = clockText(420 - shift))
+                                else currentListening().copy(sleepOn = it))
                         },
                     )
                     if (listenSleepOn) {
@@ -7586,61 +7553,23 @@ FolderSettingCard(
                         Text("从几点到几点", color = palette.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
                         Text("结束早于开始时跨过零点，例如 23:00 到 07:00", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
                         Spacer(Modifier.height(6.dp))
-                        val hhmmRe = remember { Regex("^([01]\\d|2[0-3]):[0-5]\\d$") }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                        ) {
-                            Box(modifier = Modifier.weight(1f)) {
-                                SubAddressField(
-                                    label = "开始",
-                                    value = listenSleepFrom,
-                                    onValueChange = { v ->
-                                        val prev = currentListening()
-                                        val next = prev.copy(sleepFrom = v.take(5))
-                                        applyListening(next)
-                                        if (!hhmmRe.matches(next.sleepFrom)) {
-                                            listenSleepError = "请按 HH:MM 填写（例如 01:00）"
-                                        } else if (next.sleepFrom == next.sleepTo) {
-                                            listenSleepError = "开始与结束时间不能相同"
-                                        } else {
-                                            listenSleepError = null
-                                            saveListening(next)
-                                        }
-                                    },
-                                )
-                            }
-                            Text("到", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption, modifier = Modifier.padding(top = 14.dp))
-                            Box(modifier = Modifier.weight(1f)) {
-                                SubAddressField(
-                                    label = "结束",
-                                    value = listenSleepTo,
-                                    onValueChange = { v ->
-                                        val prev = currentListening()
-                                        val next = prev.copy(sleepTo = v.take(5))
-                                        applyListening(next)
-                                        if (!hhmmRe.matches(next.sleepTo)) {
-                                            listenSleepError = "请按 HH:MM 填写（例如 07:00）"
-                                        } else if (next.sleepFrom == next.sleepTo) {
-                                            listenSleepError = "开始与结束时间不能相同"
-                                        } else {
-                                            listenSleepError = null
-                                            saveListening(next)
-                                        }
-                                    },
-                                )
-                            }
+                        val clock = extraUi.clock
+                        val offset = clock?.takeIf { it.has("offset_min") }?.optInt("offset_min")
+                        val shift = nasShift(offset)
+                        fun update(from: String, to: String) {
+                            listenSleepError = if (from == to) "开始与结束时间不能相同" else null
+                            if (from != to) saveListening(currentListening().copy(sleepFrom = from, sleepTo = to))
                         }
-                        if (!listenSleepError.isNullOrBlank()) {
-                            Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                            Text(listenSleepError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            MinutePicker(clockText(clockMinutes(listenSleepFrom) + shift)) { update(clockText(clockMinutes(it) - shift), listenSleepTo) }
+                            Text("到", color = palette.ink2)
+                            MinutePicker(clockText(clockMinutes(listenSleepTo) + shift)) { update(listenSleepFrom, clockText(clockMinutes(it) - shift)) }
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "按你这台设备的时间填。NAS 和你这里同一个时区。",
-                            color = palette.ink3,
-                            fontSize = 11.5.sp,
-                        )
+                        SettingRowError(listenSleepError)
+                        if (offset != null) Text(if (shift == 0) "按你这台设备的时间填。NAS 和你这里同一个时区。"
+                            else "上面是你这台设备的时间。NAS 和你不在一个时区，会自己换算，实际在它的 $listenSleepFrom 到 $listenSleepTo 不读。" +
+                                if (offset == 0) "NAS 用的是 UTC，多半是容器没设时区。" else "",
+                            color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
                     }
                 }
                 if (!extraUi.listenError.isNullOrBlank()) {
@@ -7766,8 +7695,8 @@ FolderSettingCard(
             val enabledSrcCount = onlineSources.count { it.enabled }
             var neteaseConfirmLogout by remember { mutableStateOf(false) }
             var neteaseLoginOpen by remember { mutableStateOf(false) }
-            var neteasePasteMode by remember { mutableStateOf(false) }
-            var neteaseCookieDraft by remember { mutableStateOf("") }
+
+
 
             SettingAccordionCard(
                 title = "在线音源",
@@ -7808,13 +7737,13 @@ FolderSettingCard(
                                     fontSize = DesignTokens.TypeSize.body,
                                     fontWeight = FontWeight.Medium,
                                 )
-                                if (src.key == "netease" && src.enabled) {
+                                if (src.key == "netease" && src.enabled && !src.down && src.lastError.isBlank()) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
                                     ) {
                                         Text(
-                                            text = if (neteaseLinked) neteaseUser.ifBlank { "已登录" } + if (neteaseVip) "，会员" else "" else "没登录，只放免费的",
+                                            text = if (neteaseLinked) neteaseUser.ifBlank { "已登录" } + if (neteaseVip) "，会员" else "" else if (extraUi.neteaseExpired) "登录失效，只放免费的" else "没登录，只放免费的",
                                             color = palette.ink3,
                                             fontSize = DesignTokens.TypeSize.micro,
                                         )
@@ -7852,27 +7781,9 @@ FolderSettingCard(
                                             }
                                         } else {
                                             Text(
-                                                text = "扫码登录",
-                                                color = palette.stone,
-                                                fontSize = DesignTokens.TypeSize.micro,
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier.clickable {
-                                                    neteasePasteMode = false
-                                                    neteaseLoginErr = null
-                                                    neteaseQrUrl = ""
-                                                    neteaseQrState = if (AdminApiHelper.isLive(app)) "正在向 NAS 获取网易云扫码链接…" else ""
-                                                    neteaseLoginOpen = true
-                                                    if (AdminApiHelper.isLive(app)) {
-                                                        scope.launch {
-                                                            AdminApiHelper.requestJson(app, "POST", "/api/sources/netease/qr")
-                                                                .onSuccess { res ->
-                                                                    neteaseQrUrl = res.optString("url")
-                                                                    neteaseQrState = "等待网易云 App 扫码确认（也可复制链接或改用 Cookie 登录）"
-                                                                }
-                                                                .onFailure { neteaseQrState = it.message ?: "获取扫码会话失败" }
-                                                        }
-                                                    }
-                                                },
+                                                text = if (extraUi.neteaseExpired) "重新登录" else "扫码登录",
+                                                color = palette.stone, fontSize = DesignTokens.TypeSize.micro,
+                                                modifier = Modifier.clickable { neteaseLoginOpen = true },
                                             )
                                         }
                                     }
@@ -7914,6 +7825,7 @@ FolderSettingCard(
                                     val statusLine = buildString {
                                         when {
                                             !src.enabled -> append("已关闭")
+                                            src.down -> append("连续失败，${java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(src.retryAt))} 后再试")
                                             src.lastAt != null -> append("上次 ${src.lastAt} · ${src.lastMs}ms")
                                             else -> append("启动后还没用过")
                                         }
@@ -7930,6 +7842,7 @@ FolderSettingCard(
                                     )
                                 }
                             }
+                            SourceRate(src.ok, src.failed)
                             TfSwitch(
                                 checked = src.enabled,
                                 onCheckedChange = { on ->
@@ -7961,113 +7874,12 @@ FolderSettingCard(
                         if (src.key == "netease") SettingRowError(extraUi.rowErrors["source:netease:prefer"])
                     }
                 }
-                if (neteaseLoginOpen) {
-                    LaunchedEffect(neteaseLoginOpen, neteasePasteMode, neteaseQrUrl) {
-                        if (!neteaseLoginOpen || neteasePasteMode || neteaseQrUrl.isBlank() || !AdminApiHelper.isLive(app)) return@LaunchedEffect
-                        while (neteaseLoginOpen && !neteasePasteMode) {
-                            delay(2000L)
-                            AdminApiHelper.requestJson(app, "GET", "/api/sources/netease/qr").onSuccess { res ->
-                                val st = res.optString("state")
-                                if (st == "done") {
-                                    val acc = res.optJSONObject("account")
-                                    neteaseLinked = acc?.optBoolean("linked", true) ?: true
-                                    neteaseUser = acc?.optString("name").orEmpty()
-                                        .ifBlank { acc?.optString("nickname").orEmpty() }
-                                        .ifBlank { "已登录" }
-                                    readNeteaseVip(acc)
-                                    neteaseLoginOpen = false
-                                } else if (st == "expired") {
-                                    neteaseQrState = "二维码已过期，请关闭后重试或粘贴 Cookie"
-                                }
-                            }
-                        }
-                    }
-                    SubPageGlassDialogSheet(
-                        title = "登录网易云音乐",
-                        subtitle = "登录凭据只留在这台机器的 data/private",
-                        onDismiss = {
-                            neteaseLoginOpen = false
-                            if (AdminApiHelper.isLive(app)) {
-                                scope.launch { AdminApiHelper.requestJson(app, "DELETE", "/api/sources/netease/qr") }
-                            }
-                        },
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
-                        ) {
-                            if (neteasePasteMode) {
-                                Text("1. 电脑浏览器打开 music.163.com 并登录", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
-                                Text("2. 按 F12，进“应用程序 → Cookie”", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
-                                Text("3. 复制 MUSIC_U 那一行的值，贴到这里", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
-                                SubPasswordField(
-                                    label = "MUSIC_U",
-                                    value = neteaseCookieDraft,
-                                    onValueChange = { neteaseCookieDraft = it; neteaseLoginErr = null },
-                                )
-                                SubActionPill(label = "登录", accent = true) {
-                                    val cookie = neteaseCookieDraft.trim()
-                                    if (cookie.isEmpty()) {
-                                        neteaseLoginErr = "请粘贴 MUSIC_U 凭据"
-                                    } else if (!AdminApiHelper.isLive(app)) {
-                                        neteaseLinked = true
-                                        neteaseUser = "已登录"
-                                        neteaseCookieDraft = ""
-                                        neteaseLoginOpen = false
-                                    } else {
-                                        neteaseLoginErr = "正在验证凭据…"
-                                        scope.launch {
-                                            AdminApiHelper.requestJson(app, "POST", "/api/sources/netease/account", JSONObject().put("cookie", cookie))
-                                                .onSuccess { acc ->
-                                                    neteaseLinked = acc.optBoolean("linked", true)
-                                                    neteaseUser = acc.optString("name").ifBlank { acc.optString("nickname") }.ifBlank { "已登录" }
-                                                    readNeteaseVip(acc)
-                                                    neteaseCookieDraft = ""
-                                                    neteaseLoginErr = null
-                                                    neteaseLoginOpen = false
-                                                }
-                                                .onFailure { err -> neteaseLoginErr = err.message ?: "凭据校验失败" }
-                                        }
-                                    }
-                                }
-                                if (!neteaseLoginErr.isNullOrBlank()) {
-                                    Text(neteaseLoginErr.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
-                                }
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(DesignTokens.Layout.gutterDp))
-                                        .background(palette.elevated.copy(alpha = 0.65f))
-                                        .padding(DesignTokens.Layout.gutterDp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                                        Text(
-                                            text = if (serverConfig.isSandboxMode) "连接服务器后将在此获取网易云扫码登录" else neteaseQrState.ifBlank { "用网易云音乐 App 扫一扫" },
-                                            color = palette.ink2,
-                                            fontSize = DesignTokens.TypeSize.caption,
-                                        )
-                                        if (neteaseQrUrl.isNotBlank()) {
-                                            SubActionPill("复制扫码登录链接") {
-                                                clipboard.setText(AnnotatedString(neteaseQrUrl))
-                                                neteaseQrState = "已复制登录链接，可直接发送并在网易云中打开确认"
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                SubActionPill(if (neteasePasteMode) "改用扫码" else "扫码登不上？粘贴凭据") {
-                                    neteasePasteMode = !neteasePasteMode
-                                }
-                                SubActionPill("关闭") { neteaseLoginOpen = false }
-                            }
-                        }
-                    }
+                if (neteaseLoginOpen) NeteaseLogin(app, { neteaseLoginOpen = false }) { account ->
+                    extraUi.neteaseExpired = account.optBoolean("expired")
+                    neteaseLinked = account.optBoolean("linked") && !extraUi.neteaseExpired
+                    neteaseUser = account.optString("name")
+                    readNeteaseVip(account)
+                    neteaseLoginOpen = false
                 }
                 SettingThinDivider()
                 Row(
@@ -8086,17 +7898,19 @@ FolderSettingCard(
                     SubActionPill("去改") { openCard("quality") }
                 }
                 SettingThinDivider()
-                SubToggleRow(
-                    title = "补全封面和歌词",
-                    subtitle = if (fillMetaOn) "到开着的平台上找同一首的封面和歌词，曲库都有封面了" else "关着：缺的封面显示占位图",
-                    checked = fillMetaOn,
-                    onCheckedChange = { on ->
-                        fillMetaOn = on
-                        if (AdminApiHelper.isLive(app)) {
-                            scope.launch { AdminApiHelper.requestJson(app, "PUT", "/api/library/fill", JSONObject().put("on", on)) }
+                extraUi.fill?.let { fill ->
+                    SubToggleRow("补全封面和歌词", fillHint(fill), fill.optBoolean("on"), enabled = !extraUi.fillSaving) { on ->
+                        extraUi.fillSaving = true
+                        extraUi.rowErrors.remove("fill")
+                        scope.launch {
+                            putSettings("/api/library/fill", JSONObject().put("on", on))
+                                .onSuccess { it.optJSONObject("fill")?.let { saved -> extraUi.fill = saved } }
+                                .onFailure { extraUi.rowErrors["fill"] = it.message ?: "保存失败" }
+                            extraUi.fillSaving = false
                         }
-                    },
-                )
+                    }
+                    SettingRowError(extraUi.rowErrors["fill"])
+                }
                 SettingThinDivider()
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -8105,7 +7919,7 @@ FolderSettingCard(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("听过的歌留一份", color = palette.ink, fontSize = DesignTokens.TypeSize.body, fontWeight = FontWeight.Medium)
                         Text(
-                            text = if (cacheSongsOn) "已存 $cachedSongsCount 首，$cachedSongsMb MB" else "关着：每次都从线上取",
+                            text = if (cacheSongsOn) "已存 $cachedSongsCount 首，$cachedSongsMb MB" + (if (extraUi.storageFallback) "；选的位置写不进去，暂放在另一处" else "") else "关着：每次都从线上取",
                             color = palette.ink3,
                             fontSize = DesignTokens.TypeSize.micro,
                         )
@@ -8209,249 +8023,16 @@ FolderSettingCard(
                     SubActionPill("添加服务器", accent = true, modifier = Modifier.fillMaxWidth()) { showAddSubsonic = true }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
-                        subsonicServers.forEachIndexed { idx, srv ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(palette.elevated.copy(alpha = 0.48f))
-                                    .padding(DesignTokens.Layout.dockBottomMarginDp),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    SourceBadgeIcon(
-                                        source = "subsonic-${srv.id}",
-                                        brand = srv.type.ifBlank { "subsonic" },
-                                        size = DesignTokens.Layout.controlSecondaryIconDp,
-                                    )
-                                    Spacer(Modifier.width(DesignTokens.Layout.playerCoverRadiusDp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(srv.name, color = palette.inkBright, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                        Text("${srv.url} · ${srv.user}", color = palette.ink3, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    TfSwitch(
-                                        checked = srv.enabled,
-                                        onCheckedChange = { on ->
-                                            val srcKey = "subsonic-${srv.id}"
-                                            extraUi.rowErrors.remove(srcKey)
-                                            setSourceEnabled(srcKey, on)
-                                            if (AdminApiHelper.isLive(app)) {
-                                                scope.launch {
-                                                    AdminApiHelper.requestJson(app, "PATCH", "/api/sources/$srcKey", JSONObject().put("enabled", on))
-                                                        .onSuccess { res ->
-                                                            SourceCatalog.learnFromSourcesJson(res.optJSONArray("sources"), whole = true)
-                                                            SourceCatalog.notifySourcesChanged(srcKey, on)
-                                                            extraUi.rowErrors.remove(srcKey)
-                                                        }
-                                                        .onFailure { err ->
-                                                            setSourceEnabled(srcKey, srv.enabled)
-                                                            extraUi.rowErrors[srcKey] = err.message?.takeIf { it.isNotBlank() } ?: "来源开关没有保存，请重试"
-                                                        }
-                                                }
-                                            } else {
-                                                SourceCatalog.notifySourcesChanged(srcKey, on)
-                                            }
-                                        },
-                                    )
-                                }
-                                SettingRowError(extraUi.rowErrors["subsonic-${srv.id}"])
-                                Spacer(Modifier.height(6.dp))
-                                SubToggleRow(
-                                    title = "听过的存到本机",
-                                    subtitle = if (srv.keep) "音箱放过约 20 秒整首存下" else "不存，每次都从服务器取",
-                                    checked = srv.keep,
-                                    onCheckedChange = { on ->
-                                        subsonicServers[idx] = srv.copy(keep = on)
-                                        if (AdminApiHelper.isLive(app)) {
-                                            scope.launch {
-                                                AdminApiHelper.requestJson(app, "PUT", "/api/sources/subsonic/${srv.id}/keep", JSONObject().put("keep", on))
-                                            }
-                                        }
-                                    },
-                                )
-                                if (srv.keep) {
-                                    SettingSegmentedRow(
-                                        title = "存成",
-                                        subtitle = "原文件更占地方；存不了的改存 MP3",
-                                        options = listOf("原文件", "MP3"),
-                                        selected = if (srv.keepMp3) "MP3" else "原文件",
-                                        onSelect = { sel ->
-                                            val mp3 = sel == "MP3"
-                                            subsonicServers[idx] = srv.copy(keepMp3 = mp3)
-                                            if (AdminApiHelper.isLive(app)) {
-                                                scope.launch {
-                                                    AdminApiHelper.requestJson(app, "PUT", "/api/sources/subsonic/${srv.id}/keep", JSONObject().put("mp3", mp3))
-                                                }
-                                            }
-                                        },
-                                    )
-                                }
-                                SettingSegmentedRow(
-                                    title = "投屏",
-                                    subtitle = "投到电视和投放设备时用原文件还是 MP3",
-                                    options = listOf("原文件", "MP3"),
-                                    selected = if (srv.castMp3) "MP3" else "原文件",
-                                    onSelect = { sel ->
-                                        val mp3 = sel == "MP3"
-                                        subsonicServers[idx] = srv.copy(castMp3 = mp3)
-                                        if (AdminApiHelper.isLive(app)) {
-                                            scope.launch {
-                                                AdminApiHelper.requestJson(app, "PUT", "/api/sources/subsonic/${srv.id}/keep", JSONObject().put("cast_mp3", mp3))
-                                            }
-                                        }
-                                    },
-                                )
-                                Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                                SubActionPill("移除") { subDroppingId = if (subDroppingId == srv.id) null else srv.id }
-                                if (subDroppingId == srv.id) {
-                                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                                    SettingConfirmBox(
-                                        text = "移除后不再问「${srv.name}」，保存的令牌或密码一并删掉。服务器上的歌不受影响；收藏和歌单里它的歌会显示为暂时放不了。",
-                                        confirmLabel = "移除",
-                                        onConfirm = {
-                                            val targetId = srv.id
-                                            if (!AdminApiHelper.isLive(app)) {
-                                                subsonicServers.removeAll { it.id == targetId }
-                                                subDroppingId = null
-                                            } else {
-                                                scope.launch {
-                                                    AdminApiHelper.requestJson(app, "DELETE", "/api/sources/subsonic/$targetId")
-                                                        .onSuccess {
-                                                            subsonicServers.removeAll { it.id == targetId }
-                                                            subDroppingId = null
-                                                        }
-                                                        .onFailure { err ->
-                                                            subProbeNote = false to (err.message ?: "移除失败，请稍后重试")
-                                                            subDroppingId = null
-                                                        }
-                                                }
-                                            }
-                                        },
-                                        onCancel = { subDroppingId = null },
-                                    )
-                                }
-                            }
-                        }
+                        MusicServerRows(app, subsonicServers, extraUi.storage, extraUi.linkedLibraries,
+                            goStorage = { openCard("storage") }, refreshStorage = { extraUi.storage = it })
                         if (!showAddSubsonic && subsonicServers.size < subsonicMax) {
-                            SubActionPill("+ 再加一台服务器") {
-                                showAddSubsonic = true
-                                subProbePassed = false
-                                subProbeNote = null
-                            }
+                            SubActionPill("再加一台服务器") { showAddSubsonic = true }
                         }
                     }
                 }
-
-                if (showAddSubsonic) {
-                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-                    SubAddressField(label = "地址", value = subDraftUrl, onValueChange = { subDraftUrl = it; subProbePassed = false; subProbeNote = null })
-                    Text("服务器网页的地址，带端口；反向代理有子路径的，子路径也写上", color = palette.ink3, fontSize = 11.5.sp)
-                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                    SubAddressField(label = "用户名", value = subDraftUser, onValueChange = { subDraftUser = it; subProbePassed = false; subProbeNote = null })
-                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                    SubPasswordField(label = "密码（必填）", value = subDraftPw, onValueChange = { subDraftPw = it; subProbePassed = false; subProbeNote = null })
-                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                    SubAddressField(label = "名字（可不填）", value = subDraftName, onValueChange = { subDraftName = it })
-                    subProbeNote?.let { (ok, msg) ->
-                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                        Text(msg, color = if (ok) palette.ok else palette.bad, fontSize = DesignTokens.TypeSize.micro)
-                    }
-                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                        SubActionPill("先探测") {
-                            if (subDraftUrl.isBlank() || subDraftUser.isBlank() || subDraftPw.isBlank()) {
-                                subProbeNote = false to "请填完整地址、用户名和密码"
-                                return@SubActionPill
-                            }
-                            if (!AdminApiHelper.isLive(app)) {
-                                subProbePassed = true
-                                subProbeNote = true to "探测通过（演示），可加入音源"
-                            } else {
-                                subProbeNote = true to "正在探测服务器…"
-                                scope.launch {
-                                    val body = JSONObject()
-                                        .put("url", subDraftUrl.trim())
-                                        .put("user", subDraftUser.trim())
-                                        .put("password", subDraftPw)
-                                    AdminApiHelper.requestJson(app, "POST", "/api/sources/subsonic/try", body)
-                                        .onSuccess { obj ->
-                                            val ok = obj.optBoolean("ok", false)
-                                            subProbePassed = ok
-                                            val sampleCount = obj.optJSONArray("samples")?.length() ?: 0
-                                            val errText = obj.optString("error")
-                                            val stepsArr = obj.optJSONArray("steps")
-                                            val lastDetail = if (stepsArr != null && stepsArr.length() > 0) {
-                                                stepsArr.optJSONObject(stepsArr.length() - 1)?.optString("detail").orEmpty()
-                                            } else ""
-                                            val msg = when {
-                                                ok && sampleCount > 0 -> "探测通过（试搜到 $sampleCount 首可播曲目），可以加入"
-                                                ok -> "探测通过，可以保存"
-                                                errText.isNotBlank() -> errText
-                                                lastDetail.isNotBlank() -> lastDetail
-                                                else -> "探测未通过"
-                                            }
-                                            subProbeNote = ok to msg
-                                        }
-                                        .onFailure { err ->
-                                            subProbePassed = false
-                                            subProbeNote = false to (err.message ?: "探测失败")
-                                        }
-                                }
-                            }
-                        }
-                        SubActionPill("加入音源", accent = true) {
-                            if (subDraftUrl.isBlank() || subDraftUser.isBlank() || subDraftPw.isBlank()) {
-                                subProbeNote = false to "请填完整地址、用户名和密码"
-                                return@SubActionPill
-                            }
-                            if (!subProbePassed) {
-                                subProbeNote = false to "请先点「先探测」确认连接通过后再加入"
-                                return@SubActionPill
-                            }
-                            if (!AdminApiHelper.isLive(app)) {
-                                subsonicServers.add(
-                                    SubsonicServerItem(
-                                        id = "sub_${System.currentTimeMillis()}",
-                                        name = subDraftName.trim().ifBlank { "Subsonic 服务器" },
-                                        type = "subsonic",
-                                        url = subDraftUrl.trim(),
-                                        user = subDraftUser.trim(),
-                                        enabled = true,
-                                    ),
-                                )
-                                subDraftUrl = ""; subDraftUser = ""; subDraftPw = ""; subDraftName = ""
-                                subProbePassed = false; subProbeNote = null; showAddSubsonic = false
-                            } else {
-                                scope.launch {
-                                    val body = JSONObject()
-                                        .put("url", subDraftUrl.trim())
-                                        .put("user", subDraftUser.trim())
-                                        .put("password", subDraftPw)
-                                        .put("name", subDraftName.trim())
-                                    AdminApiHelper.requestJson(app, "POST", "/api/sources/subsonic", body)
-                                        .onSuccess { res ->
-                                            val srv = res.optJSONObject("server") ?: res
-                                            subsonicServers.add(
-                                                SubsonicServerItem(
-                                                    id = srv.optString("id").ifBlank { "sub_${System.currentTimeMillis()}" },
-                                                    name = srv.optString("name").ifBlank { subDraftName.trim().ifBlank { "Subsonic 服务器" } },
-                                                    type = srv.optString("type", "subsonic"),
-                                                    url = srv.optString("url").ifBlank { subDraftUrl.trim() },
-                                                    user = srv.optString("user").ifBlank { subDraftUser.trim() },
-                                                    enabled = true,
-                                                    keep = srv.optBoolean("keep", false),
-                                                    keepMp3 = srv.optBoolean("keep_mp3", false),
-                                                    castMp3 = srv.optBoolean("cast_mp3", false),
-                                                ),
-                                            )
-                                            subDraftUrl = ""; subDraftUser = ""; subDraftPw = ""; subDraftName = ""
-                                            subProbePassed = false; subProbeNote = null; showAddSubsonic = false
-                                        }
-                                        .onFailure { err -> subProbeNote = false to (err.message ?: "保存服务器失败") }
-                                }
-                            }
-                        }
-                        SubActionPill("取消") { showAddSubsonic = false }
-                    }
+                if (showAddSubsonic) MusicServerSheet(app, null, { showAddSubsonic = false }) {
+                    subsonicServers.replaceServers(it)
+                    showAddSubsonic = false
                 }
 
                 SettingThinDivider()
@@ -8533,18 +8114,19 @@ FolderSettingCard(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
                     if (acquireReady) {
-                        SubActionPill("扫描曲库") {
-                            if (!AdminApiHelper.isLive(app)) {
-                                acquireScanNote = "已通知曲库服务器扫描，新歌一般几十秒内出现在曲库里"
-                            } else {
-                                scope.launch {
+                        if (extraUi.acquireScanning) PlaybackSpinner()
+                        SubActionPill(if (extraUi.acquireScanning) "通知中" else "扫描曲库", enabled = !extraUi.acquireScanning) {
+                            extraUi.acquireScanning = true
+                            extraUi.acquireError = null
+                            acquireScanNote = null
+                            scope.launch {
+                                try {
                                     AdminApiHelper.requestJson(app, "POST", "/api/acquire/scan")
                                         .onSuccess { res ->
-                                            res.optJSONObject("overview")?.let(::applyAcquireOverview)
+                                            res.optJSONObject("overview")?.let { applyAcquireOverview(it, tasksOnly = true) }
                                             acquireScanNote = "已通知曲库服务器扫描，新歌一般几十秒内出现在曲库里"
-                                        }
-                                        .onFailure { err -> acquireScanNote = err.message ?: "触发扫描失败" }
-                                }
+                                        }.onFailure { extraUi.acquireError = it.message ?: "触发扫描失败" }
+                                } finally { extraUi.acquireScanning = false }
                             }
                         }
                     }
@@ -8562,14 +8144,19 @@ FolderSettingCard(
                     acquirePlaces.forEachIndexed { pIdx, p ->
                         if (pIdx > 0) Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
                         SettingRadioCardOption(
-                            title = if (p.root.isNotBlank()) "${p.label} · ${p.root}" else p.label,
-                            subtitle = p.says.ifBlank { if (p.writable) "目录可用" else "当前不可写" },
+                            title = p.label + " · " + when {
+                                !p.writable -> "写不进去"
+                                extraUi.acquireStatus?.optString("place") == p.id -> "正在用"
+                                else -> "可以用"
+                            },
+                            subtitle = listOfNotNull(p.root, p.says, p.free.takeIf { it > 0 }?.let { "这块盘剩 ${sizeText(it)}" })
+                                .filter(String::isNotBlank).joinToString("\n"),
                             selected = acquirePlace == p.id,
-                            enabled = p.writable,
+                            enabled = p.mounted && p.id != acquirePlace,
                             onClick = { acquirePlace = p.id; pushAcquireSettings() },
                         )
                     }
-                } else {
+                } else if (!liveMode) {
                     SettingRadioCardOption(
                         title = "音乐文件夹 · /music",
                         subtitle = "曲库直接扫描，存进去就能放",
@@ -8609,13 +8196,7 @@ FolderSettingCard(
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp)) {
                         Text("从这里转存", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
-                        Text(
-                            text = acquireFromNames.joinToString("、")
-                                .ifBlank { subsonicServers.filter { it.enabled }.joinToString("、") { it.name } }
-                                .ifBlank { "还没有打开的音乐服务器" },
-                            color = palette.ink2,
-                            fontSize = DesignTokens.TypeSize.caption,
-                        )
+                        AcquireSources(extraUi.acquireStatus?.optJSONArray("from"), "还没有打开的音乐服务器")
                     }
                     Column(modifier = Modifier.weight(0.8f), verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp)) {
                         Text("已存入", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
@@ -8624,12 +8205,7 @@ FolderSettingCard(
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp)) {
                         Text("入库后扫描", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
-                        Text(
-                            text = acquireTargetNames.joinToString("、")
-                                .ifBlank { if (feiniuServing) "飞牛音乐" else "音乐文件夹" },
-                            color = palette.ink2,
-                            fontSize = DesignTokens.TypeSize.caption,
-                        )
+                        AcquireSources(extraUi.acquireStatus?.optJSONArray("targets"), "没有开着的曲库")
                     }
                 }
 
@@ -8685,18 +8261,10 @@ FolderSettingCard(
                     },
                 )
                 Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                SubAddressField(
-                    label = "放进子文件夹（留空直接放在上面选的位置；最多三层，例如“TrackFerry/新歌”）",
-                    value = acquireSubdir,
-                    onValueChange = {
-                        acquireSubdir = it.take(120)
-                        acquireSubdirDirty = acquireSubdir.trim() != acquireSubdirSaved
-                    },
-                )
-                Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                SubActionPill("保存子文件夹") {
-                    pushAcquireSettings(includeSubdir = true, onSuccessNote = "已保存子文件夹设置")
-                }
+                AcquireSubdir(acquireSubdir, {
+                    acquireSubdir = it.take(120)
+                    acquireSubdirDirty = acquireSubdir.trim() != acquireSubdirSaved
+                }) { if (acquireSubdirDirty) pushAcquireSettings(includeSubdir = true) }
 
                 SettingThinDivider()
                 Text("一起写进去", color = palette.inkBright, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
@@ -8718,6 +8286,7 @@ FolderSettingCard(
                     Spacer(Modifier.height(DesignTokens.Layout.spaceSmDp))
                     Text(acquireStatusError, color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
                 }
+                SettingRowError(extraUi.acquireError)
                 if (!acquireScanNote.isNullOrBlank()) {
                     Spacer(Modifier.height(DesignTokens.Layout.spaceSmDp))
                     Text(acquireScanNote.orEmpty(), color = palette.teal, fontSize = DesignTokens.TypeSize.micro)
@@ -9212,7 +8781,7 @@ FolderSettingCard(
             )
             val eventWords = mapOf(
                 "song.started" to "音箱开始播放",
-                "song.played" to "本机开始播放",
+                "song.played" to "发出播放请求",
                 "song.finished" to "音箱播放完毕",
                 "song.failed" to "音箱播放失败",
                 "song.missing" to "歌曲未找到",
@@ -9235,10 +8804,260 @@ FolderSettingCard(
                 expanded = isExpanded("hooks"),
                 onToggle = { toggleCard("hooks") },
             ) {
+                fun newHook(provider: String) {
+                    hookDraftName = ""; hookDraftUrl = ""; hookDraftToken = ""; hookDraftChat = ""; hookDraftThread = ""
+                    hookDraftSigning = ""; hookDraftKeyword = ""; hookFormError = null
+                    extraUi.textDrafts.clear(); extraUi.jsonDrafts.clear()
+                    hookDraftEvents.clear(); hookDraftEvents.addAll(listOf("song.failed", "song.missing", "list.sync_failed"))
+                    addingHookProvider = provider
+                }
+                @Composable fun HookForm() {
+                val providerHelp = mapOf(
+                    "dingtalk" to "复制已有自定义群机器人的 Webhook。机器人开启加签或关键词时，填写下面对应的值。",
+                    "feishu" to "在群设置 → 群机器人 → 添加机器人 → 自定义机器人中复制 Webhook。开启签名或关键词时，填写下面对应的值。",
+                    "wecom" to "在企业微信群设置的「消息推送」或「群机器人」中复制 Webhook。",
+                    "telegram" to "用 BotFather 创建机器人，并将它加入接收消息的群组或频道。私聊需要先向机器人发送一条消息。",
+                    "slack" to "在 Slack 应用的 Incoming Webhooks 中添加目标频道，再复制该频道的 Webhook。",
+                    "discord" to "在频道设置 → 整合 → Webhook 中创建 Webhook，再复制地址。",
+                    "generic" to "给 Home Assistant、n8n 或自己的服务发送带 TrackFerry 签名的 JSON。",
+                )
+                if (addingHookProvider != null) {
+                    val pKey = addingHookProvider!!
+                    val pName = providerNames[pKey] ?: pKey
+                    val editingHook = editingHookId?.let { id -> hookTargets.firstOrNull { it.id == id } }
+                    val keepsHookProvider = editingHook != null && editingHook.provider == pKey
+                    val hasSavedSigningSecret = keepsHookProvider && editingHook.hasSigningSecret
+                    Text("推送平台", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
+                    Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
+                    ) {
+                        providerNames.forEach { (key, label) ->
+                            HookPresetChip(
+                                provider = key,
+                                label = label,
+                                selected = key == pKey,
+                                onClick = {
+                                    if (addingHookProvider != key) {
+                                        hookDraftUrl = ""; hookDraftToken = ""; hookDraftSigning = ""
+                                        hookDraftKeyword = editingHook?.takeIf { it.provider == key }?.keyword.orEmpty()
+                                    }
+                                    addingHookProvider = key
+                                    extraUi.hookDraftClearSigning = false
+                                },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+                    Text(
+                        text = providerHelp[pKey].orEmpty(),
+                        color = palette.ink3,
+                        fontSize = DesignTokens.TypeSize.caption,
+                        lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
+                    )
+                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+                    if (pKey == "telegram") {
+                        SubPasswordField(label = if (keepsHookProvider) "Bot Token（留空保留已保存 Token）" else "Bot Token（必填）", value = hookDraftToken, onValueChange = { hookDraftToken = it; hookFormError = null })
+                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                        SubAddressField(label = "聊天 ID（必填）", value = hookDraftChat, onValueChange = { hookDraftChat = it; hookFormError = null })
+                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                        SubAddressField(label = "话题 ID（选填，数字）", value = hookDraftThread, onValueChange = { hookDraftThread = it.filter(Char::isDigit).take(12) })
+                    } else {
+                        SubPasswordField(label = if (keepsHookProvider) "Webhook 地址（留空保留已保存地址）" else "Webhook 地址", value = hookDraftUrl, onValueChange = { hookDraftUrl = it; hookFormError = null })
+                        if (pKey == "dingtalk" || pKey == "feishu") {
+                            Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                            SubPasswordField(
+                                label = if (hasSavedSigningSecret) "签名密钥（留空保留已保存密钥）" else "签名密钥（可选）",
+                                value = hookDraftSigning,
+                                enabled = !extraUi.hookDraftClearSigning,
+                                onValueChange = {
+                                    hookDraftSigning = it
+                                    if (it.isNotBlank()) extraUi.hookDraftClearSigning = false
+                                },
+                            )
+                            if (hasSavedSigningSecret && hookDraftSigning.isBlank()) {
+                                Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "清除已保存签名密钥",
+                                        color = palette.ink2,
+                                        fontSize = DesignTokens.TypeSize.caption,
+                                    )
+                                    TfSwitch(
+                                        checked = extraUi.hookDraftClearSigning,
+                                        onCheckedChange = { extraUi.hookDraftClearSigning = it },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                            SubAddressField(label = "安全关键词（可选）", value = hookDraftKeyword, onValueChange = { hookDraftKeyword = it.take(40) })
+                        }
+                    }
+                    hookFormError?.let { err ->
+                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                        Text(err, color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
+                    }
+                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                    SubAddressField(label = "显示名称（选填）", value = hookDraftName, onValueChange = { hookDraftName = it.take(40) })
+                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
+                    Text("事件订阅（已选 ${hookDraftEvents.size} 项）", color = palette.inkBright, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                    ) {
+                        eventWords.forEach { (evKey, evLabel) ->
+                            val picked = evKey in hookDraftEvents
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
+                                    .background(if (picked) palette.stone else palette.elevated2)
+                                    .clickable {
+                                        if (picked) hookDraftEvents.remove(evKey) else hookDraftEvents.add(evKey)
+                                    }
+                                    .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.trackCoverRadiusDp),
+                            ) {
+                                Text(evLabel, color = if (picked) palette.inkOnStone else palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
+                    val templates = if (pKey == "generic") extraUi.jsonDrafts else extraUi.textDrafts
+                    HookMessages(app, extraUi.hookData, hookDraftEvents.toList(), eventWords, templates, hookDraftKeyword, pKey == "generic", extraUi.savingHookId == null)
+                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
+                        SubActionPill(if (editingHookId != null) "保存修改" else "保存目标", enabled = extraUi.savingHookId == null, accent = true, modifier = Modifier.weight(1f)) {
+                            val saveId = editingHookId
+                            val isEdit = saveId != null
+                            val target = if (pKey == "telegram") hookDraftChat.trim() else hookDraftUrl.trim()
+                            if (pKey == "telegram" && ((!keepsHookProvider && hookDraftToken.isBlank()) || hookDraftChat.isBlank())) {
+                                hookFormError = "Telegram 需要填写 Bot Token 和聊天 ID"
+                                return@SubActionPill
+                            }
+                            if (!keepsHookProvider && pKey != "telegram" && target.isBlank()) {
+                                hookFormError = "请填写 Webhook 地址"
+                                return@SubActionPill
+                            }
+                            if (hookDraftEvents.isEmpty()) {
+                                hookFormError = "请至少勾选一个事件"
+                                return@SubActionPill
+                            }
+                            val saveOn = if (isEdit) extraUi.hookDraftOn else true
+                            val clearSigning = hasSavedSigningSecret && extraUi.hookDraftClearSigning && hookDraftSigning.isBlank()
+                            if (!AdminApiHelper.isLive(app)) {
+                                if (isEdit) {
+                                    val i = hookTargets.indexOfFirst { it.id == editingHookId }
+                                    if (i >= 0) {
+                                        val old = hookTargets[i]
+                                        val nextHasSecret = when {
+                                            pKey != "dingtalk" && pKey != "feishu" -> false
+                                            clearSigning -> false
+                                            hookDraftSigning.isNotBlank() -> true
+                                            else -> keepsHookProvider && old.hasSigningSecret
+                                        }
+                                        hookTargets[i] = old.copy(
+                                            provider = pKey,
+                                            name = hookDraftName.trim().ifBlank { pName },
+                                            target = target.ifBlank { old.target },
+                                            enabled = saveOn,
+                                            events = hookDraftEvents.toList(),
+                                            keyword = hookDraftKeyword.trim(),
+                                            chatId = hookDraftChat.trim(),
+                                            threadId = hookDraftThread.toIntOrNull() ?: 0,
+                                            hasSigningSecret = nextHasSecret,
+                                        )
+                                    }
+                                } else {
+                                    hookTargets.add(
+                                        HookTargetItem(
+                                            id = "hk_${System.currentTimeMillis()}",
+                                            provider = pKey,
+                                            name = hookDraftName.trim().ifBlank { pName },
+                                            target = target,
+                                            enabled = true,
+                                            events = hookDraftEvents.toList(),
+                                            hasSigningSecret = (pKey == "dingtalk" || pKey == "feishu") && hookDraftSigning.isNotBlank(),
+                                        ),
+                                    )
+                                }
+                                hookDraftUrl = ""; hookDraftToken = ""; hookDraftChat = ""; hookDraftThread = ""
+                                hookDraftSigning = ""; extraUi.hookDraftClearSigning = false; extraUi.hookDraftOn = true; hookDraftKeyword = ""; hookDraftName = ""; hookFormError = null
+                                editingHookId = null; addingHookProvider = null
+                            } else {
+                                extraUi.savingHookId = saveId ?: "new"
+                                val submittedTemplates = templates.toMap()
+                                scope.launch {
+                                    val body = buildHookSavePayload(
+                                        provider = pKey,
+                                        name = hookDraftName.trim().ifBlank { pName },
+                                        url = hookDraftUrl.trim(),
+                                        botToken = hookDraftToken.trim(),
+                                        chatId = hookDraftChat.trim(),
+                                        threadId = hookDraftThread.toIntOrNull() ?: 0,
+                                        signingSecret = hookDraftSigning,
+                                        clearSigningSecret = clearSigning,
+                                        keyword = hookDraftKeyword.trim(),
+                                        on = saveOn,
+                                        events = hookDraftEvents.toList(),
+                                        templates = submittedTemplates,
+                                    )
+                                    val reqMethod = if (isEdit) "PUT" else "POST"
+                                    val reqPath = if (isEdit) "/api/hooks/$saveId" else "/api/hooks"
+                                    AdminApiHelper.requestJson(app, reqMethod, reqPath, body)
+                                        .onSuccess { res ->
+                                            val fallbackHasSecret = when {
+                                                pKey != "dingtalk" && pKey != "feishu" -> false
+                                                clearSigning -> false
+                                                hookDraftSigning.isNotBlank() -> true
+                                                else -> hasSavedSigningSecret
+                                            }
+                                            val updated = HookTargetItem(
+                                                id = res.optString("id").ifBlank { saveId ?: "hk_${System.currentTimeMillis()}" },
+                                                provider = pKey,
+                                                name = res.optString("name").ifBlank { hookDraftName.trim().ifBlank { pName } },
+                                                target = res.optString("target").ifBlank { target },
+                                                enabled = res.optBoolean("on", saveOn),
+                                                events = hookDraftEvents.toList(),
+                                                keyword = res.optString("keyword", hookDraftKeyword.trim()),
+                                                chatId = res.optString("chat_id", hookDraftChat.trim()),
+                                                threadId = res.optInt("thread_id", hookDraftThread.toIntOrNull() ?: 0),
+                                                hasSigningSecret = res.optBoolean("has_signing_secret", fallbackHasSecret),
+                                                templates = submittedTemplates,
+                                            )
+                                            val i = hookTargets.indexOfFirst { it.id == updated.id }
+                                            if (i >= 0) hookTargets[i] = updated else hookTargets.add(updated)
+                                            readHooks()
+                                            hookDraftUrl = ""; hookDraftToken = ""; hookDraftChat = ""; hookDraftThread = ""
+                                            hookDraftSigning = ""; extraUi.hookDraftClearSigning = false; extraUi.hookDraftOn = true; hookDraftKeyword = ""; hookDraftName = ""; hookFormError = null
+                                            editingHookId = null; addingHookProvider = null
+                                        }
+                                        .onFailure { err -> hookFormError = err.message ?: "保存推送目标失败" }
+                                    extraUi.savingHookId = null
+                                }
+                            }
+                        }
+                        SubActionPill("取消", modifier = Modifier.weight(1f), enabled = extraUi.savingHookId == null) {
+                            editingHookId = null
+                            extraUi.hookDraftClearSigning = false
+                            extraUi.hookDraftOn = true
+                            extraUi.textDrafts.clear(); extraUi.jsonDrafts.clear()
+                            addingHookProvider = null
+                        }
+                    }
+                }
+                }
+                extraUi.hookReadError?.let { Text(it, color = palette.bad); PwaButton("重试读取", onClick = { scope.launch { readHooks() } }) }
                 if (hookTargets.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
                         hookTargets.forEach { hook ->
-                            Column(
+                            if (editingHookId == hook.id) HookForm() else Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
@@ -9308,14 +9127,23 @@ FolderSettingCard(
                                     fontSize = DesignTokens.TypeSize.caption,
                                 )
                                 Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                                    SubActionPill(if (hook.provider == "generic") "发送测试事件" else "发测试消息") {
+                                HookActivity(hook, extraUi.hookData, eventWords)
+                                var sending by remember(hook.id) { mutableStateOf(false) }
+                                var testEvent by remember(hook.id) { mutableStateOf("") }
+                                if (hook.provider == "generic") {
+                                    val events = listOf("") + hook.events
+                                    SettingPickIndexButton(events.map { if (it.isBlank()) "通用连接测试" else eventWords[it] ?: it },
+                                        events.indexOf(testEvent).coerceAtLeast(0), { testEvent = events[it] }, enabled = !sending)
+                                }
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
+                                    SubActionPill(if (sending) "正在发送…" else if (hook.provider == "generic") "发送测试事件" else "发测试消息", enabled = !sending) {
                                         if (!AdminApiHelper.isLive(app)) {
                                             hookTargets.updateHook(hook.id) { it.copy(statusText = "测试通过（演示）", statusOk = true) }
                                         } else {
                                             hookTargets.updateHook(hook.id) { it.copy(statusText = "正在发送测试…", statusOk = null) }
                                             scope.launch {
-                                                val ev = hook.events.firstOrNull().orEmpty()
+                                                sending = true
+                                                val ev = testEvent
                                                 val path = if (ev.isNotBlank()) "/api/hooks/${hook.id}/try?event=$ev" else "/api/hooks/${hook.id}/try"
                                                 AdminApiHelper.requestJson(app, "POST", path)
                                                     .onSuccess { res ->
@@ -9326,10 +9154,12 @@ FolderSettingCard(
                                                     .onFailure { err ->
                                                         hookTargets.updateHook(hook.id) { it.copy(statusText = err.message ?: "测试失败", statusOk = false) }
                                                     }
+                                                sending = false
+                                                readHooks()
                                             }
                                         }
                                     }
-                                    SubActionPill("编辑") {
+                                    SubActionPill("编辑", enabled = extraUi.savingHookId == null) {
                                         editingHookId = hook.id
                                         addingHookProvider = hook.provider
                                         hookDraftName = hook.name
@@ -9343,7 +9173,9 @@ FolderSettingCard(
                                         hookDraftKeyword = hook.keyword
                                         hookDraftEvents.clear()
                                         hookDraftEvents.addAll(hook.events)
-                                        hookPreviewText = null
+                                        extraUi.textDrafts.clear()
+                                        extraUi.jsonDrafts.clear()
+                                        (if (hook.provider == "generic") extraUi.jsonDrafts else extraUi.textDrafts).putAll(hook.templates)
                                         hookFormError = null
                                     }
                                     if (hook.provider == "generic") {
@@ -9415,257 +9247,8 @@ FolderSettingCard(
                     Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
                 }
 
-                val providerHelp = mapOf(
-                    "dingtalk" to "复制已有自定义群机器人的 Webhook。机器人开启加签或关键词时，填写下面对应的值。",
-                    "feishu" to "在群设置 → 群机器人 → 添加机器人 → 自定义机器人中复制 Webhook。开启签名或关键词时，填写下面对应的值。",
-                    "wecom" to "在企业微信群设置的「消息推送」或「群机器人」中复制 Webhook。",
-                    "telegram" to "用 BotFather 创建机器人，并将它加入接收消息的群组或频道。私聊需要先向机器人发送一条消息。",
-                    "slack" to "在 Slack 应用的 Incoming Webhooks 中添加目标频道，再复制该频道的 Webhook。",
-                    "discord" to "在频道设置 → 整合 → Webhook 中创建 Webhook，再复制地址。",
-                    "generic" to "给 Home Assistant、n8n 或自己的服务发送带 TrackFerry 签名的 JSON。",
-                )
-                if (addingHookProvider != null) {
-                    val pKey = addingHookProvider!!
-                    val pName = providerNames[pKey] ?: pKey
-                    val editingHook = editingHookId?.let { id -> hookTargets.firstOrNull { it.id == id } }
-                    val keepsHookProvider = editingHook != null && editingHook.provider == pKey
-                    val hasSavedSigningSecret = keepsHookProvider && editingHook.hasSigningSecret
-                    Text("推送平台", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
-                    Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
-                    ) {
-                        providerNames.forEach { (key, label) ->
-                            HookPresetChip(
-                                provider = key,
-                                label = label,
-                                selected = key == pKey,
-                                onClick = {
-                                    addingHookProvider = key
-                                    extraUi.hookDraftClearSigning = false
-                                },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-                    Text(
-                        text = providerHelp[pKey].orEmpty(),
-                        color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.caption,
-                        lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
-                    )
-                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-                    if (pKey == "telegram") {
-                        SubPasswordField(label = "Bot Token（必填）", value = hookDraftToken, onValueChange = { hookDraftToken = it; hookFormError = null })
-                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                        SubAddressField(label = "聊天 ID（必填）", value = hookDraftChat, onValueChange = { hookDraftChat = it; hookFormError = null })
-                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                        SubAddressField(label = "话题 ID（选填，数字）", value = hookDraftThread, onValueChange = { hookDraftThread = it.filter(Char::isDigit).take(12) })
-                    } else {
-                        SubAddressField(label = "Webhook 地址", value = hookDraftUrl, onValueChange = { hookDraftUrl = it; hookFormError = null })
-                        if (pKey == "dingtalk" || pKey == "feishu") {
-                            Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                            SubPasswordField(
-                                label = if (hasSavedSigningSecret) "签名密钥（留空保留已保存密钥）" else "签名密钥（可选）",
-                                value = hookDraftSigning,
-                                enabled = !extraUi.hookDraftClearSigning,
-                                onValueChange = {
-                                    hookDraftSigning = it
-                                    if (it.isNotBlank()) extraUi.hookDraftClearSigning = false
-                                },
-                            )
-                            if (hasSavedSigningSecret && hookDraftSigning.isBlank()) {
-                                Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = "清除已保存签名密钥",
-                                        color = palette.ink2,
-                                        fontSize = DesignTokens.TypeSize.caption,
-                                    )
-                                    TfSwitch(
-                                        checked = extraUi.hookDraftClearSigning,
-                                        onCheckedChange = { extraUi.hookDraftClearSigning = it },
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                            SubAddressField(label = "安全关键词（可选）", value = hookDraftKeyword, onValueChange = { hookDraftKeyword = it.take(40) })
-                        }
-                    }
-                    hookFormError?.let { err ->
-                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                        Text(err, color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
-                    }
-                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                    SubAddressField(label = "显示名称（选填）", value = hookDraftName, onValueChange = { hookDraftName = it.take(40) })
-                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
-                    Text("事件订阅（已选 ${hookDraftEvents.size} 项）", color = palette.inkBright, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                    ) {
-                        eventWords.forEach { (evKey, evLabel) ->
-                            val picked = evKey in hookDraftEvents
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                                    .background(if (picked) palette.stone else palette.elevated2)
-                                    .clickable {
-                                        if (picked) hookDraftEvents.remove(evKey) else hookDraftEvents.add(evKey)
-                                    }
-                                    .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.trackCoverRadiusDp),
-                            ) {
-                                Text(evLabel, color = if (picked) palette.inkOnStone else palette.ink2, fontSize = DesignTokens.TypeSize.caption)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                        SubActionPill("预览消息") {
-                            val ev = hookDraftEvents.firstOrNull() ?: "song.started"
-                            if (!AdminApiHelper.isLive(app)) {
-                                hookPreviewText = "【预览】正在播放《树洞》- 林间信号"
-                            } else {
-                                scope.launch {
-                                    val req = JSONObject()
-                                        .put("event", ev)
-                                        .put("keyword", hookDraftKeyword.trim())
-                                    AdminApiHelper.requestJson(app, "POST", "/api/hooks/preview", req)
-                                        .onSuccess { res -> hookPreviewText = res.optString("text").ifBlank { "预览成功" } }
-                                        .onFailure { err -> hookPreviewText = err.message ?: "预览失败" }
-                                }
-                            }
-                        }
-                    }
-                    if (!hookPreviewText.isNullOrBlank()) {
-                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                        Text(hookPreviewText.orEmpty(), color = palette.ink2, fontSize = DesignTokens.TypeSize.micro)
-                    }
-                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                        SubActionPill(if (editingHookId != null) "保存修改" else "保存目标", enabled = extraUi.savingHookId == null, accent = true, modifier = Modifier.weight(1f)) {
-                            val saveId = editingHookId
-                            val isEdit = saveId != null
-                            val target = if (pKey == "telegram") hookDraftChat.trim() else hookDraftUrl.trim()
-                            if (!isEdit && pKey == "telegram" && (hookDraftToken.isBlank() || hookDraftChat.isBlank())) {
-                                hookFormError = "Telegram 需要填写 Bot Token 和聊天 ID"
-                                return@SubActionPill
-                            }
-                            if (!isEdit && pKey != "telegram" && target.isBlank()) {
-                                hookFormError = "请填写 Webhook 地址"
-                                return@SubActionPill
-                            }
-                            if (hookDraftEvents.isEmpty()) {
-                                hookFormError = "请至少勾选一个事件"
-                                return@SubActionPill
-                            }
-                            val saveOn = if (isEdit) extraUi.hookDraftOn else true
-                            val clearSigning = hasSavedSigningSecret && extraUi.hookDraftClearSigning && hookDraftSigning.isBlank()
-                            if (!AdminApiHelper.isLive(app)) {
-                                if (isEdit) {
-                                    val i = hookTargets.indexOfFirst { it.id == editingHookId }
-                                    if (i >= 0) {
-                                        val old = hookTargets[i]
-                                        val nextHasSecret = when {
-                                            pKey != "dingtalk" && pKey != "feishu" -> false
-                                            clearSigning -> false
-                                            hookDraftSigning.isNotBlank() -> true
-                                            else -> keepsHookProvider && old.hasSigningSecret
-                                        }
-                                        hookTargets[i] = old.copy(
-                                            provider = pKey,
-                                            name = hookDraftName.trim().ifBlank { pName },
-                                            target = target.ifBlank { old.target },
-                                            enabled = saveOn,
-                                            events = hookDraftEvents.toList(),
-                                            keyword = hookDraftKeyword.trim(),
-                                            chatId = hookDraftChat.trim(),
-                                            threadId = hookDraftThread.toIntOrNull() ?: 0,
-                                            hasSigningSecret = nextHasSecret,
-                                        )
-                                    }
-                                } else {
-                                    hookTargets.add(
-                                        HookTargetItem(
-                                            id = "hk_${System.currentTimeMillis()}",
-                                            provider = pKey,
-                                            name = hookDraftName.trim().ifBlank { pName },
-                                            target = target,
-                                            enabled = true,
-                                            events = hookDraftEvents.toList(),
-                                            hasSigningSecret = (pKey == "dingtalk" || pKey == "feishu") && hookDraftSigning.isNotBlank(),
-                                        ),
-                                    )
-                                }
-                                hookDraftUrl = ""; hookDraftToken = ""; hookDraftChat = ""; hookDraftThread = ""
-                                hookDraftSigning = ""; extraUi.hookDraftClearSigning = false; extraUi.hookDraftOn = true; hookDraftKeyword = ""; hookDraftName = ""; hookFormError = null
-                                hookPreviewText = null; editingHookId = null; addingHookProvider = null
-                            } else {
-                                extraUi.savingHookId = saveId
-                                scope.launch {
-                                    val body = buildHookSavePayload(
-                                        provider = pKey,
-                                        name = hookDraftName.trim().ifBlank { pName },
-                                        url = hookDraftUrl.trim(),
-                                        botToken = hookDraftToken.trim(),
-                                        chatId = hookDraftChat.trim(),
-                                        threadId = hookDraftThread.toIntOrNull() ?: 0,
-                                        signingSecret = hookDraftSigning,
-                                        clearSigningSecret = clearSigning,
-                                        keyword = hookDraftKeyword.trim(),
-                                        on = saveOn,
-                                        events = hookDraftEvents.toList(),
-                                    )
-                                    val reqMethod = if (isEdit) "PUT" else "POST"
-                                    val reqPath = if (isEdit) "/api/hooks/$saveId" else "/api/hooks"
-                                    AdminApiHelper.requestJson(app, reqMethod, reqPath, body)
-                                        .onSuccess { res ->
-                                            val fallbackHasSecret = when {
-                                                pKey != "dingtalk" && pKey != "feishu" -> false
-                                                clearSigning -> false
-                                                hookDraftSigning.isNotBlank() -> true
-                                                else -> hasSavedSigningSecret
-                                            }
-                                            val updated = HookTargetItem(
-                                                id = res.optString("id").ifBlank { saveId ?: "hk_${System.currentTimeMillis()}" },
-                                                provider = pKey,
-                                                name = res.optString("name").ifBlank { hookDraftName.trim().ifBlank { pName } },
-                                                target = res.optString("target").ifBlank { target },
-                                                enabled = res.optBoolean("on", saveOn),
-                                                events = hookDraftEvents.toList(),
-                                                keyword = res.optString("keyword", hookDraftKeyword.trim()),
-                                                chatId = res.optString("chat_id", hookDraftChat.trim()),
-                                                threadId = res.optInt("thread_id", hookDraftThread.toIntOrNull() ?: 0),
-                                                hasSigningSecret = res.optBoolean("has_signing_secret", fallbackHasSecret),
-                                            )
-                                            val i = hookTargets.indexOfFirst { it.id == updated.id }
-                                            if (i >= 0) hookTargets[i] = updated else hookTargets.add(updated)
-                                            hookDraftUrl = ""; hookDraftToken = ""; hookDraftChat = ""; hookDraftThread = ""
-                                            hookDraftSigning = ""; extraUi.hookDraftClearSigning = false; extraUi.hookDraftOn = true; hookDraftKeyword = ""; hookDraftName = ""; hookFormError = null
-                                            hookPreviewText = null; editingHookId = null; addingHookProvider = null
-                                        }
-                                        .onFailure { err -> hookFormError = err.message ?: "保存推送目标失败" }
-                                    extraUi.savingHookId = null
-                                }
-                            }
-                        }
-                        SubActionPill("取消", modifier = Modifier.weight(1f)) {
-                            editingHookId = null
-                            extraUi.hookDraftClearSigning = false
-                            extraUi.hookDraftOn = true
-                            hookPreviewText = null
-                            addingHookProvider = null
-                        }
-                    }
-                } else if (hookTargets.isEmpty()) {
+                if (addingHookProvider != null && editingHookId == null) HookForm()
+                else if (hookTargets.isEmpty()) {
                     Text("选择推送目标", color = palette.ink2, fontSize = DesignTokens.TypeSize.dockLabelLineHeight)
                     Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
                     @OptIn(ExperimentalLayoutApi::class)
@@ -9682,7 +9265,7 @@ FolderSettingCard(
                                     editingHookId = null
                                     extraUi.hookDraftOn = true
                                     extraUi.hookDraftClearSigning = false
-                                    addingHookProvider = key
+                                    newHook(key)
                                 },
                             )
                         }
@@ -9692,7 +9275,7 @@ FolderSettingCard(
                         editingHookId = null
                         extraUi.hookDraftOn = true
                         extraUi.hookDraftClearSigning = false
-                        addingHookProvider = "generic"
+                        newHook("generic")
                     }
                 }
 
@@ -10075,7 +9658,7 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
                     onCancelClear = { extraUi.cacheClearSure = null },
                 )
                 SettingStoragePartRow(
-                    dotColor = palette.teal,
+                    dotColor = palette.ok,
                     title = "转码的文件",
                     placeTag = if (storageTranscodePlace == "cache") "缓存目录" else "数据目录",
                     path = if (storageTranscodePlace == "cache" && storageCacheDir.isNotBlank()) "$storageCacheDir/mp3" else "$storageDataDir/cache/mp3",
@@ -10106,7 +9689,7 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
                     onCancelClear = { extraUi.cacheClearSure = null },
                 )
                 SettingStoragePartRow(
-                    dotColor = palette.peach,
+                    dotColor = palette.teal,
                     title = "线上封面",
                     placeTag = "数据目录",
                     path = "/data/cache/covers",
@@ -10137,7 +9720,7 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
                     onCancelClear = { extraUi.cacheClearSure = null },
                 )
                 SettingStoragePartRow(
-                    dotColor = palette.ok,
+                    dotColor = palette.peach,
                     title = "曲库小封面",
                     placeTag = "数据目录",
                     path = "/data/cache/thumbs",
@@ -10180,6 +9763,35 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
                     onConfirmClear = {},
                     onCancelClear = {},
                 )
+                extraUi.storage?.let { storage ->
+                    storage.optJSONObject("cache_dir")?.let { disk ->
+                        val free = disk.optLong("free_bytes")
+                        val total = disk.optLong("disk_bytes")
+                        if (total > 0 && disk.has("free_bytes")) SettingKeyValueRow("缓存目录", "剩 ${sizeText(free)}，共 ${sizeText(total)}")
+                    }
+                    storage.optJSONObject("songs")?.let { songs ->
+                        songs.optString("fallback").takeIf { it.isNotBlank() }?.let { Text(it, color = palette.bad) }
+                        songs.optJSONObject("by")?.let { by ->
+                            for (key in by.keys()) {
+                                val stat = by.optJSONObject(key) ?: continue
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    SourceBadgeIcon(source = key, size = DesignTokens.Layout.gutterDp)
+                                    SettingKeyValueRow(SourceCatalog.sourceDisplayName(key), "${stat.optInt("songs")} 首 · ${sizeText(stat.optLong("bytes"))}")
+                                }
+                            }
+                        }
+                        songs.optJSONObject("last")?.let { last ->
+                            val ok = last.optBoolean("ok")
+                            Text("最近一次（${com.trackferry.nativeapp.core.agoText(last.optLong("at_ms"))}）" +
+                                if (ok) "存下了《${last.optString("title")}》" else "《${last.optString("title")}》没存，${last.optString("reason")}",
+                                color = if (ok) palette.ink2 else palette.bad, fontSize = DesignTokens.TypeSize.caption)
+                        }
+                    }
+                    extraUi.acquireStatus?.takeIf { it.has("downloaded_files") }?.let { saved ->
+                        SettingKeyValueRow("转存", "${saved.optInt("downloaded_files")} 首 · ${sizeText(saved.optLong("downloaded_bytes"))}")
+                        PwaButton("去转存设置", small = true, onClick = { openCard("acquire") })
+                    }
+                }
                 if (!extraUi.cacheNotice.isNullOrBlank()) {
                     Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
                     Text(
@@ -10205,7 +9817,7 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
                 },
                 actions = {
                     SubActionPill("查看日志", modifier = Modifier.weight(1f)) { logsSheetOpen = true }
-                    SubActionPill("诊断包", modifier = Modifier.weight(1f)) {
+                    SubActionPill(if (extraUi.packing) "打包中…" else "诊断包", enabled = !extraUi.packing, modifier = Modifier.weight(1f)) {
                         triggerDownloadDiagnostics()
                     }
                 },
@@ -10412,11 +10024,13 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
         }
     }
 
+    if (topBarScrolled) Box(Modifier.fillMaxWidth().height(with(density) { groupBarOffsetY.toDp() }).background(palette.bg))
     // 吸顶悬浮液态玻璃分组胶囊坞（紧贴 < 更多 顶栏下方 52dp，下方卡片在背后自然流过）
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .offset { IntOffset(0, groupBarOffsetY) }
+            .background(palette.bg)
             .padding(horizontal = DesignTokens.Layout.gutterDp),
     ) {
         SettingsGroupFilterBar(
@@ -10438,17 +10052,13 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
         scrolled = topBarScrolled,
         onBack = onBack,
         onScrollTop = { scope.launch { listState.animateScrollToItem(0) } },
-        modifier = Modifier.align(Alignment.TopCenter),
+        modifier = Modifier.align(Alignment.TopCenter).background(palette.bg),
     )
 
     FloatingBackToTopButton(
         visible = showBackToTop,
-        modifier = Modifier
-            .align(Alignment.BottomEnd)
-            .padding(
-                end = DesignTokens.Layout.gutterDp,
-                bottom = subPageBottomClearance + navBarBottom() - DesignTokens.Layout.controlSecondaryIconDp,
-            ),
+        modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding()
+            .padding(end = DesignTokens.Layout.gutterDp, top = DesignTokens.Layout.spaceMdDp),
         onClick = { scope.launch { listState.animateScrollToItem(0) } },
     )
 
@@ -10458,9 +10068,10 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
         val clipboard = LocalClipboardManager.current
         var logTopicFilter by remember { mutableStateOf("全部主题") }
         var logCopyToast by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(diagToast) { if (diagToast != null) logCopyToast = diagToast }
         val filteredLogs = logEntries.filter { row ->
             (logLevelFilter.isBlank() || row.level == logLevelFilter) &&
-                (logTopicFilter == "全部主题" || row.message.contains(logTopicFilter, ignoreCase = true)) &&
+                (logTopicFilter == "全部主题" || row.topic == logTopicFilter) &&
                 (logQuery.isBlank() || row.message.contains(logQuery, ignoreCase = true))
         }
         Dialog(
@@ -10567,8 +10178,8 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
                             }
                         }
                         Spacer(Modifier.weight(1f))
-                        SubActionPill("下载诊断包") {
-                            triggerDownloadDiagnostics { logCopyToast = it }
+                        SubActionPill(if (extraUi.packing) "打包中…" else "下载诊断包", enabled = !extraUi.packing) {
+                            triggerDownloadDiagnostics()
                         }
                     }
                     // 4. 等宽三列日志列表（.ops-log-box）
@@ -10676,171 +10287,9 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
     }
 
     // 配置备份与恢复弹窗（1:1 对齐 OpsCards.tsx BackupSheet + ops.css）
-    if (backupSheetOpen) {
-        Dialog(
-            onDismissRequest = { backupSheetOpen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-        ) {
-            GlassBottomSheet(
-                visible = true,
-                title = "配置备份与恢复",
-                onDismiss = { backupSheetOpen = false },
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
-                ) {
-                    SegmentedRow(
-                        options = listOf("导出备份", "导入恢复"),
-                        selected = if (backupTab == "export") "导出备份" else "导入恢复",
-                        onSelect = { backupTab = if (it == "导出备份") "export" else "import" },
-                    )
-                    if (backupTab == "export") {
-                        @Composable
-                        fun OpsOptRow(title: String, subtitle: String, checked: Boolean, highlightCred: Boolean = false, onToggle: (Boolean) -> Unit) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                                    .background(palette.elevated.copy(alpha = 0.65f))
-                                    .then(
-                                        if (highlightCred) Modifier.border(DesignTokens.Glass.borderWidth, palette.stone.copy(alpha = 0.35f), RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                                        else Modifier,
-                                    )
-                                    .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.playerCoverRadiusDp),
-                            ) {
-                                SubToggleRow(title, subtitle, checked, onCheckedChange = onToggle)
-                            }
-                        }
-                        OpsOptRow("应用设置", "听歌识别、连续播放、在线源排序与音质", bkSettings) { bkSettings = it }
-                        OpsOptRow("音箱偏好", "接入模式、压住小爱方式、无损转 MP3 与带屏封面", bkDevices) { bkDevices = it }
-                        OpsOptRow("Subsonic 偏好", "音频缓存、兼容格式与角标", bkSubsonic) { bkSubsonic = it }
-                        OpsOptRow("音乐闹钟规则", "时间、法定调休与音源（恢复后默认关闭）", bkAlarms) { bkAlarms = it }
-                        OpsOptRow("同时包含账号与服务器凭据", "小米、Subsonic、飞牛、网易云等登录态（换机一键迁移）", bkCreds, highlightCred = true) { bkCreds = it }
-                        if (bkCreds) {
-                            Text(
-                                text = "提示：已勾选凭据，导出的 JSON 将包含私有登录态，请妥善保存在本地，切勿发送给他人或上传到工单。",
-                                color = palette.stone,
-                                fontSize = DesignTokens.TypeSize.caption,
-                                lineHeight = DesignTokens.TypeSize.captionLineHeight,
-                            )
-                        }
-                        SubActionPill("导出备份 JSON", accent = true, modifier = Modifier.fillMaxWidth()) {
-                            if (!AdminApiHelper.isLive(app)) {
-                                backupToast = if (bkCreds) "已导出含凭据的配置备份（演示）" else "配置备份已导出（演示）"
-                                backupSheetOpen = false
-                            } else {
-                                backupPreviewNote = "正在向 NAS 导出备份…"
-                                scope.launch {
-                                    val q = buildString {
-                                        append("settings=").append(if (bkSettings) "1" else "0")
-                                        append("&devices=").append(if (bkDevices) "1" else "0")
-                                        append("&subsonic=").append(if (bkSubsonic) "1" else "0")
-                                        append("&alarms=").append(if (bkAlarms) "1" else "0")
-                                        append("&credentials=").append(if (bkCreds) "1" else "0")
-                                    }
-                                    AdminApiHelper.requestBytes(app, "GET", "/api/config/export?$q")
-                                        .onSuccess { bytes ->
-                                            val file = java.io.File(ctx.cacheDir, "trackferry-backup.json")
-                                            runCatching { file.writeBytes(bytes) }
-                                            clipboard.setText(AnnotatedString(bytes.decodeToString()))
-                                            backupToast = "已导出配置备份（${bytes.size / 1024} KB），已存至缓存并复制到剪贴板"
-                                            backupPreviewNote = null
-                                            backupSheetOpen = false
-                                        }
-                                        .onFailure { err ->
-                                            backupPreviewNote = err.message ?: "导出配置备份失败"
-                                        }
-                                }
-                            }
-                        }
-                        if (!backupPreviewNote.isNullOrBlank()) {
-                            Text(backupPreviewNote.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                                .background(palette.elevated.copy(alpha = 0.65f))
-                                .border(DesignTokens.Glass.borderWidth, palette.line, RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                                .padding(DesignTokens.Layout.gutterDp),
-                            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
-                        ) {
-                            Text(
-                                text = "可从剪贴板或最近导出的缓存备份（trackferry-backup.json）做整包 dry-run 预检，确认差异后再导入恢复。",
-                                color = palette.ink2,
-                                fontSize = DesignTokens.TypeSize.caption,
-                                lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
-                            )
-                            SubActionPill("从剪贴板 / 缓存备份预检", accent = true) {
-                                if (!AdminApiHelper.isLive(app)) {
-                                    backupToast = "预检通过（演示）"
-                                    backupSheetOpen = false
-                                } else {
-                                    val cachedFile = java.io.File(ctx.cacheDir, "trackferry-backup.json")
-                                    val rawText = clipboard.getText()?.text?.trim()?.takeIf { it.startsWith("{") }
-                                        ?: cachedFile.takeIf { it.isFile }?.readText()?.trim().orEmpty()
-                                    if (!rawText.startsWith("{")) {
-                                        backupPreviewNote = "未在剪贴板或本地缓存中找到备份 JSON，请先复制备份内容"
-                                    } else {
-                                        backupPreviewNote = "正在执行 dry-run 预检…"
-                                        backupPendingJson = null
-                                        backupDryRunSummary = null
-                                        scope.launch {
-                                            runCatching { JSONObject(rawText) }.onFailure {
-                                                backupPreviewNote = "备份 JSON 格式不正确"
-                                            }.onSuccess { body ->
-                                                AdminApiHelper.requestJson(app, "POST", "/api/config/import?dry_run=1", body)
-                                                    .onSuccess { rep ->
-                                                        val applied = rep.optInt("applied_settings", 0)
-                                                        val devices = rep.optJSONArray("applied_devices")?.length() ?: rep.optInt("applied_devices", 0)
-                                                        val alarms = rep.optJSONArray("imported_alarms")?.length() ?: rep.optInt("imported_alarms", 0)
-                                                        backupPendingJson = rawText
-                                                        backupDryRunSummary = "预检通过：将恢复 $applied 项设置、$devices 台音箱偏好、$alarms 条闹钟规则"
-                                                        backupPreviewNote = null
-                                                    }
-                                                    .onFailure { err ->
-                                                        backupPreviewNote = err.message ?: "预检失败"
-                                                    }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if (!backupDryRunSummary.isNullOrBlank() && !backupPendingJson.isNullOrBlank()) {
-                                Text(backupDryRunSummary.orEmpty(), color = palette.ok, fontSize = DesignTokens.TypeSize.caption)
-                                SubActionPill("确认正式导入恢复", accent = true, modifier = Modifier.fillMaxWidth()) {
-                                    val jsonToImport = backupPendingJson ?: return@SubActionPill
-                                    backupPreviewNote = "正在写入配置到 NAS…"
-                                    scope.launch {
-                                        runCatching { JSONObject(jsonToImport) }.onSuccess { body ->
-                                            AdminApiHelper.requestJson(app, "POST", "/api/config/import", body)
-                                                .onSuccess { rep ->
-                                                    val applied = rep.optInt("applied_settings", 0)
-                                                    backupToast = "配置已正式导入恢复（应用 $applied 项设置）"
-                                                    backupPendingJson = null
-                                                    backupDryRunSummary = null
-                                                    backupPreviewNote = null
-                                                    backupSheetOpen = false
-                                                }
-                                                .onFailure { err ->
-                                                    backupPreviewNote = err.message ?: "正式导入失败"
-                                                }
-                                        }
-                                    }
-                                }
-                            }
-                            if (!backupPreviewNote.isNullOrBlank()) {
-                                Text(backupPreviewNote.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    if (backupSheetOpen) ConfigTransfer(app, { backupSheetOpen = false }) { message ->
+        backupToast = message
+        scope.launch { refreshLibraryCardState() }
     }
 
     // 转存任务队列与单首详情弹窗（复用共享 AcquireQueueDialog，位于顶层 Dialog 绝不与底部播放条/Dock 冲突）
@@ -11670,6 +11119,11 @@ private fun LibraryServerSettingCard(
     name: String,
     report: SettingReport,
     view: LibraryServerView?,
+    facts: LibraryFacts?,
+    details: JSONObject?,
+    probe: JSONObject?,
+    interval: String,
+    changeInterval: (String) -> Unit,
     defaultPort: Int,
     supportsApiKey: Boolean,
     tokenHint: String,
@@ -11739,7 +11193,13 @@ private fun LibraryServerSettingCard(
         onToggleExpand = onToggleExpand,
     ) {
         if (formOpen) {
-            SubAddressField(label = "地址", value = url, onValueChange = onUrlChange)
+            val app = LocalContext.current.applicationContext as? TrackFerryApp
+            val host = runCatching { java.net.URI(app?.activeBaseUrl().orEmpty()).host }.getOrNull()
+            SubAddressField(label = "地址", value = url, onValueChange = { if (!connecting) onUrlChange(it) })
+            if (host != null && url != "http://$host:$defaultPort") {
+                Text("也装在这台 NAS 上？", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                PwaButton("$name :$defaultPort", small = true, enabled = !connecting, onClick = { onUrlChange("http://$host:$defaultPort") })
+            }
             Text("$name 网页的地址，带端口（默认 $defaultPort）；反向代理有子路径的，子路径也写上", color = palette.ink3, fontSize = 11.5.sp)
             if (supportsApiKey) {
                 Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
@@ -11752,13 +11212,18 @@ private fun LibraryServerSettingCard(
             Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
             SubAddressField(label = if (byKey) "用户名（可不填）" else "用户名", value = user, onValueChange = onUserChange)
             Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-            SubPasswordField(label = if (byKey) "API 密钥" else "密码", value = secret, onValueChange = onSecretChange)
+            var reveal by remember(byKey) { mutableStateOf(false) }
+            val secretLabel = if (byKey) "API 密钥" else "密码"
+            if (reveal) SubAddressField(secretLabel, secret) { if (!connecting) onSecretChange(it) }
+            else SubPasswordField(secretLabel, secret, !connecting, onSecretChange)
+            PwaButton((if (reveal) "隐藏" else "显示") + secretLabel, small = true, onClick = { reveal = !reveal })
+            if (connecting || probe != null) ServerSteps(probe, connecting, library = true)
             Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
             Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
                 SubActionPill(
                     label = if (connecting) "正在连接…" else "连接",
                     accent = true,
-                    enabled = canConnect && !connecting,
+                    enabled = canConnect && !connecting && url.isNotBlank() && (byKey || user.isNotBlank()) && secret.isNotBlank(),
                     onClick = onConnect,
                 )
                 SubActionPill("取消", enabled = !connecting, onClick = onCancelForm)
@@ -11771,6 +11236,20 @@ private fun LibraryServerSettingCard(
                 lineHeight = 16.sp,
             )
         } else if (linked) {
+            if (serving) {
+                if (!view?.error.isNullOrBlank()) Text("$name 刚才没有应答。${view?.error}。服务器恢复后自动接上，不用重新登录。", color = palette.bad)
+                LibraryScanInfo(facts?.root, name.lowercase())
+                SettingChoiceRow("自动同步", "$name 里新加的歌、收藏和歌单隔多久读一次",
+                    listOf("每 5 分钟", "每 15 分钟", "每 30 分钟", "每 1 小时", "每 3 小时", "每 6 小时", "每 12 小时", "每 24 小时", "关"), interval, onSelect = changeInterval)
+                details?.optJSONArray("libraries")?.let { list ->
+                    for (i in 0 until list.length()) {
+                        val item = list.optJSONObject(i) ?: continue
+                        if (item.optString("kind") != name.lowercase()) continue
+                        item.optString("server_version").takeIf { it.isNotEmpty() }?.let { SettingKeyValueRow("版本", it) }
+                        item.optLong("linked_ms").takeIf { it > 0 }?.let { SettingKeyValueRow("连接", com.trackferry.nativeapp.core.agoText(it)) }
+                    }
+                }
+            }
             @OptIn(ExperimentalLayoutApi::class)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
@@ -11813,6 +11292,8 @@ private data class QuadAcquirePlace(
     val root: String,
     val says: String,
     val writable: Boolean,
+    val mounted: Boolean,
+    val free: Long,
 )
 
 @Composable
@@ -12631,6 +12112,7 @@ internal fun SegmentedRow(
     options: List<String>,
     selected: String,
     enabled: Boolean = true,
+    disabledOption: String? = null,
     onSelect: (String) -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -12696,12 +12178,12 @@ internal fun SegmentedRow(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(DesignTokens.Layout.gutterDp))
-                        .clickable(enabled = enabled) { onSelect(opt) },
+                        .clickable(enabled = enabled && disabledOption != opt) { onSelect(opt) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = opt,
-                        color = textColor,
+                        color = if (disabledOption == opt) palette.ink3 else textColor,
                         fontSize = DesignTokens.TypeSize.micro,
                         fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
@@ -12934,4 +12416,36 @@ internal fun resolveJsonUrlParts(obj: JSONObject, rawKey: String, partsKey: Stri
         }
     }
     return obj.optString(rawKey).trim().trimEnd('/')
+}
+
+@Composable
+private fun AcquireSubdir(value: String, edit: (String) -> Unit, save: () -> Unit) {
+    val palette = LocalPalette.current
+    var focused by remember { mutableStateOf(false) }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    Text("放进子文件夹", color = palette.ink, fontSize = DesignTokens.TypeSize.body)
+    Text("留空直接放在上面选的位置；最多三层，例如“TrackFerry/新歌”", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+    BasicTextField(value, edit, singleLine = true, textStyle = TextStyle(color = palette.ink, fontSize = DesignTokens.TypeSize.body),
+        modifier = Modifier.fillMaxWidth().background(palette.elevated, RoundedCornerShape(DesignTokens.Layout.spaceMdDp))
+            .padding(DesignTokens.Layout.spaceXlDp).onFocusChanged {
+                if (focused && !it.isFocused) save()
+                focused = it.isFocused
+            },
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { focus.clearFocus() }),
+        decorationBox = { field -> Box { if (value.isBlank()) Text("不用子文件夹", color = palette.ink3); field() } })
+}
+
+@Composable
+private fun AcquireSources(items: JSONArray?, empty: String) {
+    val palette = LocalPalette.current
+    if (items == null || items.length() == 0) Text(empty, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+    else for (i in 0 until items.length()) {
+        val row = items.optJSONObject(i) ?: continue
+        val key = row.optString("source").ifBlank { row.optString("kind") }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SourceBadgeIcon(source = if (key == "files") "library" else key, brand = row.optString("type"), size = DesignTokens.Layout.gutterDp)
+            Text(row.optString("name").ifBlank { key }, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+        }
+    }
 }

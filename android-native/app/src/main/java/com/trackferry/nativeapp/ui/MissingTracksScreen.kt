@@ -1,8 +1,5 @@
 package com.trackferry.nativeapp.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.draw.drawBehind
@@ -113,7 +110,8 @@ internal fun sandboxMissingTracks(): List<MissingTrackItem> = listOf(
 
 internal suspend fun loadMissingTracks(app: TrackFerryApp?): Pair<List<MissingTrackItem>, String?> = withContext(Dispatchers.IO) {
     if (!AdminApiHelper.isLive(app)) {
-        return@withContext sandboxMissingTracks() to null
+        return@withContext if (app == null || app.serverConfig.value.isSandboxMode) sandboxMissingTracks() to null
+            else emptyList<MissingTrackItem>() to "当前未连接到曲库服务"
     }
     val res = AdminApiHelper.requestJson(app, "GET", "/api/library/missing")
     res.fold(
@@ -231,7 +229,7 @@ fun MissingTracksScreen(
     var busyKey by remember { mutableStateOf("") }
     var batchBusy by remember { mutableStateOf(false) }
     var toastMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
-    val acquireTasks = remember { mutableStateListOf<AcquireTaskItem>() }
+    var acquireTasks by remember { mutableStateOf(emptyList<AcquireTaskItem>()) }
     var showAcquireQueueDialog by remember { mutableStateOf(false) }
     var selectedAcquireTaskId by remember { mutableStateOf<String?>(null) }
     var acquireQueueBusy by remember { mutableStateOf(false) }
@@ -245,8 +243,7 @@ fun MissingTracksScreen(
             acquireReady = status.optBoolean("ready", false)
         }
         parseAcquireTasksJson(overview)?.let { parsed ->
-            acquireTasks.clear()
-            acquireTasks.addAll(parsed)
+            acquireTasks = parsed
         }
     }
 
@@ -288,8 +285,7 @@ fun MissingTracksScreen(
         if (acquireQueueBusy) return
         if (!isLive || app == null) {
             val kept = acquireTasks.filter { it.isActive }
-            acquireTasks.clear()
-            acquireTasks.addAll(kept)
+            acquireTasks = kept
             acquireQueueMsg = "已清理已完成记录"
             return
         }
@@ -331,9 +327,11 @@ fun MissingTracksScreen(
         }
     }
 
-    LaunchedEffect(isLive) {
+    var retry by remember { mutableStateOf(0) }
+    LaunchedEffect(isLive, retry, LocalListSession.current) {
+        error = null
         val (loaded, err) = loadMissingTracks(app)
-        songs = loaded
+        songs = loaded.takeIf { err == null }
         error = err
         refreshAcquireQueue()
     }
@@ -360,17 +358,23 @@ fun MissingTracksScreen(
         } else {
             cur.filterNot { it.title == item.title && it.artist == item.artist }
         }
-        gone = if (restore) null else item
         scope.launch {
             val payload = JSONObject()
                 .put("title", item.title)
                 .put("artist", item.artist)
                 .put("back", restore)
             val res = postMissingJson(app, "/api/library/missing/dismiss", payload)
-            if (res.isFailure) {
+            if (res.isSuccess) {
+                gone = if (restore) null else item
+                if (isLive) {
+                    val (updated, issue) = loadMissingTracks(app)
+                    if (issue == null) songs = updated
+                }
+            } else {
+                songs = cur
                 error = res.exceptionOrNull()?.message ?: "操作失败"
                 val (reloaded, _) = loadMissingTracks(app)
-                songs = reloaded
+                if (reloaded.isNotEmpty()) songs = reloaded
             }
         }
     }
@@ -417,33 +421,21 @@ fun MissingTracksScreen(
         }
     }
 
+    val saveCsv = rememberDocumentSave("text/csv") { result ->
+        result?.onSuccess { toastMsg = true to "已导出缺歌 CSV" }
+            ?.onFailure { toastMsg = false to (it.message ?: "导出缺歌表格失败") }
+    }
     fun exportCsv() {
-        if (AdminApiHelper.isLive(app)) {
-            scope.launch {
-                AdminApiHelper.requestBytes(app, "GET", "/api/library/missing.csv")
-                    .onSuccess { bytes ->
-                        val csvText = bytes.decodeToString()
-                        val file = java.io.File(context.cacheDir, "trackferry-missing.csv")
-                        runCatching { file.writeBytes(bytes) }
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("TrackFerry 缺歌清单", csvText))
-                        toastMsg = true to "已导出缺歌 CSV（已保存到缓存并复制到剪贴板）"
-                    }
-                    .onFailure { err ->
-                        toastMsg = false to (err.message ?: "导出缺歌表格失败")
-                    }
-            }
-            return
+        saveCsv("trackferry-missing.csv") {
+            if (isLive) AdminApiHelper.requestBytes(app, "GET", "/api/library/missing.csv").getOrThrow()
+            else buildString {
+                appendLine("歌名,歌手,播放次数,最近播放,所属歌单")
+                songs.orEmpty().forEach { song ->
+                    appendLine(listOf(song.title, song.artist, song.plays.toString(), formatMissingDay(song.lastMs), song.lists.joinToString("/"))
+                        .joinToString(",") { "\"" + it.replace("\"", "\"\"") + "\"" })
+                }
+            }.toByteArray()
         }
-        val csv = buildString {
-            appendLine("歌名,歌手,播放次数,最近播放,所属歌单")
-            songs.orEmpty().forEach { s ->
-                appendLine("\"${s.title}\",\"${s.artist}\",${s.plays},\"${formatMissingDay(s.lastMs)}\",\"${s.lists.joinToString("/")}\"")
-            }
-        }
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText("TrackFerry 缺歌清单", csv))
-        toastMsg = true to "已复制缺歌表格（CSV）到剪贴板"
     }
 
     val serversSaid = rememberServersSaid(app)
@@ -489,6 +481,7 @@ fun MissingTracksScreen(
                             modifier = Modifier.padding(top = DesignTokens.Layout.gutterDp),
                         ) {
                             if (acquireReady) {
+                            if (batchBusy) PlaybackSpinner()
                                 PwaButton(
                                     text = if (batchBusy) "正在排队" else "经${serversSaid}全部补齐",
                                     kind = PwaBtnKind.Primary,
@@ -537,11 +530,13 @@ fun MissingTracksScreen(
                     }
                     if (!error.isNullOrBlank()) {
                         Text(error.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.caption, modifier = Modifier.padding(top = DesignTokens.Layout.spaceLgDp))
+                        PwaButton("重试", small = true, onClick = { retry++ })
                     }
                 }
             }
 
-            if (songs != null && sortedSongs.isEmpty()) {
+            if (songs == null && error == null) item { LoadingState("正在读取缺歌清单…") }
+            if (songs != null && sortedSongs.isEmpty() && error == null) {
                 item(key = "missing_empty") {
                     Text(
                         text = "点过的歌，曲库里都有。",
@@ -583,6 +578,11 @@ fun MissingTracksScreen(
                         size = DesignTokens.Layout.hitCoverDp,
                         cornerRadius = DesignTokens.Layout.trackCoverRadiusDp,
                         hideArtwork = false,
+                        coverUrl = if (isLive && s.artist.isNotBlank() && app != null) {
+                            val title = java.net.URLEncoder.encode(s.title, "UTF-8")
+                            val artist = java.net.URLEncoder.encode(s.artist, "UTF-8")
+                            "${app.activeBaseUrl().trimEnd('/')}/api/cover/find?title=$title&artist=$artist&size=160&quick=1"
+                        } else null,
                     )
                     Column(
                         modifier = Modifier.weight(1f).padding(start = DesignTokens.Layout.space2xlDp),
@@ -612,7 +612,7 @@ fun MissingTracksScreen(
                                 .clickable(enabled = busyKey.isEmpty()) { fillOne(s) },
                             contentAlignment = Alignment.Center,
                         ) {
-                            SvgPathIcon(
+                            if (busyKey == rowKey) PlaybackSpinner() else SvgPathIcon(
                                 pathData = "M12 4v10m0 0-4-4m4 4 4-4M5 18h14",
                                 tint = if (busyKey == rowKey) palette.stone else palette.ink2,
                                 size = DesignTokens.Layout.gutterDp,

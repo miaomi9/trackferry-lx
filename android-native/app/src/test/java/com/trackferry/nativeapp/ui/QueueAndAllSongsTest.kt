@@ -5,6 +5,7 @@ import com.trackferry.nativeapp.core.ListRules
 import com.trackferry.nativeapp.data.NetworkRepository
 import com.trackferry.nativeapp.model.ArtworkPalette
 import com.trackferry.nativeapp.model.LibrarySnapshot
+import com.trackferry.nativeapp.network.ClientApiService
 import com.trackferry.nativeapp.model.Track
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -20,6 +21,92 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class QueueAndAllSongsTest {
+    @Test fun playbackFailureMarksOnlyThePressedRowAndRetryClearsIt() = runBlocking {
+        val track = tracks(1).single()
+        val loading = com.trackferry.nativeapp.model.PlaybackSnapshot(listOf(track), isBuffering = true)
+        val flow = kotlinx.coroutines.flow.MutableStateFlow(loading)
+        val feedback = EntryPlayback(this, flow)
+        feedback.play("a", track.id) {}
+        kotlinx.coroutines.yield()
+        assertEquals("a", feedback.waiting)
+        flow.value = loading.copy(isBuffering = false, notice = com.trackferry.nativeapp.model.PlaybackNotice("失败", true))
+        kotlinx.coroutines.yield()
+        assertTrue(feedback.failed("a"))
+        assertFalse(feedback.failed("b"))
+        feedback.play("a", track.id) { flow.value = loading.copy(isBuffering = false, isPlaying = true) }
+        kotlinx.coroutines.yield()
+        assertFalse(feedback.failed("a"))
+        assertEquals(null, feedback.waiting)
+    }
+
+    @Test fun failedRulesKeepConfirmedValuesAndRejectOverlapAndLateReads() = runBlocking {
+        val rules = LibraryRules()
+        rules.read(JSONObject("""{"listening":{"remember":true}}"""), rules.revision)
+        val previous = rules.value
+        val old = rules.revision
+        assertFalse(rules.save(previous.copy(excluded = true)) { _, _ ->
+            assertTrue(rules.busy)
+            assertFalse(rules.save(previous.copy(ordered = true)) { _, _ -> error("重复写入") })
+            error("服务拒绝")
+        })
+        assertEquals(previous, rules.value)
+        assertFalse(rules.busy)
+        assertEquals("服务拒绝", rules.error)
+        assertTrue(rules.save(previous.copy(byTitle = true)) { _, body -> body })
+        rules.read(JSONObject(), old)
+        assertEquals(previous.copy(byTitle = true), rules.value)
+        assertEquals(null, rules.error)
+    }
+
+    @Test fun duetHidesOnlyTheCurrentArtistAndKeepsEachGuestOnce() {
+        assertEquals(true to listOf("乙", "Guest"), artistCredits("甲 / 乙 feat. Guest & guest", "甲"))
+        assertEquals(true to emptyList<String>(), artistCredits("甲", "甲 & 乙"))
+        assertEquals(false to listOf("乙"), artistCredits("Unknown Artist / 乙", "甲"))
+    }
+
+    @Test fun nestedDetailRestoresEachVisitAndExternalOrigin() {
+        val history = LibraryHistory()
+        history.open(LibraryRoute.ArtistsCatalog, from = RootTab.Search)
+        val catalog = history.current
+        history.open(LibraryRoute.ArtistDetail("a", name = "甲"))
+        val artist = history.current
+        history.open(LibraryRoute.AlbumDetail("b"))
+        val restored = LibraryHistory.restore(history.save())
+        assertEquals(history.current, restored.current)
+        restored.back()
+        assertEquals(artist, restored.current)
+        restored.back()
+        assertEquals(catalog, restored.current)
+        assertEquals(RootTab.Search, restored.back())
+        assertEquals(LibraryRoute.Root, restored.current.route)
+    }
+
+    @Test fun favoritesAppendKeepsOffsetAndPlaybackUsesWholeSelection() = runBlocking {
+        val first = ClientApiService.parseFavoritePage("""{"tracks":[{"id":"1","title":"甲"}],"total":3}""")
+        val more = ClientApiService.parseFavoritePage("""{"tracks":[{"id":"1","title":"甲"},{"id":"2","title":"乙"}],"total":3}""", from = 1)
+        val loaded = first.append(more)
+        assertEquals(3, loaded.next)
+        assertEquals(2, loaded.tracks.size)
+        val (queue, index) = favoriteQueue(first, first.tracks.single()) { loaded.tracks.reversed() }
+        assertEquals(2, queue.size)
+        assertEquals(1, index)
+        assertEquals(0, favoriteQueue(loaded, null) { error("不应再次读取") }.second)
+    }
+
+    @Test fun gridJumpUsesServerPageAndMirrorDiscardsStaleCursor() = runBlocking {
+        val grid = catalogGrid(JSONObject("""{"page":3,"pages":3,"total":49,"items":[{"name":"Singer","tracks":42}]}"""), true, "")
+        assertEquals(3, grid.page)
+        assertEquals(42, grid.artists.single().trackCount)
+        val cursors = hashMapOf(2 to JSONObject().put("offset", -1))
+        val last = walkMirror(24, { cursor, limit ->
+            val start = cursor?.getInt("offset") ?: 0
+            NetworkRepository.CatalogPage((start until minOf(49, start + limit)).toList(),
+                JSONObject().put("offset", start + limit), start < 0)
+        }, cursors, 3, 49)
+        assertEquals(listOf(48), last)
+        assertEquals(24, cursors.getValue(2).getInt("offset"))
+    }
+
 
     @Test
     fun loopAtLastOrSecondLastHidesReorderEntry() {

@@ -18,6 +18,16 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -70,6 +80,44 @@ internal inline fun <T> playbackResult(block: () -> T): Result<T> = try {
 } catch (failure: Exception) {
     Result.failure(failure)
 }
+
+/** 播放入口同步提交，之后通过已有播放状态等本机缓冲或远端交接结束。 */
+internal class EntryPlayback(
+    private val scope: CoroutineScope,
+    private val playback: StateFlow<PlaybackSnapshot>?,
+) {
+    var waiting by mutableStateOf<String?>(null)
+        private set
+    private var failed by mutableStateOf(emptySet<String>())
+    fun failed(key: String) = key in failed
+
+    fun play(key: String, id: String, start: () -> Unit) {
+        if (waiting != null) return
+        waiting = key
+        scope.launch {
+            try {
+                val output = playback?.value?.outputTargetId
+                val error = playbackResult {
+                    start()
+                    if (playback == null) return@launch
+                    val result = withTimeoutOrNull(30_000) {
+                        playback.first { it.currentTrack?.id != id || it.outputTargetId != output || !it.isBuffering }
+                    } ?: return@launch
+                    if (result.currentTrack?.id != id || result.outputTargetId != output) return@launch
+                    result.notice?.failed == true
+                }.getOrDefault(true)
+                failed = if (error) failed + key else failed - key
+            } finally { waiting = null }
+        }
+    }
+}
+
+@Composable
+internal fun rememberEntryPlayback(page: String, playback: StateFlow<PlaybackSnapshot>?): EntryPlayback =
+    androidx.compose.runtime.key(page, LocalTabActive.current, LocalListSession.current) {
+        val scope = rememberCoroutineScope()
+        remember(scope, playback) { EntryPlayback(scope, playback) }
+    }
 
 @Composable
 internal fun PlaybackSpinner() {

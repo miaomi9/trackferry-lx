@@ -1143,24 +1143,8 @@ internal fun StereoLabDialog(
                                     fontSize = DesignTokens.TypeSize.caption,
                                     fontWeight = FontWeight.Medium,
                                 )
-                                if (run.detail.isNotBlank()) {
-                                    Text(
-                                        text = run.detail,
-                                        color = palette.ink2,
-                                        fontSize = DesignTokens.TypeSize.micro,
-                                        lineHeight = DesignTokens.TypeSize.microLineHeight,
-                                    )
-                                }
-                                if (run.steps.isNotEmpty()) {
-                                    run.steps.takeLast(5).forEach { st ->
-                                        Text(
-                                            text = st,
-                                            color = palette.ink3,
-                                            fontSize = DesignTokens.TypeSize.dockLabel,
-                                        )
-                                    }
-                                }
-                                if (canConfirm) {
+                                TestRunDetails(run)
+                            if (canConfirm) {
                                     Spacer(Modifier.height(DesignTokens.Layout.space2xsDp))
                                     StereoActionPill(
                                         text = if (savingApi == route.value) "保存中…" else if (isActiveSaved) "更新名称" else "满意，启用这个方案",

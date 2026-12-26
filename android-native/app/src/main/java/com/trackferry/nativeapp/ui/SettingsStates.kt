@@ -352,6 +352,7 @@ internal data class SettingOpenTarget(
 
 internal fun settingsOpenTarget(id: String): SettingOpenTarget = when (id) {
     "quality" -> SettingOpenTarget("play", expandIds = listOf("quality"), listItemKey = "quality_card")
+    "acquire" -> SettingOpenTarget("find", "find_extra", "acquire", listOf("deck_find_extra", "acquire"), "deck_find_extra")
     "storage" -> SettingOpenTarget(
         "device",
         deckTabKey = "ops_storage",

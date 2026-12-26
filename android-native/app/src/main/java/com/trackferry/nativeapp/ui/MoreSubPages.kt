@@ -3537,6 +3537,7 @@ private class SettingsExtraUiState {
     var voiceFormatError by mutableStateOf("")
     var nonMusicWords by mutableStateOf<Int?>(null)
     var acquireStatus by mutableStateOf<JSONObject?>(null)
+    var packing by mutableStateOf(false)
     var hookData by mutableStateOf<JSONObject?>(null)
     var hookReadError by mutableStateOf<String?>(null)
     val textDrafts = mutableStateMapOf<String, String>()
@@ -3676,6 +3677,7 @@ private data class LogRowItem(
     val level: String, // "info" | "warn" | "error" | "debug"
     val message: String,
     val attrs: Map<String, String> = emptyMap(),
+    val topic: String = "",
 )
 
 private data class AcquireLayoutOption(
@@ -4259,12 +4261,6 @@ fun SettingsSubPage(
         ) }
     }
 
-    var backupTab by remember { mutableStateOf("export") } // "export" | "import"
-    var bkSettings by remember { mutableStateOf(true) }
-    var bkDevices by remember { mutableStateOf(true) }
-    var bkSubsonic by remember { mutableStateOf(true) }
-    var bkAlarms by remember { mutableStateOf(true) }
-    var bkCreds by remember { mutableStateOf(false) }
     var backupToast by remember { mutableStateOf<String?>(null) }
 
     // ── 分组 6：关于 状态（对齐 Account.tsx About）──
@@ -4287,7 +4283,7 @@ fun SettingsSubPage(
             time = ts.ifBlank { "--:--:--" },
             level = row.optString("level", "info").lowercase(),
             message = if (topic.isNotBlank() && !msg.startsWith(topic)) "$topic　$msg" else msg,
-            attrs = attrsMap,
+            attrs = attrsMap, topic = topic,
         )
     }
 
@@ -4696,35 +4692,15 @@ fun SettingsSubPage(
     var xiaomiPwCaptchaBytes by remember { mutableStateOf<ByteArray?>(null) }
     var xiaomiPwCode by remember { mutableStateOf("") }
 
-    var backupPreviewNote by remember { mutableStateOf<String?>(null) }
-    var backupPendingJson by remember { mutableStateOf<String?>(null) }
-    var backupDryRunSummary by remember { mutableStateOf<String?>(null) }
-
-    fun triggerDownloadDiagnostics(onToast: (String) -> Unit = {}) {
-        if (!AdminApiHelper.isLive(app)) {
-            val msg = "脱敏诊断包已准备好（演示）"
-            diagToast = msg
-            onToast(msg)
-            return
-        }
-        diagToast = "正在导出脱敏诊断包…"
-        onToast("正在导出脱敏诊断包…")
-        scope.launch {
-            AdminApiHelper.requestBytes(app, "GET", "/api/diagnostics")
-                .onSuccess { bytes ->
-                    val file = java.io.File(ctx.cacheDir, "trackferry-diagnostics.txt")
-                    runCatching { file.writeBytes(bytes) }
-                    clipboard.setText(AnnotatedString(bytes.decodeToString().take(80_000)))
-                    val msg = "已导出脱敏诊断包（${bytes.size / 1024} KB，已写入缓存并复制）"
-                    diagToast = msg
-                    onToast(msg)
-                }
-                .onFailure { err ->
-                    val msg = err.message ?: "导出诊断包失败"
-                    diagToast = msg
-                    onToast(msg)
-                }
-        }
+    val saveDiagnostics = rememberDocumentSave("application/json") { result ->
+        extraUi.packing = false
+        diagToast = result?.fold({ "脱敏诊断包已保存" }, { it.message ?: "导出诊断包失败" })
+    }
+    fun triggerDownloadDiagnostics() {
+        if (extraUi.packing) return
+        extraUi.packing = true
+        diagToast = null
+        saveDiagnostics("trackferry-diagnostics.json") { AdminApiHelper.requestBytes(app, "GET", "/api/diagnostics").getOrThrow() }
     }
 
     fun parseEveryMinutes(label: String): Int = when (label) {
@@ -9678,7 +9654,7 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
                     onCancelClear = { extraUi.cacheClearSure = null },
                 )
                 SettingStoragePartRow(
-                    dotColor = palette.teal,
+                    dotColor = palette.ok,
                     title = "转码的文件",
                     placeTag = if (storageTranscodePlace == "cache") "缓存目录" else "数据目录",
                     path = if (storageTranscodePlace == "cache" && storageCacheDir.isNotBlank()) "$storageCacheDir/mp3" else "$storageDataDir/cache/mp3",
@@ -9709,7 +9685,7 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
                     onCancelClear = { extraUi.cacheClearSure = null },
                 )
                 SettingStoragePartRow(
-                    dotColor = palette.peach,
+                    dotColor = palette.teal,
                     title = "线上封面",
                     placeTag = "数据目录",
                     path = "/data/cache/covers",
@@ -9740,7 +9716,7 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
                     onCancelClear = { extraUi.cacheClearSure = null },
                 )
                 SettingStoragePartRow(
-                    dotColor = palette.ok,
+                    dotColor = palette.peach,
                     title = "曲库小封面",
                     placeTag = "数据目录",
                     path = "/data/cache/thumbs",
@@ -9783,6 +9759,35 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
                     onConfirmClear = {},
                     onCancelClear = {},
                 )
+                extraUi.storage?.let { storage ->
+                    storage.optJSONObject("cache_dir")?.let { disk ->
+                        val free = disk.optLong("free_bytes")
+                        val total = disk.optLong("disk_bytes")
+                        if (total > 0 && disk.has("free_bytes")) SettingKeyValueRow("缓存目录", "剩 ${sizeText(free)}，共 ${sizeText(total)}")
+                    }
+                    storage.optJSONObject("songs")?.let { songs ->
+                        songs.optString("fallback").takeIf { it.isNotBlank() }?.let { Text(it, color = palette.bad) }
+                        songs.optJSONObject("by")?.let { by ->
+                            for (key in by.keys()) {
+                                val stat = by.optJSONObject(key) ?: continue
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    SourceBadgeIcon(source = key, size = DesignTokens.Layout.gutterDp)
+                                    SettingKeyValueRow(SourceCatalog.sourceDisplayName(key), "${stat.optInt("songs")} 首 · ${sizeText(stat.optLong("bytes"))}")
+                                }
+                            }
+                        }
+                        songs.optJSONObject("last")?.let { last ->
+                            val ok = last.optBoolean("ok")
+                            Text("最近一次（${com.trackferry.nativeapp.core.agoText(last.optLong("at_ms"))}）" +
+                                if (ok) "存下了《${last.optString("title")}》" else "《${last.optString("title")}》没存，${last.optString("reason")}",
+                                color = if (ok) palette.ink2 else palette.bad, fontSize = DesignTokens.TypeSize.caption)
+                        }
+                    }
+                    extraUi.acquireStatus?.takeIf { it.has("downloaded_files") }?.let { saved ->
+                        SettingKeyValueRow("转存", "${saved.optInt("downloaded_files")} 首 · ${sizeText(saved.optLong("downloaded_bytes"))}")
+                        PwaButton("去转存设置", small = true, onClick = { openCard("acquire") })
+                    }
+                }
                 if (!extraUi.cacheNotice.isNullOrBlank()) {
                     Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
                     Text(
@@ -9808,7 +9813,7 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
                 },
                 actions = {
                     SubActionPill("查看日志", modifier = Modifier.weight(1f)) { logsSheetOpen = true }
-                    SubActionPill("诊断包", modifier = Modifier.weight(1f)) {
+                    SubActionPill(if (extraUi.packing) "打包中…" else "诊断包", enabled = !extraUi.packing, modifier = Modifier.weight(1f)) {
                         triggerDownloadDiagnostics()
                     }
                 },
@@ -10059,9 +10064,10 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
         val clipboard = LocalClipboardManager.current
         var logTopicFilter by remember { mutableStateOf("全部主题") }
         var logCopyToast by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(diagToast) { if (diagToast != null) logCopyToast = diagToast }
         val filteredLogs = logEntries.filter { row ->
             (logLevelFilter.isBlank() || row.level == logLevelFilter) &&
-                (logTopicFilter == "全部主题" || row.message.contains(logTopicFilter, ignoreCase = true)) &&
+                (logTopicFilter == "全部主题" || row.topic == logTopicFilter) &&
                 (logQuery.isBlank() || row.message.contains(logQuery, ignoreCase = true))
         }
         Dialog(
@@ -10168,8 +10174,8 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
                             }
                         }
                         Spacer(Modifier.weight(1f))
-                        SubActionPill("下载诊断包") {
-                            triggerDownloadDiagnostics { logCopyToast = it }
+                        SubActionPill(if (extraUi.packing) "打包中…" else "下载诊断包", enabled = !extraUi.packing) {
+                            triggerDownloadDiagnostics()
                         }
                     }
                     // 4. 等宽三列日志列表（.ops-log-box）
@@ -10277,171 +10283,9 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
     }
 
     // 配置备份与恢复弹窗（1:1 对齐 OpsCards.tsx BackupSheet + ops.css）
-    if (backupSheetOpen) {
-        Dialog(
-            onDismissRequest = { backupSheetOpen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-        ) {
-            GlassBottomSheet(
-                visible = true,
-                title = "配置备份与恢复",
-                onDismiss = { backupSheetOpen = false },
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
-                ) {
-                    SegmentedRow(
-                        options = listOf("导出备份", "导入恢复"),
-                        selected = if (backupTab == "export") "导出备份" else "导入恢复",
-                        onSelect = { backupTab = if (it == "导出备份") "export" else "import" },
-                    )
-                    if (backupTab == "export") {
-                        @Composable
-                        fun OpsOptRow(title: String, subtitle: String, checked: Boolean, highlightCred: Boolean = false, onToggle: (Boolean) -> Unit) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                                    .background(palette.elevated.copy(alpha = 0.65f))
-                                    .then(
-                                        if (highlightCred) Modifier.border(DesignTokens.Glass.borderWidth, palette.stone.copy(alpha = 0.35f), RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                                        else Modifier,
-                                    )
-                                    .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.playerCoverRadiusDp),
-                            ) {
-                                SubToggleRow(title, subtitle, checked, onCheckedChange = onToggle)
-                            }
-                        }
-                        OpsOptRow("应用设置", "听歌识别、连续播放、在线源排序与音质", bkSettings) { bkSettings = it }
-                        OpsOptRow("音箱偏好", "接入模式、压住小爱方式、无损转 MP3 与带屏封面", bkDevices) { bkDevices = it }
-                        OpsOptRow("Subsonic 偏好", "音频缓存、兼容格式与角标", bkSubsonic) { bkSubsonic = it }
-                        OpsOptRow("音乐闹钟规则", "时间、法定调休与音源（恢复后默认关闭）", bkAlarms) { bkAlarms = it }
-                        OpsOptRow("同时包含账号与服务器凭据", "小米、Subsonic、飞牛、网易云等登录态（换机一键迁移）", bkCreds, highlightCred = true) { bkCreds = it }
-                        if (bkCreds) {
-                            Text(
-                                text = "提示：已勾选凭据，导出的 JSON 将包含私有登录态，请妥善保存在本地，切勿发送给他人或上传到工单。",
-                                color = palette.stone,
-                                fontSize = DesignTokens.TypeSize.caption,
-                                lineHeight = DesignTokens.TypeSize.captionLineHeight,
-                            )
-                        }
-                        SubActionPill("导出备份 JSON", accent = true, modifier = Modifier.fillMaxWidth()) {
-                            if (!AdminApiHelper.isLive(app)) {
-                                backupToast = if (bkCreds) "已导出含凭据的配置备份（演示）" else "配置备份已导出（演示）"
-                                backupSheetOpen = false
-                            } else {
-                                backupPreviewNote = "正在向 NAS 导出备份…"
-                                scope.launch {
-                                    val q = buildString {
-                                        append("settings=").append(if (bkSettings) "1" else "0")
-                                        append("&devices=").append(if (bkDevices) "1" else "0")
-                                        append("&subsonic=").append(if (bkSubsonic) "1" else "0")
-                                        append("&alarms=").append(if (bkAlarms) "1" else "0")
-                                        append("&credentials=").append(if (bkCreds) "1" else "0")
-                                    }
-                                    AdminApiHelper.requestBytes(app, "GET", "/api/config/export?$q")
-                                        .onSuccess { bytes ->
-                                            val file = java.io.File(ctx.cacheDir, "trackferry-backup.json")
-                                            runCatching { file.writeBytes(bytes) }
-                                            clipboard.setText(AnnotatedString(bytes.decodeToString()))
-                                            backupToast = "已导出配置备份（${bytes.size / 1024} KB），已存至缓存并复制到剪贴板"
-                                            backupPreviewNote = null
-                                            backupSheetOpen = false
-                                        }
-                                        .onFailure { err ->
-                                            backupPreviewNote = err.message ?: "导出配置备份失败"
-                                        }
-                                }
-                            }
-                        }
-                        if (!backupPreviewNote.isNullOrBlank()) {
-                            Text(backupPreviewNote.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                                .background(palette.elevated.copy(alpha = 0.65f))
-                                .border(DesignTokens.Glass.borderWidth, palette.line, RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                                .padding(DesignTokens.Layout.gutterDp),
-                            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
-                        ) {
-                            Text(
-                                text = "可从剪贴板或最近导出的缓存备份（trackferry-backup.json）做整包 dry-run 预检，确认差异后再导入恢复。",
-                                color = palette.ink2,
-                                fontSize = DesignTokens.TypeSize.caption,
-                                lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
-                            )
-                            SubActionPill("从剪贴板 / 缓存备份预检", accent = true) {
-                                if (!AdminApiHelper.isLive(app)) {
-                                    backupToast = "预检通过（演示）"
-                                    backupSheetOpen = false
-                                } else {
-                                    val cachedFile = java.io.File(ctx.cacheDir, "trackferry-backup.json")
-                                    val rawText = clipboard.getText()?.text?.trim()?.takeIf { it.startsWith("{") }
-                                        ?: cachedFile.takeIf { it.isFile }?.readText()?.trim().orEmpty()
-                                    if (!rawText.startsWith("{")) {
-                                        backupPreviewNote = "未在剪贴板或本地缓存中找到备份 JSON，请先复制备份内容"
-                                    } else {
-                                        backupPreviewNote = "正在执行 dry-run 预检…"
-                                        backupPendingJson = null
-                                        backupDryRunSummary = null
-                                        scope.launch {
-                                            runCatching { JSONObject(rawText) }.onFailure {
-                                                backupPreviewNote = "备份 JSON 格式不正确"
-                                            }.onSuccess { body ->
-                                                AdminApiHelper.requestJson(app, "POST", "/api/config/import?dry_run=1", body)
-                                                    .onSuccess { rep ->
-                                                        val applied = rep.optInt("applied_settings", 0)
-                                                        val devices = rep.optJSONArray("applied_devices")?.length() ?: rep.optInt("applied_devices", 0)
-                                                        val alarms = rep.optJSONArray("imported_alarms")?.length() ?: rep.optInt("imported_alarms", 0)
-                                                        backupPendingJson = rawText
-                                                        backupDryRunSummary = "预检通过：将恢复 $applied 项设置、$devices 台音箱偏好、$alarms 条闹钟规则"
-                                                        backupPreviewNote = null
-                                                    }
-                                                    .onFailure { err ->
-                                                        backupPreviewNote = err.message ?: "预检失败"
-                                                    }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if (!backupDryRunSummary.isNullOrBlank() && !backupPendingJson.isNullOrBlank()) {
-                                Text(backupDryRunSummary.orEmpty(), color = palette.ok, fontSize = DesignTokens.TypeSize.caption)
-                                SubActionPill("确认正式导入恢复", accent = true, modifier = Modifier.fillMaxWidth()) {
-                                    val jsonToImport = backupPendingJson ?: return@SubActionPill
-                                    backupPreviewNote = "正在写入配置到 NAS…"
-                                    scope.launch {
-                                        runCatching { JSONObject(jsonToImport) }.onSuccess { body ->
-                                            AdminApiHelper.requestJson(app, "POST", "/api/config/import", body)
-                                                .onSuccess { rep ->
-                                                    val applied = rep.optInt("applied_settings", 0)
-                                                    backupToast = "配置已正式导入恢复（应用 $applied 项设置）"
-                                                    backupPendingJson = null
-                                                    backupDryRunSummary = null
-                                                    backupPreviewNote = null
-                                                    backupSheetOpen = false
-                                                }
-                                                .onFailure { err ->
-                                                    backupPreviewNote = err.message ?: "正式导入失败"
-                                                }
-                                        }
-                                    }
-                                }
-                            }
-                            if (!backupPreviewNote.isNullOrBlank()) {
-                                Text(backupPreviewNote.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    if (backupSheetOpen) ConfigTransfer(app, { backupSheetOpen = false }) { message ->
+        backupToast = message
+        scope.launch { refreshLibraryCardState() }
     }
 
     // 转存任务队列与单首详情弹窗（复用共享 AcquireQueueDialog，位于顶层 Dialog 绝不与底部播放条/Dock 冲突）

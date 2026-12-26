@@ -90,7 +90,44 @@ internal fun TokenTextField(
     singleLine: Boolean = true,
     minLines: Int = 1,
     enabled: Boolean = true,
-) {
+) = TokenFieldBox(value.isEmpty(), placeholder, singleLine, modifier) {
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        enabled = enabled,
+        singleLine = singleLine,
+        minLines = minLines,
+        textStyle = TextStyle(color = LocalPalette.current.ink, fontSize = DesignTokens.TypeSize.caption),
+        cursorBrush = SolidColor(LocalPalette.current.stone),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+/** 要在光标处插入文字时用这个。 */
+@Composable
+internal fun TokenTextField(
+    value: androidx.compose.ui.text.input.TextFieldValue,
+    onValueChange: (androidx.compose.ui.text.input.TextFieldValue) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    enabled: Boolean = true,
+) = TokenFieldBox(value.text.isEmpty(), placeholder, singleLine, modifier) {
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        enabled = enabled,
+        singleLine = singleLine,
+        minLines = minLines,
+        textStyle = TextStyle(color = LocalPalette.current.ink, fontSize = DesignTokens.TypeSize.caption),
+        cursorBrush = SolidColor(LocalPalette.current.stone),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun TokenFieldBox(empty: Boolean, placeholder: String, singleLine: Boolean, modifier: Modifier, field: @Composable () -> Unit) {
     val palette = LocalPalette.current
     val shape = RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp)
     Box(
@@ -103,7 +140,7 @@ internal fun TokenTextField(
                 vertical = DesignTokens.Layout.trackCoverRadiusDp,
             ),
     ) {
-        if (value.isEmpty()) {
+        if (empty) {
             Text(
                 text = placeholder,
                 color = palette.ink3,
@@ -112,16 +149,7 @@ internal fun TokenTextField(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            enabled = enabled,
-            singleLine = singleLine,
-            minLines = minLines,
-            textStyle = TextStyle(color = palette.ink, fontSize = DesignTokens.TypeSize.caption),
-            cursorBrush = SolidColor(palette.stone),
-            modifier = Modifier.fillMaxWidth(),
-        )
+        field()
     }
 }
 
@@ -855,7 +883,7 @@ internal fun PlaylistToolsDialog(app: TrackFerryApp?, canExport: Boolean, onImpo
             finish()
             result.onSuccess { if (shown[0]) onDismiss() }.onFailure {
                 val message = it.message ?: "保存歌单失败"
-                if (shown[0]) error = message else app.playbackStore.setErrorMessage(message)
+                if (shown[0]) error = message else if (session?.current() == true) app.playbackStore.setErrorMessage(message)
             }
         }
     }

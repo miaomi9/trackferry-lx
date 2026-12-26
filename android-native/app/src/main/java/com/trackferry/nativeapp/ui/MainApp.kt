@@ -468,7 +468,7 @@ fun TrackFerryRoot(
         EndTypingWithKeyboard(activeTab, sheetStack.isNotEmpty())
         var backAt by remember(activeTab, currentSheetRoute, isForeground) { mutableStateOf<Long?>(null) }
 
-        var acquiringEntry by remember { mutableStateOf(false) }
+        val acquireEntry = rememberEntryAcquire(app, listSession)
         val entryMenu = (currentSheetRoute as? SheetRoute.TrackMenu)?.takeIf { it.entryStart != null || it.searchOnline != null }
         val favorite = rememberFavoriteAction(app, listSession,
             place = listOf(activeTab, libraryPage, entryMenu, currentTrack?.id.takeIf { activeTab == RootTab.Home }))
@@ -1230,21 +1230,7 @@ fun TrackFerryRoot(
                                     fromPlaylistName = route.fromPlaylistName,
                                     onRemoveFromPlaylist = route.removeEntry,
                                     onAcquireEntry = { track ->
-                                        if (!acquiringEntry && sheetStack.lastOrNull() === route) {
-                                            acquiringEntry = true
-                                            app.writeScope.launch {
-                                                try {
-                                                    playbackResult {
-                                                        val song = org.json.JSONObject().put("title", track.title).put("artist", track.artist).put("album", track.album)
-                                                        if (track.sourceKey != "missing") song.put("key", track.id.removePrefix("online:"))
-                                                        val body = org.json.JSONObject().put("songs", org.json.JSONArray().put(song))
-                                                        listSession.request("POST", "/api/acquire/tasks", body).getJSONArray("tasks").getJSONObject(0)
-                                                    }.onSuccess {
-                                                        app.playbackStore.showSuccess(if (it.optString("status") == "existed") "《${track.title}》曲库里已经有了" else "《${track.title}》已加入转存队列")
-                                                    }.onFailure { if (listSession.current()) app.playbackStore.setErrorMessage(it.message ?: "转存提交失败") }
-                                                } finally { acquiringEntry = false }
-                                            }
-                                        }
+                                        if (sheetStack.lastOrNull() === route) acquireEntry(track)
                                     },
                                     onSearchTrack = { t ->
                                         pendingSearchQuery = if (route.searchOnline == true) t.artist else "${t.title} ${t.artist}".trim()

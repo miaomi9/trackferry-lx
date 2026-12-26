@@ -19,6 +19,8 @@ import com.trackferry.nativeapp.design.spec
 import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.network.WriteResults
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal val LocalListSession = staticCompositionLocalOf<NetworkRepository.ListSession?> { null }
 
@@ -125,6 +127,27 @@ internal fun rememberFavoriteAction(app: TrackFerryApp, session: NetworkReposito
         }
     }
     return remember(session, place) { { track -> submit(track) } }
+}
+
+/** 歌曲菜单里的「转存到曲库」。同一首还在提交时不重复发，别的歌照常。 */
+@Composable
+internal fun rememberEntryAcquire(app: TrackFerryApp, session: NetworkRepository.ListSession): (Track) -> Unit {
+    val sending = remember { mutableSetOf<Any>() }
+    return { track ->
+        val song = listOf(track.id, track.title, track.artist)
+        if (sending.add(song)) app.writeScope.launch {
+            try {
+                playbackResult {
+                    val item = JSONObject().put("title", track.title).put("artist", track.artist).put("album", track.album)
+                    if (track.sourceKey != "missing") item.put("key", track.id.removePrefix("online:"))
+                    session.request("POST", "/api/acquire/tasks", JSONObject().put("songs", JSONArray().put(item)))
+                        .getJSONArray("tasks").getJSONObject(0)
+                }.onSuccess {
+                    app.playbackStore.showSuccess(if (it.optString("status") == "existed") "《${track.title}》曲库里已经有了" else "《${track.title}》已加入转存队列")
+                }.onFailure { if (session.current()) app.playbackStore.setErrorMessage(it.message ?: "转存提交失败") }
+            } finally { sending.remove(song) }
+        }
+    }
 }
 
 internal fun WriteResults.addSummary(name: String, title: String, batchSize: Int?): String {

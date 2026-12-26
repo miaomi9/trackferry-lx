@@ -86,6 +86,28 @@ class TrackMenuSheetTest {
         rule.runOnIdle { assertTrue(played); assertEquals("乙", searched) }
     }
 
+    @Test fun localListeningEntryMenuStillOffersDownloadForLibrarySongs() {
+        val song = com.trackferry.nativeapp.data.SandboxRepository().library.value.tracks.first().copy(id = "42", sourceKey = "library")
+        val shown = androidx.compose.runtime.mutableStateOf(Triple(song, true, null as Boolean?))
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                val (track, listen, online) = shown.value
+                CompositionLocalProvider(LocalListening provides listen) {
+                    TrackMenuSheetContent(track, emptyList(), PlaybackSnapshot(), entryMenu = true, searchOnline = online,
+                        onDismiss = {}, onSelectTarget = {}, onPlayNow = {}, onPlayNext = {}, onAddToTail = {},
+                        onAddToPlaylist = {}, onViewAlbum = {}, onViewArtist = {})
+                }
+            }
+        }
+        rule.onNodeWithText("下载").assertExists()
+        shown.value = Triple(song, true, false)
+        rule.onNodeWithText("下载").assertExists()
+        shown.value = Triple(song, false, null)
+        rule.onNodeWithText("下载").assertDoesNotExist()
+        shown.value = Triple(song.copy(id = "online:wyy:1", sourceKey = "wyy"), true, true)
+        rule.onNodeWithText("下载").assertDoesNotExist()
+    }
+
     @Test
     fun shortScreenScrollsToSearchActionAndClicksIt() {
         val track = Track(

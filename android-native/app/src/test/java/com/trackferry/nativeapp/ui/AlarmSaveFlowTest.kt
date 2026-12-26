@@ -122,7 +122,7 @@ class AlarmSaveFlowTest {
     @Test
     fun saveClosesImmediatelyAndLateRefreshKeepsNextEditor() {
         showAlarmEditor()
-        rule.onNodeWithText("保存修改").performScrollTo().performClick()
+        rule.onNodeWithText("保存闹钟").performScrollTo().performClick()
         rule.waitUntil(10_000) { refreshStarted.count == 0L }
         rule.waitUntil(10_000) {
             rule.onAllNodesWithText("编辑音乐闹钟").fetchSemanticsNodes().isEmpty()
@@ -133,7 +133,7 @@ class AlarmSaveFlowTest {
         rule.waitUntil(10_000) {
             rule.onAllNodesWithText("编辑音乐闹钟").fetchSemanticsNodes().isNotEmpty()
         }
-        assertTrue(rule.onAllNodesWithText("保存修改").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(rule.onAllNodesWithText("保存闹钟").fetchSemanticsNodes().isNotEmpty())
         assertFalse(rule.onAllNodesWithText("正在保存…").fetchSemanticsNodes().isNotEmpty())
 
         refreshGate.countDown()

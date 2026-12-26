@@ -646,6 +646,48 @@ class LocalHandoffTest {
         reopened.release()
     }
 
+    @Test fun failedPositionWriteLeavesTheKeptListAvailable() = runBlocking {
+        val phone = controller()
+        phone.attachExternalPlayer(player())
+        try {
+            phone.listening.bind(me.copy(userId = 7), base) { true }
+            val songs = listOf(FakeMvHost.track("11"), FakeMvHost.track("12"))
+            phone.store.setQueue(songs, autoPlay = false)
+            phone.playQueue(listOf(FakeMvHost.track("21").copy(streamUrl = "$base/song")))
+            waitForPlayer { phone.listening.kept.value.size == 1 }
+            val id = phone.listening.kept.value.single().id
+            phone.listening.openKept(id) // 等之前的写入完成
+            val directory = context.filesDir.resolve("listen").listFiles()!!.single()
+            val block = directory.resolve("position.json.new")
+            assertTrue(block.mkdir())
+            phone.putBack(id)
+            waitForPlayer { phone.store.state.value.currentTrack?.id == "11" && phone.store.state.value.notice?.failed == true }
+            val read = async { phone.listening.openKept(id) }
+            waitForPlayer { read.isCompleted }
+            assertEquals(songs.map { it.id }, read.await().queue.map { it.id })
+        } finally { phone.release() }
+    }
+
+    @Test fun playingInOrderKeepsPreviousShuffleAndRanks() = runBlocking {
+        val phone = controller()
+        phone.attachExternalPlayer(player())
+        try {
+            phone.listening.bind(me.copy(userId = 7), base) { true }
+            val shuffled = listOf(FakeMvHost.track("12"), FakeMvHost.track("11"))
+            phone.store.setQueue(shuffled, autoPlay = false, originalRanks = listOf(1, 0))
+            phone.store.setPlayMode(PlayMode.Shuffle)
+            phone.playInOrder(listOf(FakeMvHost.track("21").copy(streamUrl = "$base/song")))
+            assertEquals(PlayMode.Loop, phone.store.state.value.playMode)
+            waitForPlayer { phone.listening.kept.value.size == 1 }
+            phone.putBack(phone.listening.kept.value.single().id)
+            waitForPlayer { phone.store.state.value.currentTrack?.id == "12" }
+            val restored = phone.store.state.value
+            assertEquals(PlayMode.Shuffle, restored.playMode)
+            assertEquals(listOf("12", "11"), restored.queue.map { it.id })
+            assertEquals(listOf(1, 0), restored.originalRanks)
+        } finally { phone.release() }
+    }
+
     @Test fun replacedListComesBackWhereItStoppedWithoutPlaying() = runBlocking {
         val phone = controller()
         val exo = player()

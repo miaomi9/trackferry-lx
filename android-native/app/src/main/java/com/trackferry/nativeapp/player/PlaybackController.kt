@@ -1037,7 +1037,6 @@ class PlaybackController(
             store.reconcileClock(saved.positionMs, isPlaying = false)
             store.setBuffering(false)
             restorePlaylist(saved.playlist)
-            listening.save() // 先存成正在用的，再从留着的里拿掉
             shelve(old, next = queue, without = id)
             pushWidgetState(force = true)
         }
@@ -1082,6 +1081,15 @@ class PlaybackController(
     }
 
     fun playQueue(tracks: List<Track>, startIndex: Int = 0, startFromMs: Long = 0L, playlistId: String? = null, ordered: Boolean = false, shuffled: Boolean = false) {
+        val mode = when {
+            ordered -> PlayMode.Sequential
+            shuffled -> PlayMode.Shuffle
+            else -> null
+        }
+        startQueue(tracks, startIndex, startFromMs, playlistId, mode)
+    }
+
+    private fun startQueue(tracks: List<Track>, startIndex: Int, startFromMs: Long, playlistId: String?, mode: PlayMode?) {
         if (tracks.isEmpty()) return
         if (store.state.value.outputTargetId == "local") shelve(localNow(), next = tracks)
         if (listening.active) driftJob?.cancel()
@@ -1091,10 +1099,8 @@ class PlaybackController(
         lastProgressReportWallMs = 0L
         store.setQueue(tracks, startIndex, autoPlay = true)
         // 列表设了“始终按顺序”：和音箱、网页一样换成顺序播放，放完就停，推到音箱和电视也带着这个模式
-        if (ordered) {
-            store.setPlayMode(PlayMode.Sequential)
-        } else if (shuffled) {
-            store.setPlayMode(PlayMode.Shuffle)
+        if (mode != null) {
+            store.setPlayMode(mode)
         } else if (store.state.value.playMode == PlayMode.Shuffle && (store.state.value.outputTargetId == "local" || isSandboxMode())) {
             store.arrange(true) // 随机模式下开一张列表：点的这首先放，其余真打乱
         }
@@ -1115,9 +1121,7 @@ class PlaybackController(
 
     /** 正在随机时照列表原来的先后从头放，放完接着循环；播放方式也跟着换过去（同网页的“按名次”“按顺序”）。 */
     fun playInOrder(tracks: List<Track>, playlistId: String? = null) {
-        if (tracks.isEmpty()) return
-        store.setPlayMode(PlayMode.Loop)
-        playQueue(tracks, 0, playlistId = playlistId)
+        startQueue(tracks, 0, 0L, playlistId, PlayMode.Loop)
     }
 
     fun enqueue(track: Track, next: Boolean) {

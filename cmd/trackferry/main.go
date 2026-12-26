@@ -946,29 +946,7 @@ func serve() error {
 					if !ok {
 						return cast.Media{}, errors.New("曲库里没有这首歌了")
 					}
-					d := time.Duration(t.DurationMS) * time.Millisecond
-					label := strings.Trim(t.Artist+" - "+t.Title, " -")
-					var h *stream.Handle
-					var err error
-					// Lossless songs as MP3, for a TV that does not play them, when chosen (设置 → 音质).
-					// What cannot be converted (no ffmpeg, not 飞牛's, not lossless) goes as it is.
-					if v, _ := st.Setting(ctx, api.CastMP3Setting); v == "1" && t.Cue == nil {
-						mctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-						h, err = streams.SongMP3(mctx, t.Path, label, d)
-						cancel()
-						if err != nil && !errors.Is(err, stream.ErrNotLossless) && !errors.Is(err, stream.ErrNoConverter) && ctx.Err() == nil {
-							log.Warn("投屏　无损没转成 MP3，投原文件", "歌", label, "原因", err)
-						}
-					}
-					if h == nil || err != nil {
-						h, err = streams.SongContext(ctx, t.Path, label, d)
-					}
-					if err != nil {
-						return cast.Media{}, err
-					}
-					// DLNA 与 Chromecast 固定优先使用在家地址，没填时再回退到在外地址。
-					u := h.URLWithBase(streams.PreferredHomeBase())
-					return cast.Media{URL: u, Type: stream.TypeOf(u), Title: t.Title, Artist: t.Artist, Album: t.Album, Duration: d}, nil
+					return castTrack(ctx, t, st, streams, log)
 				}
 				rt, err := dispatcher.Online(ctx, ref.Online)
 				if err != nil {
@@ -1268,4 +1246,30 @@ func libraryStreams(lib *library.Library, streams *stream.Server, fn *feiniu.Man
 		}
 		return err
 	}
+}
+
+func castTrack(ctx context.Context, t store.TrackRow, st *store.Store, streams *stream.Server, log *slog.Logger) (cast.Media, error) {
+	d := time.Duration(t.DurationMS) * time.Millisecond
+	label := strings.Trim(t.Artist+" - "+t.Title, " -")
+	var h *stream.Handle
+	var err error
+	// Lossless songs as MP3, for a TV that does not play them, when chosen (设置 → 音质).
+	// What cannot be converted (no ffmpeg, not 飞牛's, not lossless) goes as it is.
+	if v, _ := st.Setting(ctx, api.CastMP3Setting); v == "1" && t.Cue == nil {
+		mctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		h, err = streams.SongMP3(mctx, t.Path, label, d)
+		cancel()
+		if err != nil && !errors.Is(err, stream.ErrNotLossless) && !errors.Is(err, stream.ErrNoConverter) && ctx.Err() == nil {
+			log.Warn("投屏　无损没转成 MP3，投原文件", "歌", label, "原因", err)
+		}
+	}
+	if h == nil || err != nil {
+		h, err = streams.SongContext(ctx, t.Path, label, d)
+	}
+	if err != nil {
+		return cast.Media{}, err
+	}
+	// DLNA 与 Chromecast 固定优先使用在家地址，没填时再回退到在外地址。
+	u := h.URLWithBase(streams.PreferredHomeBase())
+	return cast.Media{URL: u, Type: stream.TypeOf(u), Title: t.Title, Artist: t.Artist, Album: t.Album, Duration: d}, nil
 }

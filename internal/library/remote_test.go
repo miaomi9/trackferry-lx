@@ -204,6 +204,8 @@ type pagedFeiniuRemote struct {
 	enableDesc  bool
 	ascSizes    []int
 	descCalls   int
+	beforePage  func(desc bool, page, size int) error
+	reportTotal func(page, total int) int
 }
 
 func (f *pagedFeiniuRemote) Linked() bool { return true }
@@ -211,6 +213,11 @@ func (f *pagedFeiniuRemote) Ready() bool  { return true }
 
 func (f *pagedFeiniuRemote) Songs(_ context.Context, page, size int) ([]feiniu.Song, int, error) {
 	f.ascSizes = append(f.ascSizes, size)
+	if f.beforePage != nil {
+		if err := f.beforePage(false, page, size); err != nil {
+			return nil, 0, err
+		}
+	}
 	if f.rejectAbove > 0 && size > f.rejectAbove {
 		if f.rejectErr != nil {
 			return nil, 0, f.rejectErr
@@ -246,7 +253,11 @@ func (f *pagedFeiniuRemote) Songs(_ context.Context, page, size int) ([]feiniu.S
 		// song of page 1, so raw rows across all pages still equal len(f.songs) == total.
 		out[0] = f.songs[start-1]
 	}
-	return out, len(f.songs), nil
+	total := len(f.songs)
+	if f.reportTotal != nil {
+		total = f.reportTotal(page, total)
+	}
+	return out, total, nil
 }
 
 func (f *pagedFeiniuRemote) SongsDesc(_ context.Context, page, size int) ([]feiniu.Song, int, error) {
@@ -254,6 +265,11 @@ func (f *pagedFeiniuRemote) SongsDesc(_ context.Context, page, size int) ([]fein
 		return nil, 0, errors.New("desc disabled")
 	}
 	f.descCalls++
+	if f.beforePage != nil {
+		if err := f.beforePage(true, page, size); err != nil {
+			return nil, 0, err
+		}
+	}
 	if f.rejectAbove > 0 && size > f.rejectAbove {
 		if f.rejectErr != nil {
 			return nil, 0, f.rejectErr
@@ -296,6 +312,72 @@ func makeSongs(n int) []feiniu.Song {
 		out[i] = s
 	}
 	return out
+}
+
+func TestFeiniuChangingTotal(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{"shrink", "grow"} {
+		t.Run(change, func(t *testing.T) {
+			l, _ := newLib(t, nil)
+			songs := makeSongs(8)
+			f := &pagedFeiniuRemote{songs: songs[:7], enableDesc: true}
+			l.Servers = []Server{Feiniu{f}}
+			scan(t, l, 7)
+			f.maxPage, f.maxSize = 2, 2
+			f.beforePage = func(desc bool, page, size int) error {
+				if desc && page == 1 {
+					if change == "shrink" {
+						f.songs = songs[1:7] // g0 was already read, g4 is on the second reverse page.
+					} else {
+						f.songs = songs
+					}
+				}
+				return nil
+			}
+			want := 7
+			if change == "grow" {
+				want = 8
+			}
+			scan(t, l, want)
+			if _, ok := l.ByPath("fn:g4"); !ok || f.descCalls != 2 {
+				t.Fatalf("did not reach the middle song, reverse pages %d", f.descCalls)
+			}
+			f.beforePage = nil
+			scan(t, l, len(f.songs))
+			if _, ok := l.ByPath("fn:g0"); ok != (change == "grow") {
+				t.Fatal("stable scan did not reconcile the deleted song")
+			}
+		})
+	}
+	t.Run("deletion shifts forward pages", func(t *testing.T) {
+		l, _ := newLib(t, nil)
+		f := &pagedFeiniuRemote{songs: makeSongs(7), maxSize: 2}
+		l.Servers = []Server{Feiniu{f}}
+		scan(t, l, 7)
+		f.beforePage = func(desc bool, page, size int) error {
+			if !desc && page == 2 {
+				f.songs = f.songs[1:]
+			}
+			return nil
+		}
+		if err := l.Scan(t.Context()); err == nil || l.Size() != 7 {
+			t.Fatalf("shifted page must be incomplete and keep g2: %v, size %d", err, l.Size())
+		}
+	})
+	for _, zero := range []int{1, 2} {
+		t.Run(fmt.Sprintf("zero on page %d", zero), func(t *testing.T) {
+			l, _ := newLib(t, nil)
+			f := &pagedFeiniuRemote{songs: makeSongs(7), maxSize: 2, maxPage: 2, enableDesc: true}
+			f.reportTotal = func(page, total int) int {
+				if page == zero {
+					return 0
+				}
+				return total
+			}
+			l.Servers = []Server{Feiniu{f}}
+			scan(t, l, 7)
+		})
+	}
 }
 
 func TestFeiniuAdaptivePaging(t *testing.T) {

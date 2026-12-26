@@ -231,23 +231,21 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 	applyPage := func(songs []Row, n int, desc bool) (pageNew int, maxAddedMS int64, err error) {
 		var changed []store.TrackRow
 		l.mu.Lock()
+		// A song removed mid-scan can still be in got. Never lower the target, even on
+		// reverse pages. A nonempty page reporting zero gives no total at all.
+		if n > 0 {
+			total = max(total, n)
+			unknown = false
+			rep.Total = total
+		} else if total == 0 {
+			unknown = unknown || n < 0 || len(songs) > 0
+			rep.Total = raw + len(songs)
+			if len(songs) >= reqSize {
+				rep.Total++
+			}
+		}
 		if !desc {
-			if n < 0 {
-				unknown = true
-			}
-			if unknown { // the server does not say: as many as read so far, and a page more while pages are full
-				n = raw + len(songs)
-				if len(songs) >= reqSize {
-					n++
-				}
-				total, rep.Total = n, n
-			} else if len(songs) > 0 || raw == 0 || n > 0 {
-				// Past a server's page cap an empty reply may report total=0; never wipe a known total.
-				total, rep.Total = n, n
-			}
 			raw += len(songs)
-		} else if n > 0 {
-			total, rep.Total = n, n
 		}
 		for _, s := range songs {
 			t, why := s.Track, s.Skip
@@ -336,7 +334,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 			return abort(err)
 		}
 		if len(songs) > 0 {
-			if n < 0 {
+			if n <= 0 && total == 0 {
 				// Paged to the end only when a server says nothing of its size: one that ignores the
 				// offset gives the same page again, and then nothing may be taken for gone.
 				sig := pageSig(songs)
@@ -360,7 +358,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 		}
 		// When an adaptive server silently clamps page 1 below reqSize while more songs remain,
 		// adopt its actual page size so page 2 starts right after page 1 without skipping or repeating.
-		if adaptive && !unknown && page == 1 && len(songs) > 0 && len(songs) < reqSize && raw < total {
+		if adaptive && page == 1 && len(songs) > 0 && len(songs) < reqSize && (unknown || raw < total) {
 			reqSize = len(songs)
 		}
 		if len(songs) == 0 {

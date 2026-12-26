@@ -3,9 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"time"
+
+	"trackferry/internal/media"
 )
 
 // TrackRow is one indexed file of the local library.
@@ -34,6 +37,8 @@ type TrackRow struct {
 	DiscNo  int `json:"disc_no,omitempty"`
 	// FilePath 保存远程曲库服务器上报的原始磁盘/逻辑路径，仅供后端构树与脱敏计算，禁止直接序列化输出。
 	FilePath string `json:"-"`
+	// Cue is immutable and only present on verified Feiniu tracks.
+	Cue *media.Cue `json:"-"`
 	// ListRoot is populated only on the published index. Physical paths never include it.
 	ListRoot string `json:"-"`
 	// ListRel is the path within ListRoot, when that is not the physical path.
@@ -50,7 +55,25 @@ func (t TrackRow) ListPath() string {
 	return t.Path
 }
 
-const trackCols = `id, path, root, size, mtime_ms, title, artist, album, duration_ms, format, sample_rate, bits, tagged, guid, cover, album_id, favorite, added_ms, track_no, disc_no, file_path FROM tracks`
+const trackCols = `id, path, root, size, mtime_ms, title, artist, album, duration_ms, format, sample_rate, bits, tagged, guid, cover, album_id, favorite, added_ms, track_no, disc_no, file_path, cue FROM tracks`
+
+func scanTrack(rows *sql.Rows, t *TrackRow) error {
+	var tagged, fav int
+	var cue string
+	if err := rows.Scan(&t.ID, &t.Path, &t.Root, &t.Size, &t.MTimeMS, &t.Title, &t.Artist, &t.Album, &t.DurationMS,
+		&t.Format, &t.SampleRate, &t.Bits, &tagged, &t.GUID, &t.Cover, &t.AlbumID, &fav, &t.AddedMS, &t.TrackNo, &t.DiscNo, &t.FilePath, &cue); err != nil {
+		return err
+	}
+	t.Tagged, t.Favorite = tagged == 1, fav == 1
+
+	if cue != "" {
+		t.Cue = &media.Cue{}
+		if err := json.Unmarshal([]byte(cue), t.Cue); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // Tracks reads the whole index.
 func (s *Store) Tracks(ctx context.Context) ([]TrackRow, error) {
@@ -81,12 +104,9 @@ func (s *Store) TrackSnapshot(ctx context.Context) ([]TrackRow, int64, error) {
 	defer rows.Close()
 	for rows.Next() {
 		var t TrackRow
-		var tagged, fav int
-		if err := rows.Scan(&t.ID, &t.Path, &t.Root, &t.Size, &t.MTimeMS, &t.Title, &t.Artist, &t.Album, &t.DurationMS,
-			&t.Format, &t.SampleRate, &t.Bits, &tagged, &t.GUID, &t.Cover, &t.AlbumID, &fav, &t.AddedMS, &t.TrackNo, &t.DiscNo, &t.FilePath); err != nil {
+		if err := scanTrack(rows, &t); err != nil {
 			return nil, 0, err
 		}
-		t.Tagged, t.Favorite = tagged == 1, fav == 1
 		out = append(out, t)
 	}
 	return out, version, rows.Err()
@@ -115,12 +135,9 @@ func (s *Store) ServerTracks(ctx context.Context, prefix string) (map[string]Tra
 	defer rows.Close()
 	for rows.Next() {
 		var t TrackRow
-		var tagged, fav int
-		if err := rows.Scan(&t.ID, &t.Path, &t.Root, &t.Size, &t.MTimeMS, &t.Title, &t.Artist, &t.Album, &t.DurationMS,
-			&t.Format, &t.SampleRate, &t.Bits, &tagged, &t.GUID, &t.Cover, &t.AlbumID, &fav, &t.AddedMS, &t.TrackNo, &t.DiscNo, &t.FilePath); err != nil {
+		if err := scanTrack(rows, &t); err != nil {
 			return nil, err
 		}
-		t.Tagged, t.Favorite = tagged == 1, fav == 1
 		out[t.Path] = t
 	}
 	return out, rows.Err()
@@ -135,13 +152,13 @@ func (s *Store) SaveTracks(ctx context.Context, scanID int64, changed []TrackRow
 	}
 	defer tx.Rollback()
 	if len(changed) > 0 {
-		upsert, err := tx.PrepareContext(ctx, `INSERT INTO tracks(path, root, size, mtime_ms, title, artist, album, duration_ms, format, sample_rate, bits, tagged, scan_id, guid, cover, album_id, favorite, added_ms, track_no, disc_no, file_path)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		upsert, err := tx.PrepareContext(ctx, `INSERT INTO tracks(path, root, size, mtime_ms, title, artist, album, duration_ms, format, sample_rate, bits, tagged, scan_id, guid, cover, album_id, favorite, added_ms, track_no, disc_no, file_path, cue)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(path) DO UPDATE SET root=excluded.root, size=excluded.size, mtime_ms=excluded.mtime_ms, title=excluded.title,
 			artist=excluded.artist, album=excluded.album, duration_ms=excluded.duration_ms, format=excluded.format,
 			sample_rate=excluded.sample_rate, bits=excluded.bits, tagged=excluded.tagged, scan_id=excluded.scan_id, guid=excluded.guid,
 			cover=excluded.cover, album_id=excluded.album_id, favorite=excluded.favorite, added_ms=excluded.added_ms,
-			track_no=excluded.track_no, disc_no=excluded.disc_no, file_path=excluded.file_path
+			track_no=excluded.track_no, disc_no=excluded.disc_no, file_path=excluded.file_path, cue=excluded.cue
 			RETURNING id`)
 		if err != nil {
 			return err
@@ -156,8 +173,19 @@ func (s *Store) SaveTracks(ctx context.Context, scanID int64, changed []TrackRow
 		var lastV int64
 		for _, t := range changed {
 			var id int64
+			var cue string
+			if t.Cue != nil {
+				if t.Cue.Version == "" || t.Cue.CacheID == "" {
+					return errors.New("未验证的飞牛分轨")
+				}
+				b, err := json.Marshal(t.Cue)
+				if err != nil {
+					return err
+				}
+				cue = string(b)
+			}
 			if err := upsert.QueryRowContext(ctx,
-				t.Path, t.Root, t.Size, t.MTimeMS, t.Title, t.Artist, t.Album, t.DurationMS, t.Format, t.SampleRate, t.Bits, b2i(t.Tagged), scanID, t.GUID, t.Cover, t.AlbumID, b2i(t.Favorite), t.AddedMS, t.TrackNo, t.DiscNo, t.FilePath).Scan(&id); err != nil {
+				t.Path, t.Root, t.Size, t.MTimeMS, t.Title, t.Artist, t.Album, t.DurationMS, t.Format, t.SampleRate, t.Bits, b2i(t.Tagged), scanID, t.GUID, t.Cover, t.AlbumID, b2i(t.Favorite), t.AddedMS, t.TrackNo, t.DiscNo, t.FilePath, cue).Scan(&id); err != nil {
 				return err
 			}
 			res, err := changeStmt.ExecContext(ctx, EntityTrack, strconv.FormatInt(id, 10), ChangeUpsert, nowStr)

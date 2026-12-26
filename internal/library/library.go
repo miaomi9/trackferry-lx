@@ -61,8 +61,9 @@ type Report struct {
 	Error      string `json:"error,omitempty"`
 	Added      int    `json:"added"` // new or changed files read
 	Removed    int64  `json:"removed"`
-	Source     string `json:"source,omitempty"`  // a server's kind | files | off
-	Total      int    `json:"total,omitempty"`   // songs the server reports
+	Source     string `json:"source,omitempty"` // a server's kind | files | off
+	Total      int    `json:"total,omitempty"`  // songs the server reports
+	CuePending int    `json:"cue_pending,omitempty"`
 	Skipped    int    `json:"skipped,omitempty"` // formats or CUE parts speakers cannot play
 	// SkippedBy counts them by why: cue, format, dts, broken; SkippedSome names a few of each.
 	SkippedBy   map[string]int      `json:"skipped_by,omitempty"`
@@ -115,7 +116,10 @@ type Library struct {
 	log    *slog.Logger
 	// Servers are the music servers that may provide the library; the one switched on does,
 	// and the music directory is then not scanned.
-	Servers []Server
+	Servers       []Server
+	CueCache      CueCache
+	cueJobs       chan *cueBatch
+	cueGeneration atomic.Uint64
 	// FolderBlock says why the music folder cannot serve ("" when it can); nil: it always can.
 	FolderBlock func() string
 
@@ -165,7 +169,7 @@ type Library struct {
 // New returns a Library over dir. Call Run to load the index and keep it fresh.
 func New(dir string, st *store.Store, log *slog.Logger) *Library {
 	return &Library{dir: dir, st: st, log: log, idx: newIndex(nil), trigger: make(chan struct{}, 1), retimed: make(chan struct{}, 1),
-		missing: make(missingByServer), mvs: mvState{wake: make(chan struct{}, 1)}}
+		cueJobs: make(chan *cueBatch, 1), missing: make(missingByServer), mvs: mvState{wake: make(chan struct{}, 1)}}
 }
 
 // Dir 返回当前生效的音乐文件夹路径。
@@ -423,10 +427,14 @@ func (l *Library) prepareIndex(ctx context.Context, rows []store.TrackRow, versi
 	// Disabled sources stay in SQLite, hidden from playback.
 	src := l.Sources(ctx)
 	rank := rankOf(src.Order)
+	cueScope := ""
+	if l.CueCache != nil {
+		cueScope = l.CueCache.Scope()
+	}
 	rows = slices.DeleteFunc(rows, func(t store.TrackRow) bool {
 		k := l.sourceOf(t)
 		_, on := rank[k]
-		return k != "" && !on
+		return k != "" && !on || t.Cue != nil && t.Cue.Source.Scope != cueScope
 	})
 	extras := extraScopes(l.ExtraFolders())
 	scope, err := l.listRoot(ctx, dir)
@@ -550,6 +558,9 @@ func (l *Library) Run(ctx context.Context) {
 		l.mvs.mu.Unlock()
 	}()
 	go l.runVideoHeads(ctx)
+	if l.CueCache != nil {
+		go l.runCues(ctx)
+	}
 	failed := 0
 	for {
 		sctx, cancel := context.WithCancel(ctx)
@@ -620,6 +631,7 @@ func (l *Library) Rescan() bool {
 
 // Restart drops the running scan and starts over (the library's source changed).
 func (l *Library) Restart() {
+	l.cueGeneration.Add(1)
 	l.mu.Lock()
 	cancel := l.cancel
 	l.loaded = false                  // the next scan reads the index again under the new switches
@@ -637,6 +649,9 @@ func (l *Library) Status() Status {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	st := Status{Running: l.running, Seen: l.seen, Tracks: len(l.idx.rows), Artists: len(l.idx.byArtist), Last: l.last}
+	if st.Last != nil && st.Last.CuePending > 0 {
+		st.Last = st.Last.clone()
+	}
 	if !l.empty.IsZero() && len(l.idx.rows) > 0 {
 		st.EmptySince = l.empty.UnixMilli()
 	}
@@ -707,6 +722,7 @@ func (l *Library) scan(ctx context.Context) (err error) {
 	}
 	rep := &Report{StartedMS: started.UnixMilli(), Source: "files", Roots: []RootReport{}}
 	l.mu.Lock()
+	work := &cueBatch{scanID: id, generation: l.cueGeneration.Add(1), report: rep}
 	l.running, l.seen, l.cur = true, 0, rep
 	l.mu.Unlock()
 	defer func() {
@@ -723,6 +739,14 @@ func (l *Library) scan(ctx context.Context) (err error) {
 		l.mu.Unlock()
 		if e := l.st.FinishScan(bg, id, state, string(raw), time.Now()); e != nil {
 			l.log.Warn("曲库　同步结果没有存上", "原因", e)
+		}
+		if len(work.tracks) > 0 && ctx.Err() == nil {
+			// Only the latest scan may publish. The worker also checks generation before writing.
+			select {
+			case <-l.cueJobs:
+			default:
+			}
+			l.cueJobs <- work
 		}
 		l.log.Info("曲库　同步结束", "状态", state, "用时ms", time.Since(started).Milliseconds(), "新增", rep.Added, "移除", rep.Removed, "共", l.Size())
 	}()
@@ -767,11 +791,12 @@ func (l *Library) scan(ctx context.Context) (err error) {
 			rep.Parts = append(rep.Parts, part)
 			l.mu.Unlock()
 		}
-		err := l.sync(ctx, id, part, srv, missing)
+		err := l.sync(ctx, id, part, srv, missing, work)
 		l.mu.Lock()
 		part.FinishedMS = time.Now().UnixMilli()
 		if part != rep {
 			rep.Total += part.Total
+			rep.CuePending += part.CuePending
 			rep.Added += part.Added
 			rep.Removed += part.Removed
 			rep.Skipped += part.Skipped

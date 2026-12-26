@@ -164,10 +164,10 @@ func TestRemoteSaysWhyASongIsLeftOut(t *testing.T) {
 		t.Fatal(err, l.Size())
 	}
 	st := l.Status().Last
-	if st.Skipped != 3 || st.SkippedBy["cue"] != 1 || st.SkippedBy["format"] != 1 || st.SkippedBy["broken"] != 1 {
+	if st.Skipped != 3 || st.SkippedBy[cueNoDuration] != 1 || st.SkippedBy["format"] != 1 || st.SkippedBy["broken"] != 1 {
 		t.Errorf("%+v", st.SkippedBy)
 	}
-	if got := st.SkippedSome["cue"]; len(got) != 1 || got[0] != "专辑.flac" {
+	if got := st.SkippedSome[cueNoDuration]; len(got) != 1 || got[0] != cue.Title {
 		t.Errorf("named %v", got)
 	}
 	if r, why := remoteRow(f.songs[1]); why != "" || r.Title != "乙 - 没标签" || r.Tagged {

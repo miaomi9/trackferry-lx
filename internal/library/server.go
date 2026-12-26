@@ -164,6 +164,20 @@ func (l *Library) RemoteLyrics(ctx context.Context, t store.TrackRow) (text stri
 	if s == nil {
 		return "", true, ErrNotRemote
 	}
+	if t.Cue != nil {
+		f, ok := s.(Feiniu)
+		if !ok {
+			return "", true, ErrNotRemote
+		}
+		reader, ok := f.FeiniuAPI.(interface {
+			CueLyrics(context.Context, string) (string, error)
+		})
+		if !ok {
+			return "", true, nil
+		}
+		text, err = reader.CueLyrics(ctx, t.GUID)
+		return text, true, err
+	}
 	text, err = s.Lyrics(ctx, t.GUID)
 	return text, true, err
 }
@@ -308,7 +322,7 @@ func (l *Library) AwaitImportedTrack(ctx context.Context, title, artist, savedRe
 				continue
 			}
 			for _, r := range rows {
-				if r.Skip != "" || r.Track.Path == "" {
+				if r.Skip != "" || r.Track.Path == "" || r.Track.Cue != nil {
 					continue
 				}
 				if r.Track.FilePath == "" && r.FilePath != "" {

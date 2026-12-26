@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"trackferry/internal/feiniu"
+	"trackferry/internal/media"
 	"trackferry/internal/store"
 )
 
@@ -208,11 +209,15 @@ func skippedKey(s Row) string {
 
 // sync mirrors a server's index. Nothing is removed unless every page was read. Songs of the
 // other servers stay in the database, hidden, so switching back needs no full read.
-func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, pending missingByServer) error {
+func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, pending missingByServer, work *cueBatch) error {
 	l.mu.Lock()
 	rep.Source = srv.Kind()
 	l.mu.Unlock()
 	prefix := srv.Prefix()
+	scope := ""
+	if prefix == RemotePrefix && l.CueCache != nil {
+		scope = l.CueCache.Scope()
+	}
 	previous := pending[prefix]
 	delete(pending, prefix) // an interrupted scan breaks the sequence
 	known, err := l.st.ServerTracks(ctx, prefix)
@@ -305,14 +310,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 				got++
 				pageNew++
 				l.seen++
-				rep.Skipped++
-				if rep.SkippedBy == nil {
-					rep.SkippedBy, rep.SkippedSome = map[string]int{}, map[string][]string{}
-				}
-				rep.SkippedBy[why]++
-				if len(rep.SkippedSome[why]) < 3 {
-					rep.SkippedSome[why] = append(rep.SkippedSome[why], s.Name)
-				}
+				rep.skip(why, s.Name)
 				continue
 			}
 			if duplicate(seen, t.Path, desc) {
@@ -330,12 +328,27 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 				roots[t.Root] = i
 				rep.Roots = append(rep.Roots, RootReport{Name: t.Root, Samples: []string{}})
 			}
-			rep.Roots[i].Tracks++
 			old := known[t.Path]
 			t.ID = old.ID
 			if t.Cover == "" && strings.HasPrefix(old.Cover, NetCover) {
 				t.Cover = old.Cover // found online; the server has none
 			}
+			if t.Cue != nil {
+				t.Cue.Source.Scope = scope
+				if old.Cue != nil && old.Cue.Source == t.Cue.Source && old.FilePath == t.FilePath && old.AddedMS == t.AddedMS && l.CueCache != nil && !l.CueCache.NeedsCheck(old.Cue) {
+					t.Cue, t.Size, t.SampleRate, t.DurationMS = old.Cue, old.Size, old.SampleRate, old.DurationMS
+				} else {
+					if l.CueCache == nil {
+						rep.skip(cueUnavailable, t.Title)
+						continue
+					}
+					work.part = rep
+					work.tracks = append(work.tracks, t)
+					rep.CuePending++
+					continue
+				}
+			}
+			rep.Roots[i].Tracks++
 			if old.ID == 0 || old != t {
 				changed = append(changed, t)
 				rep.Added++
@@ -491,7 +504,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 	}
 	l.mu.Lock()
 	for why, n := range rep.SkippedBy {
-		l.log.Info("曲库　"+srv.Name()+"里这些歌没收进来", "原因", skipReasons[why], "首数", n, "例如", strings.Join(rep.SkippedSome[why], "；"))
+		l.log.Info("曲库　"+srv.Name()+"里这些歌没收进来", "原因", skipReason(why), "首数", n, "例如", strings.Join(rep.SkippedSome[why], "；"))
 	}
 	l.mu.Unlock()
 	// A completed scan may have displaced a song at a page boundary. Wait for a
@@ -531,10 +544,20 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 }
 
 // skipReasons says why a song of a server was left out, for the log; the page has its own words.
-var skipReasons = map[string]string{"cue": "CUE 分轨", "format": "格式不支持", "dts": "DTS 编码", "broken": "服务器没给出歌的信息"}
+func skipReason(why string) string {
+	if s := skipReasons[why]; s != "" {
+		return s
+	}
+	return why
+}
+
+var skipReasons = map[string]string{"format": "格式不支持", "dts": "DTS 编码", "broken": "服务器没给出歌的信息"}
 
 // skippedName is how a left-out song is shown: its file, else its title, with what 飞牛 says it is.
 func skippedName(s feiniu.Song) string {
+	if s.Cue && s.Title != "" {
+		return s.Title
+	}
 	name := path.Base(s.Audio.Path)
 	if s.Audio.Path == "" {
 		name = s.Title
@@ -562,11 +585,11 @@ func remoteRow(s feiniu.Song) (store.TrackRow, string) {
 	switch {
 	case s.GUID == "" || title == "":
 		return store.TrackRow{}, "broken"
-	case s.Cue:
-		return store.TrackRow{}, "cue"
-	case format == "":
+	case s.Cue && s.Duration < 1:
+		return store.TrackRow{}, cueNoDuration
+	case !s.Cue && format == "":
 		return store.TrackRow{}, "format"
-	case strings.Contains(strings.ToLower(s.Audio.Codec), "dts"):
+	case !s.Cue && strings.Contains(strings.ToLower(s.Audio.Codec), "dts"):
 		return store.TrackRow{}, "dts"
 	}
 	var as []string
@@ -581,6 +604,13 @@ func remoteRow(s feiniu.Song) (store.TrackRow, string) {
 		TrackNo: max(s.TrackNo, 0), DiscNo: max(s.DiscNo, 0), FilePath: strings.TrimSpace(s.Audio.Path)}
 	if strings.EqualFold(s.Audio.Codec, "alac") {
 		t.Format = "alac"
+	}
+	if s.Cue {
+		if t.Format == "" {
+			t.Format = strings.ToLower(s.Audio.Format)
+		}
+		t.Cue = &media.Cue{Source: media.CueSource{Format: t.Format, Rate: t.SampleRate, Bits: t.Bits, Size: t.Size, DeclaredMS: t.DurationMS}}
+		t.Format, t.Size, t.Bits, t.SampleRate = "mp3", 0, 0, 0
 	}
 	if s.Album != nil {
 		t.Album, t.AlbumID = s.Album.Name, s.Album.GUID

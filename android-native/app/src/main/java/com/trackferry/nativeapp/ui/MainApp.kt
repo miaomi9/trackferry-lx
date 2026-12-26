@@ -111,6 +111,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowInsetsControllerCompat
 import com.trackferry.nativeapp.TrackFerryApp
@@ -248,6 +249,7 @@ fun TrackFerryRoot(
     LaunchedEffect(activeTab == RootTab.Home, homePicture.key) { if (activeTab == RootTab.Home) waterPicture = homePicture }
     val dockFolded = batch == null && dockSmall && activeTab != RootTab.Home && activeTab != RootTab.Search && playback.currentTrack != null
     val densityLocal = LocalDensity.current
+    var bottomBarPx by remember(densityLocal) { mutableIntStateOf(0) }
     var dockHeightPx by remember(densityLocal) { mutableIntStateOf(0) }
     val dockScrollConnection = remember(densityLocal) {
         val foldDownPx = with(densityLocal) { DesignTokens.Layout.sheetHandleWidthDp.toPx() }
@@ -338,6 +340,18 @@ fun TrackFerryRoot(
     }
     val openOutputSwitchSheet: () -> Unit = {
         if (listen) openRootSheet(SheetRoute.Sleep) else openRootSheet(SheetRoute.SwitchOutput)
+    }
+
+    fun enqueueFromMenu(track: Track, next: Boolean) {
+        app.haptics.lightTick()
+        val before = app.playbackStore.state.value
+        app.playbackController.enqueue(track, next)
+        val after = app.playbackStore.state.value
+        if (before.outputTargetId == "local" && before.queue !== after.queue &&
+            (if (next) after.queue.getOrNull(after.currentIndex + 1) else after.queue.lastOrNull())?.id == track.id) {
+            val position = if (next) "下一首" else "队尾"
+            app.playbackStore.showSuccess("《${track.title}》已排到本机的$position")
+        }
     }
 
     fun pushSheet(route: SheetRoute) {
@@ -873,6 +887,7 @@ fun TrackFerryRoot(
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .onSizeChanged { bottomBarPx = it.height }
                         .widthIn(max = maxDockRowWidth)
                         .fillMaxWidth()
                         .navigationBarsPadding()
@@ -947,7 +962,8 @@ fun TrackFerryRoot(
                                     dockSmall = false
                                     activeTab = RootTab.Home
                                 },
-                                onOpenOutput = openPlaybackSheet,
+                                canSwitch = outputs.any { it.id != playback.outputTargetId && it.isOnline } && !playback.isBuffering,
+                                onOpenOutput = if (listen) openPlaybackSheet else openOutputSwitchSheet,
                                 onPrev = {
                                     app.haptics.lightTick()
                                     app.playbackController.prevTrack()
@@ -1117,27 +1133,23 @@ fun TrackFerryRoot(
 
                                 is SheetRoute.TrackMenu -> TrackMenuSheetContent(
                                     track = route.track,
-                                    activeOutputName = activeOutput.name,
+                                    targets = outputs,
+                                    playback = playback,
+                                    liveSnapshot = liveSnapshot,
                                     onDismiss = { clearSheets() },
-                                    onOpenOutputSheet = {
+                                    onSelectTarget = { id ->
                                         app.haptics.lightTick()
-                                        pushSheet(if (currentMe.isLocalPlayer) SheetRoute.Queue else SheetRoute.Output)
+                                        app.playbackController.selectOutputForControl(id)
                                     },
                                     onPlayNow = { track ->
                                         app.haptics.mediumClick()
                                         app.playbackController.playTrack(track)
                                     },
-                                    onPlayNext = { track ->
-                                        app.haptics.lightTick()
-                                        app.playbackController.enqueue(track, next = true)
-                                    },
-                                    onAddToTail = { track ->
-                                        app.haptics.lightTick()
-                                        app.playbackController.enqueue(track, next = false)
-                                    },
+                                    onPlayNext = { enqueueFromMenu(it, next = true) },
+                                    onAddToTail = { enqueueFromMenu(it, next = false) },
                                     onAddToPlaylist = { track ->
                                         app.haptics.lightTick()
-                                        pushSheet(SheetRoute.AddToPlaylist(track))
+                                        openRootSheet(SheetRoute.AddToPlaylist(track))
                                     },
                                     onWatchMv = { track ->
                                         app.haptics.lightTick()
@@ -1381,13 +1393,22 @@ fun TrackFerryRoot(
                                         activeTargetId = playback.outputTargetId,
                                         onSwitchTo = { targetId, onStage ->
                                             app.haptics.mediumClick()
-                                            app.playbackController.switchOutputTo(targetId, onStage)
+                                            // 接力协议会直接起播，暂停时不能把它当作静默搬移。
+                                            val state = app.playbackStore.state.value
+                                            when {
+                                                !state.isPlaying -> Result.failure(IllegalStateException("播放已暂停，请先继续播放再切换输出"))
+                                                state.isBuffering -> Result.failure(IllegalStateException("正在缓冲，请稍后再切换输出"))
+                                                else -> app.playbackController.switchOutputTo(targetId, onStage)
+                                            }
                                         },
                                         onCompleted = { targetName ->
                                             clearSheets()
-                                            app.playbackStore.setErrorMessage("已切换至 $targetName")
+                                            if (app.playbackStore.state.value.notice?.failed != true) {
+                                                app.playbackStore.showSuccess("已切换至 $targetName")
+                                            }
                                         },
                                         onFailed = { msg ->
+                                            clearSheets()
                                             app.playbackStore.setErrorMessage(msg)
                                         },
                                     )
@@ -1411,7 +1432,7 @@ fun TrackFerryRoot(
                                     onCompleted = { msg ->
                                         app.haptics.lightTick()
                                         clearSheets()
-                                        app.playbackStore.setErrorMessage(msg)
+                                        app.playbackStore.showSuccess(msg)
                                     },
                                 )
 
@@ -1480,7 +1501,7 @@ fun TrackFerryRoot(
                     pickerTrack = mvPickerTrack,
                     onOpenPicker = { mvPickerTrack = it },
                     onClosePicker = { mvPickerTrack = null },
-                    onPickerToast = { app.playbackStore.setErrorMessage(it) },
+                    onPickerToast = { app.playbackStore.showSuccess(it) },
                     fitCover = mvFitCover,
                     onFitCoverChange = { cover ->
                         mvFitCover = cover
@@ -1489,39 +1510,14 @@ fun TrackFerryRoot(
                     inPictureInPicture = isInPictureInPicture,
                 )
 
-                // 播放或接力错误轻提示条（自动 3.5s 消失或点击关闭）
-                val playbackErr = playback.errorMessage
-                LaunchedEffect(playbackErr) {
-                    if (!playbackErr.isNullOrBlank()) {
-                        delay(3_500L)
-                        app.playbackStore.setErrorMessage(null)
-                    }
-                }
-                AnimatedVisibility(
-                    visible = !playbackErr.isNullOrBlank(),
-                    enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { -it / 2 },
-                    exit = fadeOut(tween(180)),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .padding(top = DesignTokens.Layout.dockBottomMarginDp, start = DesignTokens.Layout.gutterDp, end = DesignTokens.Layout.gutterDp)
-                        .zIndex(20f),
-                ) {
-                    LiquidGlassSurface(
-                        shape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp),
-                        fillOverride = palette.sheetSolid.copy(alpha = 0.94f),
-                        modifier = Modifier.clickable { app.playbackStore.setErrorMessage(null) },
-                    ) {
-                        Text(
-                            text = playbackErr.orEmpty(),
-                            color = palette.ink,
-                            fontSize = DesignTokens.TypeSize.caption,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.dockBottomMarginDp),
-                        )
-                    }
+                // 与抽屉同层，按实际测得的底栏高度避开导航、迷你播放器或多选条。
+                playback.notice?.let { notice ->
+                    BottomNotice(
+                        notice = notice,
+                        onDismiss = { app.playbackStore.dismissNotice(notice) },
+                        modifier = Modifier.align(Alignment.BottomCenter).zIndex(20f)
+                            .imePadding().padding(bottom = with(densityLocal) { bottomBarPx.toDp() }),
+                    )
                 }
                 // 系统 SplashScreen 退场后直接落入真实水幕舞台，不再叠二次人造开屏避免图片闪烁
             }
@@ -2006,6 +2002,7 @@ private fun MiniNowBar(
     playback: PlaybackSnapshot,
     activeOutput: OutputTarget,
     onExpandToHome: () -> Unit,
+    canSwitch: Boolean,
     onOpenOutput: () -> Unit,
     onPrev: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -2179,7 +2176,7 @@ private fun MiniNowBar(
                     )
                 }
                 AnimatedVisibility(
-                    visible = !folded && safeFold < 0.45f,
+                    visible = !folded && safeFold < 0.45f && (LocalListening.current || canSwitch),
                     enter = fadeIn(tween(180)) + expandHorizontally(expandFrom = Alignment.End),
                     exit = fadeOut(tween(140)) + shrinkHorizontally(shrinkTowards = Alignment.End),
                 ) {
@@ -2236,7 +2233,8 @@ private fun MiniNowBar(
                         modifier = Modifier
                             .size(DesignTokens.Layout.chipHeightDp)
                             .clip(CircleShape)
-                            .clickable(onClick = onNext),
+                            .alpha(if (playback.canSkipFromBar()) 1f else 0.4f)
+                            .clickable(enabled = playback.canSkipFromBar(), onClick = onNext),
                         contentAlignment = Alignment.Center,
                     ) {
                         TfVectorIcon(icon = TfIcon.Next, tint = palette.ink, size = DesignTokens.Layout.gutterDp + DesignTokens.Layout.dockCapsulePaddingDp / 2)

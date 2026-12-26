@@ -440,7 +440,7 @@ class PlaybackController(
         val netRepo = activeNetworkRepository() ?: return
         scope.launch {
             netRepo.sendRemoteControl(target, "wake").onSuccess {
-                store.setErrorMessage("已唤醒，直接说话就行")
+                store.showSuccess("已唤醒，直接说话就行")
             }.onFailure { err ->
                 store.setErrorMessage(err.message ?: "唤醒 ${target.name} 失败")
             }
@@ -963,7 +963,8 @@ class PlaybackController(
         scope.launch {
             val result = network.queueRemote(target, track, next)
             if (store.state.value.outputTargetId == target.id)
-                store.setErrorMessage(result.getOrElse { it.message ?: "队列操作失败" })
+                result.onSuccess { store.showSuccess(it) }
+                    .onFailure { store.setErrorMessage(it.message ?: "队列操作失败") }
         }
     }
 

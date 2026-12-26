@@ -1019,7 +1019,7 @@ fun HomeScreen(
                                     val liveApp = app ?: return@clickable
                                     if (liveApp.switchingRepository.isSandboxMode()) {
                                         acquireDone = true
-                                        liveApp.playbackStore.setErrorMessage("《${track.title}》已加入转存队列")
+                                        liveApp.playbackStore.showSuccess("《${track.title}》已加入转存队列")
                                         return@clickable
                                     }
                                     acquireBusy = true
@@ -1032,7 +1032,7 @@ fun HomeScreen(
                                                 } else {
                                                     "《${track.title}》已加入转存队列"
                                                 }
-                                                liveApp.playbackStore.setErrorMessage(msg)
+                                                liveApp.playbackStore.showSuccess(msg)
                                             }
                                             .onFailure { err ->
                                                 liveApp.playbackStore.setErrorMessage(err.message ?: "加入转存队列失败")

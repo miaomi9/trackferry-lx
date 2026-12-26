@@ -66,9 +66,10 @@ class TrackMenuSheetTest {
                         ) {
                             TrackMenuSheetContent(
                                 track = track,
-                                activeOutputName = "本机",
+                                targets = emptyList(),
+                                playback = com.trackferry.nativeapp.model.PlaybackSnapshot(),
                                 onDismiss = {},
-                                onOpenOutputSheet = {},
+                                onSelectTarget = {},
                                 onPlayNow = {},
                                 onPlayNext = {},
                                 onAddToTail = {},

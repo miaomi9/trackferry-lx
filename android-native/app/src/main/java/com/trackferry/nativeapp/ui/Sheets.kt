@@ -709,7 +709,7 @@ private fun QueueEqBars(tint: Color) {
 
 /**
  * 2. 曲目更多操作抽屉（严格对齐 `TrackMenu.tsx` & `app.css:1041-1045`）：
- * - 输出选择行「播放到 本机 ▾」可压入二级 `Output` 弹窗；
+ * - 输出选择行「播放到 本机 ▾」可原地展开，不再压入二级 `Output` 弹窗；
  * - 双并排大按钮高度 52dp、圆角 20dp（左：反色 `ink` 底 + `inkInv` 字，右：液态玻璃高亮底）；
  * - 下方列表项统一最小高度 58dp、圆角 20dp、内边距 14dp/10dp。
  */
@@ -717,11 +717,13 @@ private fun QueueEqBars(tint: Color) {
 fun TrackMenuBottomSheet(
     visible: Boolean,
     track: Track?,
-    activeOutputName: String,
+    targets: List<OutputTarget>,
+    playback: PlaybackSnapshot,
+    liveSnapshot: LiveSnapshot = LiveSnapshot(),
     onDismiss: () -> Unit,
     showBack: Boolean = false,
     onBack: (() -> Unit)? = null,
-    onOpenOutputSheet: () -> Unit,
+    onSelectTarget: (String) -> Unit,
     onPlayNow: (Track) -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToTail: (Track) -> Unit,
@@ -745,9 +747,11 @@ fun TrackMenuBottomSheet(
         if (track == null) return@GlassBottomSheet
         TrackMenuSheetContent(
             track = track,
-            activeOutputName = activeOutputName,
+            targets = targets,
+            playback = playback,
+            liveSnapshot = liveSnapshot,
             onDismiss = onDismiss,
-            onOpenOutputSheet = onOpenOutputSheet,
+            onSelectTarget = onSelectTarget,
             onPlayNow = onPlayNow,
             onPlayNext = onPlayNext,
             onAddToTail = onAddToTail,
@@ -761,9 +765,11 @@ fun TrackMenuBottomSheet(
 @Composable
 internal fun TrackMenuSheetContent(
     track: Track,
-    activeOutputName: String,
+    targets: List<OutputTarget>,
+    playback: PlaybackSnapshot,
+    liveSnapshot: LiveSnapshot = LiveSnapshot(),
     onDismiss: () -> Unit,
-    onOpenOutputSheet: () -> Unit,
+    onSelectTarget: (String) -> Unit,
     onPlayNow: (Track) -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToTail: (Track) -> Unit,
@@ -805,30 +811,10 @@ internal fun TrackMenuSheetContent(
     val glassHiRim = if (palette.isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.95f)
 
     Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-        // 输出选择行：点击压入二级 Output 弹窗
-        if (!LocalListening.current) SheetOptionRow(
-            selected = false,
-            onClick = onOpenOutputSheet,
-        ) {
-            Text(
-                text = "播放到",
-                color = palette.ink3,
-                fontSize = DesignTokens.TypeSize.caption,
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = activeOutputName,
-                color = palette.ink,
-                fontSize = DesignTokens.TypeSize.body,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            TfVectorIcon(icon = TfIcon.ChevronDown, tint = palette.ink3, size = 16.dp)
+        if (!listen && targets.any { it.kind != OutputKind.Local && it.isOnline }) {
+            InlineOutputPicker(targets, playback.outputTargetId, playback, liveSnapshot, onSelectTarget = onSelectTarget)
+            Spacer(Modifier.height(DesignTokens.Layout.spaceXlDp))
         }
-
-        Spacer(Modifier.height(12.dp))
 
         // 并排双大按钮（严格对齐 app.css:1042：高 52dp，圆角 20dp）
         Row(
@@ -3864,6 +3850,36 @@ fun OutputBottomSheet(
 }
 
 @Composable
+internal fun InlineOutputPicker(
+    targets: List<OutputTarget>,
+    selectedId: String,
+    playback: PlaybackSnapshot,
+    liveSnapshot: LiveSnapshot,
+    replay: Boolean = false,
+    enabled: Boolean = true,
+    onSelectTarget: (String) -> Unit,
+) {
+    val palette = LocalPalette.current
+    var expanded by remember { mutableStateOf(false) }
+    SheetOptionRow(selected = false, onClick = if (enabled) ({ expanded = !expanded }) else null) {
+        Text(if (replay) "换地方" else "播放到", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
+        Spacer(Modifier.width(DesignTokens.Layout.spaceLgDp))
+        Text(
+            if (replay) "" else targets.find { it.id == selectedId }?.name.orEmpty(),
+            color = palette.ink, fontSize = DesignTokens.TypeSize.body, fontWeight = FontWeight.SemiBold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        )
+        TfVectorIcon(TfIcon.ChevronDown, tint = palette.ink3, size = DesignTokens.Layout.controlSecondaryIconDp)
+    }
+    if (expanded && enabled) OutputSheetContent(
+        targets = targets, activeTargetId = selectedId, volume = playback.volume, onVolumeChange = {},
+        onSelectTarget = { expanded = false; onSelectTarget(it) }, liveSnapshot = liveSnapshot,
+        currentTrack = playback.currentTrack, isPlaying = playback.isPlaying,
+        playingTargetId = playback.outputTargetId, inline = true,
+    )
+}
+
+@Composable
 internal fun OutputSheetContent(
     targets: List<OutputTarget>,
     activeTargetId: String,
@@ -3874,6 +3890,8 @@ internal fun OutputSheetContent(
     isPlaying: Boolean = false,
     @Suppress("UNUSED_PARAMETER") onHandoffTarget: ((String) -> Unit)? = null,
     liveSnapshot: LiveSnapshot = LiveSnapshot(),
+    playingTargetId: String = activeTargetId,
+    inline: Boolean = false,
 ) {
     val palette = LocalPalette.current
     val context = LocalContext.current
@@ -3884,17 +3902,18 @@ internal fun OutputSheetContent(
         targets.filter { it.kind == OutputKind.Local || it.isOnline }
     }
     Column(
-        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxWidth().then(if (inline) Modifier else Modifier.verticalScroll(rememberScrollState())),
         verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp / 2),
     ) {
         visibleTargets.forEach { target ->
             val selected = target.id == activeTargetId
+            val active = target.id == playingTargetId
             val flow = if (target.kind == OutputKind.XiaoAi) liveSnapshot.onDeck(target.id) else null
             val pulse = if (target.kind == OutputKind.XiaoAi) liveSnapshot.pulses[target.id] else null
             val targetPlaying = when (target.kind) {
-                OutputKind.Local -> selected && isPlaying
-                OutputKind.XiaoAi -> (flow?.phase == "playing") || (selected && isPlaying)
-                OutputKind.Tv, OutputKind.Cast -> selected && isPlaying
+                OutputKind.Local -> active && isPlaying
+                OutputKind.XiaoAi -> (flow?.phase == "playing") || (active && isPlaying)
+                OutputKind.Tv, OutputKind.Cast -> active && isPlaying
             }
             val liveSongTitle = flow?.title?.takeIf { it.isNotBlank() }
             val liveCoverUrl = flow?.cover?.takeIf { it.isNotBlank() && baseUrl.isNotBlank() }?.let {
@@ -3902,8 +3921,8 @@ internal fun OutputSheetContent(
             }
             val statusText = when (target.kind) {
                 OutputKind.Local -> when {
-                    selected && currentTrack != null && isPlaying -> currentTrack.title
-                    selected && currentTrack != null -> "停着　${currentTrack.title}"
+                    active && currentTrack != null && isPlaying -> currentTrack.title
+                    active && currentTrack != null -> "停着　${currentTrack.title}"
                     else -> ""
                 }
                 OutputKind.XiaoAi -> when {
@@ -3916,7 +3935,7 @@ internal fun OutputSheetContent(
                         }
                         "$phasePrefix$liveSongTitle"
                     }
-                    selected && currentTrack != null -> if (isPlaying) currentTrack.title else "停着　${currentTrack.title}"
+                    active && currentTrack != null -> if (isPlaying) currentTrack.title else "停着　${currentTrack.title}"
                     pulse != null -> when (pulse.state) {
                         "starting" -> "正在连接"
                         "listening" -> "正在听"
@@ -3928,7 +3947,7 @@ internal fun OutputSheetContent(
                     else -> target.subtitle.ifBlank { "没有在听" }
                 }
                 OutputKind.Tv, OutputKind.Cast -> when {
-                    selected && currentTrack != null -> if (isPlaying) currentTrack.title else "停着　${currentTrack.title}"
+                    active && currentTrack != null -> if (isPlaying) currentTrack.title else "停着　${currentTrack.title}"
                     else -> target.subtitle.ifBlank { "待播" }
                 }
             }
@@ -3948,7 +3967,7 @@ internal fun OutputSheetContent(
                             coverUrl = liveCoverUrl,
                         )
                     }
-                    selected && currentTrack != null -> {
+                    active && currentTrack != null -> {
                         CoverArtwork(
                             artwork = currentTrack.artwork,
                             size = DesignTokens.Layout.chipHeightDp,
@@ -4032,7 +4051,6 @@ internal fun SwitchOutputSheetContent(
     var busyTargetId by remember { mutableStateOf("") }
     var stageText by remember { mutableStateOf("") }
     var doneTargetId by remember { mutableStateOf("") }
-    var inlineError by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -4061,7 +4079,6 @@ internal fun SwitchOutputSheetContent(
                         showCheckWhenSelected = false,
                         onClick = if (isClickable) {
                             {
-                                inlineError = null
                                 busyTargetId = target.id
                                 stageText = if (target.kind == OutputKind.Local) "正在切回本机…" else "正在读取进度…"
                                 scope.launch {
@@ -4073,11 +4090,11 @@ internal fun SwitchOutputSheetContent(
                                         delay(280L)
                                         onCompleted(targetName)
                                     }.onFailure { err ->
+                                        if (err is kotlinx.coroutines.CancellationException) throw err
                                         val msg = err.message?.takeIf { it.isNotBlank() } ?: "切换到 ${target.name} 失败"
                                         busyTargetId = ""
                                         doneTargetId = ""
                                         stageText = ""
-                                        inlineError = msg
                                         onFailed(msg)
                                     }
                                 }
@@ -4134,14 +4151,6 @@ internal fun SwitchOutputSheetContent(
                     }
                 }
             }
-        }
-        if (!inlineError.isNullOrBlank()) {
-            Text(
-                text = inlineError.orEmpty(),
-                color = palette.bad,
-                fontSize = DesignTokens.TypeSize.caption,
-                modifier = Modifier.padding(top = DesignTokens.Layout.dockCapsulePaddingDp),
-            )
         }
     }
 }

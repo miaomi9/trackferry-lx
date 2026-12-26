@@ -139,6 +139,8 @@ import com.trackferry.nativeapp.model.OutputKind
 import com.trackferry.nativeapp.model.OutputTarget
 import com.trackferry.nativeapp.model.PerformanceTier
 import com.trackferry.nativeapp.model.PlaybackSnapshot
+import com.trackferry.nativeapp.model.TalkLoadStatus
+import com.trackferry.nativeapp.model.TalkUiState
 import com.trackferry.nativeapp.model.SandboxSimulationState
 import com.trackferry.nativeapp.stage.CoverArtwork
 import com.trackferry.nativeapp.stage.FishProgressBar
@@ -206,7 +208,14 @@ internal fun BrandTopBar(
 fun HomeScreen(
     playback: PlaybackSnapshot,
     lyrics: List<LyricLine>,
+    lyricSource: String = "",
+    lyricChosen: Boolean = false,
+    lyricFailed: Boolean = false,
+    offsetFailed: Boolean = false,
+    seekReason: String? = null,
     comments: List<CommentItem>,
+    talk: TalkUiState = TalkUiState(if (comments.isEmpty()) TalkLoadStatus.Empty else TalkLoadStatus.Ready, comments),
+    onRetryComments: () -> Unit = {},
     spectrum: FloatArray,
     activeOutput: OutputTarget,
     simulation: SandboxSimulationState,
@@ -235,6 +244,7 @@ fun HomeScreen(
     onCommitScrub: (Long) -> Unit,
     onSeekToLyric: (Long) -> Unit,
     onOpenSearch: () -> Unit = {},
+    onOpenSay: () -> Unit = {},
     onOpenSearchQuery: (String) -> Unit = { onOpenSearch() },
     onOpenLibrary: () -> Unit = {},
     onOpenLibraryRoute: (LibraryRoute) -> Unit = { onOpenLibrary() },
@@ -692,7 +702,9 @@ fun HomeScreen(
                             }
                             DeckFootCommentButton(
                                 active = playback.showCommentBubbles && comments.isNotEmpty(),
-                                hasComments = comments.isNotEmpty(),
+                                talk = talk,
+                                onRetry = onRetryComments,
+                                onEmpty = { app?.playbackStore?.showSuccess(it) },
                                 onToggleBubbles = onToggleCommentBubbles,
                                 onOpenComments = { onOpenCommentsSheet(null) },
                             )
@@ -771,12 +783,12 @@ fun HomeScreen(
                                     modifier = Modifier.clickable(onClick = if (available) onOpenLibrary else onOpenSearch).padding(DesignTokens.Layout.spaceMdDp))
                             }
                         } else Text(
-                            text = "去找歌",
+                            text = if (activeOutput.kind == OutputKind.XiaoAi) "看看都能怎么说" else "去找歌",
                             color = palette.ink2,
                             fontSize = DesignTokens.TypeSize.bodyLarge,
                             textDecoration = TextDecoration.Underline,
                             modifier = Modifier
-                                .clickable(role = Role.Button, onClick = onOpenSearch)
+                                .clickable(role = Role.Button, onClick = if (activeOutput.kind == OutputKind.XiaoAi) onOpenSay else onOpenSearch)
                                 .padding(vertical = DesignTokens.Layout.dockCapsulePaddingDp),
                         )
                     }
@@ -850,18 +862,27 @@ fun HomeScreen(
                                 modifier = Modifier.clickable(onClick = if (available) onOpenLibrary else onOpenSearch).padding(DesignTokens.Layout.spaceMdDp))
                         }
                     } else Text(
-                        text = "去找歌",
+                        text = if (activeOutput.kind == OutputKind.XiaoAi) "看看都能怎么说" else "去找歌",
                         color = palette.ink2,
                         fontSize = DesignTokens.TypeSize.bodyLarge,
                         textDecoration = TextDecoration.Underline,
                         modifier = Modifier
-                            .clickable(role = Role.Button, onClick = onOpenSearch)
+                            .clickable(role = Role.Button, onClick = if (activeOutput.kind == OutputKind.XiaoAi) onOpenSay else onOpenSearch)
                             .padding(vertical = DesignTokens.Layout.dockCapsulePaddingDp),
                     )
                 }
                 TransportAndFoot(horizontalPad = DesignTokens.Layout.gutterDp, compactSpacing = false)
             }
         } else {
+            var showLyricPicker by remember(track.id) { mutableStateOf(false) }
+            if (showLyricPicker) {
+                LyricsPickerDialog(
+                    app = app,
+                    track = track,
+                    onApplied = { app?.networkRepository?.replaceLyrics(track.id, it) },
+                    onDismiss = { showLyricPicker = false },
+                )
+            }
             // 公共曲目音质/来源胶囊与收藏/加歌单/转存操作行（竖屏与平板右栏共用）
             @Composable
             fun TrackMetaActionsRow(tight: Boolean) {
@@ -1008,6 +1029,16 @@ fun HomeScreen(
                         Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp))
                         MvTag(track, big = true)
                     }
+                    if (lyrics.isEmpty()) {
+                        Box(
+                            modifier = Modifier.size(DesignTokens.Layout.sheetHandleWidthDp).clip(CircleShape)
+                                .semantics { contentDescription = "手动查找歌词" }
+                                .clickable(role = Role.Button) { showLyricPicker = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            TfVectorIcon(TfIcon.Search, palette.ink2, size = DesignTokens.Layout.chipRadiusDp)
+                        }
+                    }
                     // 对齐 Home.tsx:495 AcquireButton：在线歌曲且服务端已配置转存时展示「转存到曲库」下载键
                     if (isOnlineTrack && !listen && acquireReady) {
                         Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp / 2))
@@ -1019,7 +1050,7 @@ fun HomeScreen(
                                     val liveApp = app ?: return@clickable
                                     if (liveApp.switchingRepository.isSandboxMode()) {
                                         acquireDone = true
-                                        liveApp.playbackStore.setErrorMessage("《${track.title}》已加入转存队列")
+                                        liveApp.playbackStore.showSuccess("《${track.title}》已加入转存队列")
                                         return@clickable
                                     }
                                     acquireBusy = true
@@ -1032,7 +1063,7 @@ fun HomeScreen(
                                                 } else {
                                                     "《${track.title}》已加入转存队列"
                                                 }
-                                                liveApp.playbackStore.setErrorMessage(msg)
+                                                liveApp.playbackStore.showSuccess(msg)
                                             }
                                             .onFailure { err ->
                                                 liveApp.playbackStore.setErrorMessage(err.message ?: "加入转存队列失败")
@@ -1052,11 +1083,11 @@ fun HomeScreen(
                 }
             }
 
-            var showLyricPicker by remember(track.id) { mutableStateOf(false) }
 
             // 公共歌词右下角微调工具条
             @Composable
             fun LyricToolsAnchor(modifier: Modifier) {
+                if (lyrics.isEmpty()) return
                 Box(modifier = modifier.zIndex(5f)) {
                     AnimatedContent(
                         targetState = showLyricTools,
@@ -1072,6 +1103,8 @@ fun HomeScreen(
                                 offsetMs = playback.lyricOffsetMs,
                                 fontSize = lyricFontSize,
                                 hasTranslation = hasTranslation,
+                                timed = lyrics.any { it.startMs >= 0L },
+                                saveFailed = offsetFailed,
                                 showTranslation = showTranslation,
                                 onToggleTranslation = onToggleTranslation,
                                 onAdjustOffset = onAdjustLyricOffset,
@@ -1088,19 +1121,27 @@ fun HomeScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(DesignTokens.Layout.chipHeightDp)
-                                        .clip(CircleShape)
-                                        .semantics { contentDescription = "手动查找歌词" }
-                                        .clickable(role = Role.Button) { showLyricPicker = true },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    TfVectorIcon(
-                                        icon = TfIcon.Search,
-                                        tint = palette.ink3,
-                                        size = DesignTokens.Layout.gutterDp,
+                                if (lyricSource.isNotBlank() && (lyricSource != track.sourceKey || lyricChosen)) {
+                                    val label = SourceCatalog.stopLabel(lyricSource, sourceCatalog).ifBlank { lyricSource }
+                                    Text(
+                                        text = "歌词来自 $label" + if (lyricChosen) " · 已指定" else "",
+                                        color = if (lyricChosen) palette.stone else palette.ink2,
+                                        fontSize = DesignTokens.TypeSize.caption,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                            .clickable(role = Role.Button) { showLyricPicker = true }
+                                            .padding(vertical = DesignTokens.Layout.spaceMdDp),
                                     )
+                                } else {
+                                    Box(
+                                        modifier = Modifier.size(DesignTokens.Layout.chipHeightDp).clip(CircleShape)
+                                            .semantics { contentDescription = if (lyricChosen) "歌词已指定，切换来源" else "选择歌词来源" }
+                                            .clickable(role = Role.Button) { showLyricPicker = true },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        TfVectorIcon(TfIcon.Search, if (lyricChosen) palette.stone else palette.ink3,
+                                            size = DesignTokens.Layout.gutterDp)
+                                    }
                                 }
                                 Box(
                                     modifier = Modifier
@@ -1119,16 +1160,6 @@ fun HomeScreen(
                             }
                         }
                     }
-                }
-                if (showLyricPicker) {
-                    LyricsPickerDialog(
-                        app = app,
-                        track = track,
-                        onApplied = { raw ->
-                            app?.networkRepository?.replaceLyrics(track.id, raw)
-                        },
-                        onDismiss = { showLyricPicker = false },
-                    )
                 }
             }
 
@@ -1255,6 +1286,7 @@ fun HomeScreen(
                                 fontSize = lyricFontSize,
                                 performanceTier = performanceTier,
                                 onSeekToLine = onSeekToLyric,
+                                retry = if (lyricFailed) ({ app?.networkRepository?.retryLyrics(track.id) }) else null,
                                 forceStartAlign = true,
                             )
                             LyricToolsAnchor(modifier = Modifier.align(Alignment.BottomEnd))
@@ -1268,6 +1300,7 @@ fun HomeScreen(
                             isPlaying = playback.isPlaying,
                             isScrubbing = playback.isScrubbing,
                             isWaiting = playback.isBuffering,
+                            blockedReason = seekReason,
                             onBeginScrub = onBeginScrub,
                             onUpdateScrub = onUpdateScrub,
                             onCommitScrub = onCommitScrub,
@@ -1328,6 +1361,7 @@ fun HomeScreen(
                                 fontSize = lyricFontSize,
                                 performanceTier = performanceTier,
                                 onSeekToLine = onSeekToLyric,
+                                retry = if (lyricFailed) ({ app?.networkRepository?.retryLyrics(track.id) }) else null,
                                 forceStartAlign = true,
                             )
                             if (playback.showCommentBubbles && comments.isNotEmpty()) {
@@ -1350,6 +1384,7 @@ fun HomeScreen(
                             isPlaying = playback.isPlaying,
                             isScrubbing = playback.isScrubbing,
                             isWaiting = playback.isBuffering,
+                            blockedReason = seekReason,
                             onBeginScrub = onBeginScrub,
                             onUpdateScrub = onUpdateScrub,
                             onCommitScrub = onCommitScrub,
@@ -1468,6 +1503,7 @@ fun HomeScreen(
                                 fontSize = lyricFontSize,
                                 performanceTier = performanceTier,
                                 onSeekToLine = onSeekToLyric,
+                                retry = if (lyricFailed) ({ app?.networkRepository?.retryLyrics(track.id) }) else null,
                             )
                         }
                     }
@@ -1499,6 +1535,7 @@ fun HomeScreen(
                         isPlaying = playback.isPlaying,
                         isScrubbing = playback.isScrubbing,
                         isWaiting = playback.isBuffering,
+                        blockedReason = seekReason,
                         onBeginScrub = onBeginScrub,
                         onUpdateScrub = onUpdateScrub,
                         onCommitScrub = onCommitScrub,
@@ -1522,6 +1559,8 @@ fun HomeScreen(
 private fun LyricInlineToolsBar(
     offsetMs: Long,
     fontSize: LyricFontSize,
+    timed: Boolean,
+    saveFailed: Boolean,
     hasTranslation: Boolean = false,
     showTranslation: Boolean = true,
     onToggleTranslation: () -> Unit = {},
@@ -1533,6 +1572,7 @@ private fun LyricInlineToolsBar(
 ) {
     val palette = LocalPalette.current
     val offsetLabel = when {
+        saveFailed -> "重试保存"
         offsetMs == 0L -> "还原"
         offsetMs > 0L -> "提前 ${String.format(Locale.US, "%.1f", offsetMs / 1000f)} 秒"
         else -> "延后 ${String.format(Locale.US, "%.1f", abs(offsetMs) / 1000f)} 秒"
@@ -1547,7 +1587,7 @@ private fun LyricInlineToolsBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Row(
+        if (timed) Row(
             modifier = Modifier
                 .clip(groupShape)
                 .background(groupBg)
@@ -1558,8 +1598,8 @@ private fun LyricInlineToolsBar(
             InlineToolChip(
                 label = offsetLabel,
                 active = false,
-                enabled = offsetMs != 0L,
-            ) { onResetOffset() }
+                enabled = saveFailed || offsetMs != 0L,
+            ) { if (saveFailed) onAdjustOffset(0L) else onResetOffset() }
             InlineToolChip(label = "+0.1 秒", active = false) { onAdjustOffset(100L) }
         }
 
@@ -1639,6 +1679,7 @@ private fun InlineToolChip(
 
 @Composable
 private fun LyricsStageArea(
+    retry: (() -> Unit)?,
     trackKey: String,
     lyrics: List<LyricLine>,
     activeIndex: Int,
@@ -1675,6 +1716,11 @@ private fun LyricsStageArea(
                 .padding(top = 36.dp),
             verticalArrangement = Arrangement.Top,
         ) {
+            if (retry != null) {
+                Text("歌词没取到，点一下再试", color = palette.bad, fontSize = DesignTokens.TypeSize.body,
+                    modifier = Modifier.clickable(role = Role.Button, onClick = retry).padding(DesignTokens.Layout.spaceMdDp))
+                return@Column
+            }
             BreathingInterludeDots()
             Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
             Text(
@@ -2162,33 +2208,51 @@ private fun DeckFootIconButton(
 /**
  * 底栏热评开关按钮（对齐 `comments.css:39 .foot-talk.on`）：
  * - 有热评且开启时图标激活高亮 + 轻柔圆形底；
- * - 单击切换热评气泡显示/隐藏，无气泡或长按直接打开全部热评抽屉。
+ * - 单击切换热评气泡显示/隐藏，有热评时长按打开抽屉，读取失败时点击重试。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DeckFootCommentButton(
     active: Boolean,
-    hasComments: Boolean,
+    talk: TalkUiState,
+    onRetry: () -> Unit,
+    onEmpty: (String) -> Unit,
     onToggleBubbles: () -> Unit,
     onOpenComments: () -> Unit,
 ) {
     val palette = LocalPalette.current
+    val ready = talk.status == TalkLoadStatus.Ready && talk.items.isNotEmpty()
+    val loading = talk.status == TalkLoadStatus.Loading
+    val failed = talk.status == TalkLoadStatus.Failed
+    val label = when {
+        loading -> "热评加载中"
+        failed -> "热评没取到，点一下再试"
+        !ready -> if (talk.off) "热评已在设置中关闭" else "这首歌暂无热评"
+        active -> "收起热评气泡"
+        else -> "飘出热评气泡"
+    }
     Box(
         modifier = Modifier
             .size(44.dp)
             .clip(CircleShape)
             .background(if (active) palette.ink.copy(alpha = 0.12f) else Color.Transparent)
-            .semantics { contentDescription = if (active) "收起热评气泡" else "飘出热评气泡" }
+            .alpha(if (ready || failed) 1f else 0.45f)
+            .semantics { contentDescription = label }
             .combinedClickable(
+                enabled = !loading,
                 role = Role.Button,
                 onClick = {
-                    if (hasComments) onToggleBubbles() else onOpenComments()
+                    when {
+                        ready -> onToggleBubbles()
+                        failed -> onRetry()
+                        else -> onEmpty(label)
+                    }
                 },
-                onLongClick = onOpenComments,
+                onLongClick = if (ready) onOpenComments else null,
             ),
         contentAlignment = Alignment.Center,
     ) {
-        TfVectorIcon(
+        if (loading) PlaybackSpinner() else TfVectorIcon(
             icon = TfIcon.Comment,
             tint = if (active) palette.ink else palette.ink2,
             size = DesignTokens.Layout.chipRadiusDp,

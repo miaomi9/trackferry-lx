@@ -111,6 +111,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowInsetsControllerCompat
 import com.trackferry.nativeapp.TrackFerryApp
@@ -134,6 +135,8 @@ import com.trackferry.nativeapp.design.spec
 import com.trackferry.nativeapp.model.OutputKind
 import com.trackferry.nativeapp.model.OutputTarget
 import com.trackferry.nativeapp.model.PlaybackSnapshot
+import com.trackferry.nativeapp.model.TalkLoadStatus
+import com.trackferry.nativeapp.model.TalkUiState
 import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.stage.CoverArtwork
 import com.trackferry.nativeapp.stage.LocalCoverAuthToken
@@ -248,6 +251,7 @@ fun TrackFerryRoot(
     LaunchedEffect(activeTab == RootTab.Home, homePicture.key) { if (activeTab == RootTab.Home) waterPicture = homePicture }
     val dockFolded = batch == null && dockSmall && activeTab != RootTab.Home && activeTab != RootTab.Search && playback.currentTrack != null
     val densityLocal = LocalDensity.current
+    var bottomBarPx by remember(densityLocal) { mutableIntStateOf(0) }
     var dockHeightPx by remember(densityLocal) { mutableIntStateOf(0) }
     val dockScrollConnection = remember(densityLocal) {
         val foldDownPx = with(densityLocal) { DesignTokens.Layout.sheetHandleWidthDp.toPx() }
@@ -278,15 +282,16 @@ fun TrackFerryRoot(
     var linkXiaomi by remember { mutableStateOf(false) }
     var hideVoiceHint by remember { mutableStateOf(app.preferences.loadHideVoiceHint()) }
     var moreVisits by remember { mutableIntStateOf(0) }
+    val sheetStack = remember { mutableStateListOf<SheetRoute>() }
+    val hasHistory = SheetRoute.History in sheetStack
     val voice = rememberVoiceStatus(
         app = app,
         allowed = isForeground && currentMe.canSettings && !listen,
-        home = activeTab == RootTab.Home,
+        home = activeTab == RootTab.Home || hasHistory,
         visit = activeTab to moreVisits,
     )
     val liveSnapshot by app.networkRepository.liveState.collectAsState()
     val openExperience by app.openExperienceSheet.collectAsState()
-    val sheetStack = remember { mutableStateListOf<SheetRoute>() }
     var lastRenderedRoute by remember { mutableStateOf<SheetRoute?>(null) }
     var stackTransitionDirection by remember { mutableIntStateOf(1) }
     val scope = rememberCoroutineScope()
@@ -310,6 +315,7 @@ fun TrackFerryRoot(
     }
 
     val currentSheetRoute = sheetStack.lastOrNull()
+    val historyState = remember(hasHistory) { HistoryState() }
     LaunchedEffect(openExperience) {
         if (openExperience && currentMe.userId > 0) {
             if (currentMe.canChangeMode || currentMe.experienceMode == "legacy") {
@@ -338,6 +344,18 @@ fun TrackFerryRoot(
     }
     val openOutputSwitchSheet: () -> Unit = {
         if (listen) openRootSheet(SheetRoute.Sleep) else openRootSheet(SheetRoute.SwitchOutput)
+    }
+
+    fun enqueueFromMenu(track: Track, next: Boolean) {
+        app.haptics.lightTick()
+        val before = app.playbackStore.state.value
+        app.playbackController.enqueue(track, next)
+        val after = app.playbackStore.state.value
+        if (before.outputTargetId == "local" && before.queue !== after.queue &&
+            (if (next) after.queue.getOrNull(after.currentIndex + 1) else after.queue.lastOrNull())?.id == track.id) {
+            val position = if (next) "下一首" else "队尾"
+            app.playbackStore.showSuccess("《${track.title}》已排到本机的$position")
+        }
     }
 
     fun pushSheet(route: SheetRoute) {
@@ -375,12 +393,17 @@ fun TrackFerryRoot(
     val lyrics = remember(currentTrack?.id, simulation.forceInstrumental, dataRevision) {
         currentTrack?.let { app.repository.getLyrics(it.id) }.orEmpty()
     }
-    val comments = remember(currentTrack?.id, currentTrack?.title, currentTrack?.artist, library.tracks, dataRevision) {
-        currentTrack?.let { t ->
-            if (app.switchingRepository.isSandboxMode()) app.repository.getComments(t.id)
-            else app.networkRepository.getCommentsForTrack(t)
-        }.orEmpty()
+    val words = currentTrack?.takeUnless { serverConfig.isSandboxMode }?.let { app.networkRepository.words(it.id) }
+    val talk = remember(currentTrack?.id, currentTrack?.title, currentTrack?.artist, dataRevision, serverConfig.isSandboxMode) {
+        when {
+            currentTrack == null -> TalkUiState()
+            !serverConfig.isSandboxMode -> app.networkRepository.getCommentsStateForTrack(currentTrack)
+            else -> app.repository.getComments(currentTrack.id).let {
+                TalkUiState(if (it.isEmpty()) TalkLoadStatus.Empty else TalkLoadStatus.Ready, it)
+            }
+        }
     }
+    val comments = talk.items
 
     // 仅由用户手动调节偏移时置为目标 trackId，杜绝切歌或冷启时把旧歌偏移 PUT 污染给新歌
     var userEditedOffsetTrackId by remember { mutableStateOf<String?>(null) }
@@ -611,7 +634,19 @@ fun TrackFerryRoot(
                                     },
                                     playback = playback,
                                     lyrics = lyrics,
+                                    lyricSource = words?.from.orEmpty().ifBlank { if (words?.origin == "builtin") "内置歌词" else "" },
+                                    lyricChosen = words != null && words.choice != "auto",
+                                    lyricFailed = currentTrack != null && app.networkRepository.lyricsFailed(currentTrack.id),
+                                    offsetFailed = currentTrack != null && app.networkRepository.offsetFailed(currentTrack.id),
+                                    seekReason = seekBlockReason(activeOutput.kind, playback.isBuffering || playback.remotePhase == "resuming",
+                                        playback.durationMs, when (activeOutput.kind) {
+                                            OutputKind.Local -> app.playbackController.localSeekable
+                                            OutputKind.XiaoAi -> liveSnapshot.onDeck(activeOutput.id)?.let { it.seek && it.runId > 0L } == true
+                                            OutputKind.Tv, OutputKind.Cast -> app.playbackController.tvNow?.takeIf { it.device == activeOutput.id }?.seekable
+                                        }),
                                     comments = comments,
+                                    talk = talk,
+                                    onRetryComments = { currentTrack?.let { app.networkRepository.retryCommentsForTrack(it) } },
                                     spectrum = homeSpectrum,
                                     activeOutput = activeOutput,
                                     simulation = simulation,
@@ -659,7 +694,7 @@ fun TrackFerryRoot(
                                     onOpenHistorySheet = { openRootSheet(SheetRoute.History) },
                                     onOpenFlowPage = {
                                         app.haptics.lightTick()
-                                        flowPick = null
+                                        flowPick = liveSnapshot.onDeck(activeOutput.id)?.flowKey()
                                         flowPickKey += 1
                                         pendingMoreSubPage = MoreSubPage.Flow
                                         activeTab = RootTab.More
@@ -698,6 +733,10 @@ fun TrackFerryRoot(
                                         }
                                     },
                                     onOpenSearch = { activeTab = RootTab.Search },
+                                    onOpenSay = {
+                                        pendingMoreSubPage = MoreSubPage.Say
+                                        activeTab = RootTab.More
+                                    },
                                     onOpenSearchQuery = { q ->
                                         if (q.isNotBlank()) pendingSearchQuery = q
                                         activeTab = RootTab.Search
@@ -873,6 +912,7 @@ fun TrackFerryRoot(
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .onSizeChanged { bottomBarPx = it.height }
                         .widthIn(max = maxDockRowWidth)
                         .fillMaxWidth()
                         .navigationBarsPadding()
@@ -947,7 +987,9 @@ fun TrackFerryRoot(
                                     dockSmall = false
                                     activeTab = RootTab.Home
                                 },
-                                onOpenOutput = openPlaybackSheet,
+                                canSwitch = outputs.any { it.id != playback.outputTargetId && (it.kind == OutputKind.Local || it.isOnline) } &&
+                                    playback.canMoveFrom(activeOutput, liveSnapshot, serverConfig.isSandboxMode),
+                                onOpenOutput = if (listen) openPlaybackSheet else openOutputSwitchSheet,
                                 onPrev = {
                                     app.haptics.lightTick()
                                     app.playbackController.prevTrack()
@@ -1118,27 +1160,23 @@ fun TrackFerryRoot(
 
                                 is SheetRoute.TrackMenu -> TrackMenuSheetContent(
                                     track = route.track,
-                                    activeOutputName = activeOutput.name,
+                                    targets = outputs,
+                                    playback = playback,
+                                    liveSnapshot = liveSnapshot,
                                     onDismiss = { clearSheets() },
-                                    onOpenOutputSheet = {
+                                    onSelectTarget = { id ->
                                         app.haptics.lightTick()
-                                        pushSheet(if (currentMe.isLocalPlayer) SheetRoute.Queue else SheetRoute.Output)
+                                        if (id != playback.outputTargetId) app.playbackController.selectOutputForControl(id)
                                     },
                                     onPlayNow = { track ->
                                         app.haptics.mediumClick()
                                         app.playbackController.playTrack(track)
                                     },
-                                    onPlayNext = { track ->
-                                        app.haptics.lightTick()
-                                        app.playbackController.enqueue(track, next = true)
-                                    },
-                                    onAddToTail = { track ->
-                                        app.haptics.lightTick()
-                                        app.playbackController.enqueue(track, next = false)
-                                    },
+                                    onPlayNext = { enqueueFromMenu(it, next = true) },
+                                    onAddToTail = { enqueueFromMenu(it, next = false) },
                                     onAddToPlaylist = { track ->
                                         app.haptics.lightTick()
-                                        pushSheet(SheetRoute.AddToPlaylist(track))
+                                        openRootSheet(SheetRoute.AddToPlaylist(track))
                                     },
                                     onWatchMv = { track ->
                                         app.haptics.lightTick()
@@ -1231,20 +1269,21 @@ fun TrackFerryRoot(
                                     QualitySheetContent(
                                         currentTier = playback.qualityTier,
                                         currentTrack = targetTrack,
+                                        local = playback.outputTargetId == "local",
                                         onSelectTier = { tier ->
                                             app.haptics.lightTick()
                                             app.setCurrentRouteQuality(tier, applyImmediately = true)
                                             if (sheetStack.size > 1) popSheet() else clearSheets()
                                         },
-                                        onSelectVersion = { ver ->
+                                        onSelectVersion = if (targetTrack == null || targetTrack.id != currentTrack?.id) null else { ver ->
                                             app.haptics.lightTick()
-                                            val base = targetTrack ?: return@QualitySheetContent
+                                            val base = targetTrack
                                             val activeBaseUrl = app.activeBaseUrl()
                                             val qualityKey = playback.qualityTier.key
                                             val nextId = when {
                                                 ver.trackId > 0L -> ver.trackId.toString()
                                                 ver.onlineKey.isNotBlank() -> ver.onlineKey
-                                                else -> base.id
+                                                else -> error("这份版本没有可用的歌曲编号")
                                             }
                                             val streamRef = when {
                                                 ver.trackId > 0L -> ver.trackId.toString()
@@ -1263,15 +1302,11 @@ fun TrackFerryRoot(
                                                 sourceKey = com.trackferry.nativeapp.network.ClientApiService.normalizeSourceKey(ver.source),
                                                 sourcePlatform = ver.label,
                                                 qualityLabel = ver.tech,
+                                                origin = ver.origin,
                                                 streamUrl = nextStream,
                                             )
-                                            val wasCurrent = currentTrack?.id == base.id
-                                            val resumePos = if (wasCurrent) app.playbackStore.currentPositionMs() else 0L
-                                            if (wasCurrent) {
-                                                app.playbackStore.replaceCurrentTrack(switched)
-                                            }
-                                            app.playbackController.playTrack(switched, startFromMs = resumePos)
-                                            clearSheets()
+                                            app.playbackController.switchVersion(base, switched, activeOutput)
+                                            if (sheetStack.lastOrNull() == route) clearSheets()
                                         },
                                     )
                                 }
@@ -1290,6 +1325,9 @@ fun TrackFerryRoot(
                                 is SheetRoute.History -> if (listen) ListeningHistory(app, close = ::popSheet,
                                     library = { clearSheets(); pendingLibraryRoute = LibraryRoute.Root; activeTab = RootTab.Library }) else HistorySheetContent(
                                     history = playHistory,
+                                    state = historyState,
+                                    targets = outputs,
+                                    voice = voice,
                                     liveSnapshot = liveSnapshot,
                                     onSelectEntry = { entry ->
                                         app.haptics.lightTick()
@@ -1299,39 +1337,22 @@ fun TrackFerryRoot(
 
                                 is SheetRoute.RecordDetail -> RecordDetailSheetContent(
                                     entry = route.entry,
-                                    activeOutputName = activeOutput.name,
-                                    onReplay = { entry ->
+                                    targets = outputs,
+                                    playback = playback,
+                                    liveSnapshot = liveSnapshot,
+                                    onReplay = { entry, target ->
                                         app.haptics.mediumClick()
-                                        scope.launch {
-                                            val existing = withContext(Dispatchers.IO) { app.repository.getTrack(entry.trackId) }
-                                            val replayTrack = existing ?: if (entry.onlineKey.isNotBlank() || entry.trackId.startsWith("online:")) {
-                                                val cleanKey = entry.onlineKey.ifBlank { entry.trackId.removePrefix("online:") }
-                                                val baseUrl = app.activeBaseUrl()
-                                                val streamUrl = if (baseUrl.isNotBlank()) {
-                                                    app.apiService.streamUrl(baseUrl, "online:$cleanKey", playback.qualityTier.key, entry.title, entry.artist)
-                                                } else null
-                                                Track(
-                                                    id = "online:$cleanKey",
-                                                    title = entry.title,
-                                                    artist = entry.artist,
-                                                    artistId = "",
-                                                    album = entry.album,
-                                                    albumId = "",
-                                                    durationMs = 180_000L,
-                                                    coverUrl = entry.coverUrl,
-                                                    artwork = entry.artwork,
-                                                    streamUrl = streamUrl,
-                                                    sourcePlatform = entry.sourceLabel,
-                                                    sourceKey = cleanKey.substringBefore(':', "online"),
-                                                )
-                                            } else null
-                                            if (replayTrack != null) app.playbackController.playTrack(replayTrack)
+                                        val track = withContext(Dispatchers.IO) { app.repository.getTrack(entry.trackId) }
+                                            ?: entry.replayTrack()
+                                        if (target.kind == OutputKind.Local) {
+                                            app.playbackController.replayLocal(track)
+                                        } else {
+                                            check(!app.switchingRepository.isSandboxMode()) { "无法连接到播放设备" }
+                                            check(app.networkRepository.handoffToRemote(target, listOf(track), 0, 0L, drift = true)
+                                                .getOrThrow()) { "播放设备没有确认" }
+                                            app.playbackStore.showSuccess("已送往 ${target.name}")
                                         }
-                                        clearSheets()
-                                    },
-                                    onChangeOutput = {
-                                        app.haptics.lightTick()
-                                        pushSheet(if (currentMe.isLocalPlayer) SheetRoute.Queue else SheetRoute.Output)
+                                        if (sheetStack.lastOrNull() == route) clearSheets()
                                     },
                                     onOpenFlow = if (!listen && currentMe.canSettings) { entry ->
                                         app.haptics.lightTick()
@@ -1382,13 +1403,18 @@ fun TrackFerryRoot(
                                         activeTargetId = playback.outputTargetId,
                                         onSwitchTo = { targetId, onStage ->
                                             app.haptics.mediumClick()
-                                            app.playbackController.switchOutputTo(targetId, onStage)
+                                            if (app.playbackStore.state.value.isBuffering) {
+                                                Result.failure(IllegalStateException("正在缓冲，请稍后再切换输出"))
+                                            } else app.playbackController.switchOutputTo(targetId, onStage)
                                         },
                                         onCompleted = { targetName ->
                                             clearSheets()
-                                            app.playbackStore.setErrorMessage("已切换至 $targetName")
+                                            if (app.playbackStore.state.value.notice?.failed != true) {
+                                                app.playbackStore.showSuccess("已切换至 $targetName")
+                                            }
                                         },
                                         onFailed = { msg ->
+                                            clearSheets()
                                             app.playbackStore.setErrorMessage(msg)
                                         },
                                     )
@@ -1412,7 +1438,7 @@ fun TrackFerryRoot(
                                     onCompleted = { msg ->
                                         app.haptics.lightTick()
                                         clearSheets()
-                                        app.playbackStore.setErrorMessage(msg)
+                                        app.playbackStore.showSuccess(msg)
                                     },
                                 )
 
@@ -1481,7 +1507,7 @@ fun TrackFerryRoot(
                     pickerTrack = mvPickerTrack,
                     onOpenPicker = { mvPickerTrack = it },
                     onClosePicker = { mvPickerTrack = null },
-                    onPickerToast = { app.playbackStore.setErrorMessage(it) },
+                    onPickerToast = { app.playbackStore.showSuccess(it) },
                     fitCover = mvFitCover,
                     onFitCoverChange = { cover ->
                         mvFitCover = cover
@@ -1490,39 +1516,14 @@ fun TrackFerryRoot(
                     inPictureInPicture = isInPictureInPicture,
                 )
 
-                // 播放或接力错误轻提示条（自动 3.5s 消失或点击关闭）
-                val playbackErr = playback.errorMessage
-                LaunchedEffect(playbackErr) {
-                    if (!playbackErr.isNullOrBlank()) {
-                        delay(3_500L)
-                        app.playbackStore.setErrorMessage(null)
-                    }
-                }
-                AnimatedVisibility(
-                    visible = !playbackErr.isNullOrBlank(),
-                    enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { -it / 2 },
-                    exit = fadeOut(tween(180)),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .padding(top = DesignTokens.Layout.dockBottomMarginDp, start = DesignTokens.Layout.gutterDp, end = DesignTokens.Layout.gutterDp)
-                        .zIndex(20f),
-                ) {
-                    LiquidGlassSurface(
-                        shape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp),
-                        fillOverride = palette.sheetSolid.copy(alpha = 0.94f),
-                        modifier = Modifier.clickable { app.playbackStore.setErrorMessage(null) },
-                    ) {
-                        Text(
-                            text = playbackErr.orEmpty(),
-                            color = palette.ink,
-                            fontSize = DesignTokens.TypeSize.caption,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.dockBottomMarginDp),
-                        )
-                    }
+                // 与抽屉同层，按实际测得的底栏高度避开导航、迷你播放器或多选条。
+                playback.notice?.let { notice ->
+                    BottomNotice(
+                        notice = notice,
+                        onDismiss = { app.playbackStore.dismissNotice(notice) },
+                        modifier = Modifier.align(Alignment.BottomCenter).zIndex(20f)
+                            .imePadding().padding(bottom = with(densityLocal) { bottomBarPx.toDp() }),
+                    )
                 }
                 // 系统 SplashScreen 退场后直接落入真实水幕舞台，不再叠二次人造开屏避免图片闪烁
             }
@@ -2007,6 +2008,7 @@ private fun MiniNowBar(
     playback: PlaybackSnapshot,
     activeOutput: OutputTarget,
     onExpandToHome: () -> Unit,
+    canSwitch: Boolean,
     onOpenOutput: () -> Unit,
     onPrev: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -2180,7 +2182,7 @@ private fun MiniNowBar(
                     )
                 }
                 AnimatedVisibility(
-                    visible = !folded && safeFold < 0.45f,
+                    visible = !folded && safeFold < 0.45f && (LocalListening.current || canSwitch),
                     enter = fadeIn(tween(180)) + expandHorizontally(expandFrom = Alignment.End),
                     exit = fadeOut(tween(140)) + shrinkHorizontally(shrinkTowards = Alignment.End),
                 ) {
@@ -2237,7 +2239,8 @@ private fun MiniNowBar(
                         modifier = Modifier
                             .size(DesignTokens.Layout.chipHeightDp)
                             .clip(CircleShape)
-                            .clickable(onClick = onNext),
+                            .alpha(if (playback.canSkipFromBar()) 1f else 0.4f)
+                            .clickable(enabled = playback.canSkipFromBar(), onClick = onNext),
                         contentAlignment = Alignment.Center,
                     ) {
                         TfVectorIcon(icon = TfIcon.Next, tint = palette.ink, size = DesignTokens.Layout.gutterDp + DesignTokens.Layout.dockCapsulePaddingDp / 2)

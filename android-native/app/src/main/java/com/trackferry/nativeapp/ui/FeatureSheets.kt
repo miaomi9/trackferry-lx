@@ -444,7 +444,7 @@ private data class NativeLyricCandidate(
 internal fun LyricsPickerDialog(
     app: TrackFerryApp?,
     track: Track,
-    onApplied: (String) -> Unit,
+    onApplied: (com.trackferry.nativeapp.network.LyricsPayload) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -629,9 +629,13 @@ internal fun LyricsPickerDialog(
                                         AdminApiHelper.requestJson(app, "PUT", "/api/client/v1/online/lyrics/choice", body)
                                     }
                                     result.onSuccess { res ->
-                                        onApplied(res.optString("lyrics", c.lyrics))
+                                        onApplied(com.trackferry.nativeapp.network.LyricsPayload(
+                                            lrc = res.optString("lyrics", c.lyrics), from = res.optString("from", c.source),
+                                            choice = res.optString("choice", c.id), origin = res.optString("origin", c.origin),
+                                        ))
                                         onDismiss()
                                     }.onFailure { err ->
+                                        if (err is kotlinx.coroutines.CancellationException) throw err
                                         errorMsg = err.message ?: "切换歌词失败"
                                     }
                                     savingId = ""
@@ -770,9 +774,10 @@ internal fun LyricsPickerDialog(
                                         "/api/client/v1/tracks/$numericId/lyrics/choice",
                                         JSONObject().put("mode", "auto"),
                                     ).onSuccess { res ->
-                                        onApplied(res.optString("lyrics"))
+                                        onApplied(com.trackferry.nativeapp.network.ClientApiService.parseLyricsJson(res.toString()))
                                         onDismiss()
                                     }.onFailure { err ->
+                                        if (err is kotlinx.coroutines.CancellationException) throw err
                                         errorMsg = err.message ?: "恢复自动匹配失败"
                                     }
                                     savingId = ""

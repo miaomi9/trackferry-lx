@@ -133,6 +133,10 @@ class ClientApiServiceTest {
         assertEquals(OutputKind.Cast, outputs[3].kind)
         assertTrue(outputs[3].isOnline)
 
+        val chosen = ClientApiService.parseLyricsJson("""{"lyrics":"歌词","from":"netease","choice":"manual","origin":"online"}""")
+        assertEquals("netease", chosen.from)
+        assertEquals("manual", chosen.choice)
+        assertEquals("online", chosen.origin)
         val lyrics = ClientApiService.parseLyricsJson("""{"lrc":"[00:01.00]你好","translation":"[00:01.00]Hello","offset_ms":250}""")
         assertEquals("[00:01.00]你好", lyrics.lrc)
         assertEquals("[00:01.00]Hello", lyrics.translation)

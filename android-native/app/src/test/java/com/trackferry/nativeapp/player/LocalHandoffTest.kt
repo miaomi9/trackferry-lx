@@ -23,6 +23,8 @@ import com.trackferry.nativeapp.data.InMemoryCacheIndexStore
 import com.trackferry.nativeapp.data.NetworkRepository
 import com.trackferry.nativeapp.data.SandboxAudioGenerator
 import com.trackferry.nativeapp.model.ClientMeInfo
+import com.trackferry.nativeapp.model.OutputKind
+import com.trackferry.nativeapp.model.OutputTarget
 import com.trackferry.nativeapp.model.PlayMode
 import com.trackferry.nativeapp.model.ServerConfig
 import com.trackferry.nativeapp.network.ClientApiService
@@ -31,6 +33,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
@@ -60,6 +63,8 @@ class LocalHandoffTest {
     private val me = ClientMeInfo(serverId = "demo")
     private val base = "http://127.0.0.1:1"
     private val writes = ConcurrentLinkedQueue<JSONObject>()
+    private val handoffs = ConcurrentLinkedQueue<JSONObject>()
+    @Volatile private var tvPhase = "playing"
     private val api = ClientApiService(OkHttpClient.Builder().addInterceptor { chain ->
         val body = when (chain.request().url.pathSegments.last()) {
             "outputs" -> """{"tvs":[{"id":"tv","online":true}],"speakers":[{"id":"speaker","online":true}]}"""
@@ -70,8 +75,18 @@ class LocalHandoffTest {
                     """{"confirmed":true}"""
                 }
             }
-            "snapshot" -> """{"playback":{"count":1,"index":0,"position_ms":81000,"phase":"playing",
-                "mode":"loop","playlist_id":"tv-list","revision":"r"},"items":[{"id":99,"duration_ms":180000}]}"""
+            "snapshot" -> """{"playback":{"count":2,"index":0,"position_ms":81000,"phase":"$tvPhase",
+                "mode":"loop","playlist_id":"tv-list","revision":"r"},
+                "items":[{"id":99,"duration_ms":180000},{"id":98,"duration_ms":180000}]}"""
+            "handoff" -> {
+                if (chain.request().method == "GET") """{"run_id":5,"index":0,"position_ms":81000,"mode":"loop",
+                    "items":[{"id":99},{"id":98}],"tracks":[{"id":99,"duration_ms":180000},{"id":98,"duration_ms":180000}]}"""
+                else {
+                    val buffer = Buffer().also { chain.request().body!!.writeTo(it) }
+                    handoffs.add(JSONObject(buffer.readUtf8()))
+                    """{"confirmed":true}"""
+                }
+            }
             else -> """{"confirmed":true}"""
         }
         Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
@@ -169,6 +184,119 @@ class LocalHandoffTest {
         session.pause()
         waitForPlayer { writes.isNotEmpty() }
         assertEquals(listOf("pause"), writes.map { it.getString("action") })
+    }
+
+    @Test @Config(application = TrackFerryApp::class)
+    fun localReplayWhileViewingTvReturnsToThePhoneAndPlaysThatSong() = withSession { phone, session ->
+        repository.refreshOutputs().getOrThrow()
+        val store = phone.store
+        store.setQueue(listOf(FakeMvHost.track("11"), FakeMvHost.track("12")), 1, false)
+        phone.selectOutputForControl("tv")
+        waitForPlayer { store.state.value.currentTrack?.id == "99" }
+        phone.replayLocal(FakeMvHost.track("17").copy(streamUrl = "$base/replay"))
+        waitForPlayer { session.isPlaying }
+        assertEquals("local", store.state.value.outputTargetId)
+        assertEquals("17", store.state.value.currentTrack?.id)
+        assertEquals("17", session.currentMediaItem?.mediaId)
+        assertTrue(store.state.value.queue.none { it.id == "11" || it.id == "12" })
+        phone.togglePlayPause()
+        waitForPlayer { !session.playWhenReady }
+        assertFalse(store.state.value.isPlaying)
+
+        phone.selectOutputForControl("tv")
+        waitForPlayer { store.state.value.currentTrack?.id == "99" }
+        phone.replayLocal(FakeMvHost.track("18").copy(streamUrl = "$base/missing"))
+        waitForPlayer { session.playerError != null }
+        phone.routeStillLost() // 重新选线路后仍连不上
+        waitForPlayer { store.state.value.notice?.failed == true }
+        assertEquals("local", store.state.value.outputTargetId)
+        assertEquals("18", store.state.value.currentTrack?.id)
+        assertFalse(store.state.value.isPlaying)
+        assertFalse(store.state.value.isBuffering)
+        assertTrue(writes.isEmpty() && handoffs.isEmpty())
+    }
+
+    @Test fun pausedPhoneCanMoveToTvAndStartsThere() = runBlocking {
+        repository.refreshOutputs().getOrThrow()
+        val phone = controller()
+        try {
+            phone.store.setQueue(listOf(FakeMvHost.track("11")), autoPlay = false)
+            phone.store.reconcileClock(23_000L)
+            assertTrue(phone.switchOutputTo("tv").isSuccess)
+            assertEquals("tv", phone.store.state.value.outputTargetId)
+            assertTrue(phone.store.state.value.isPlaying)
+            assertEquals(listOf(23_000L), handoffs.map { it.getLong("position_ms") })
+        } finally { phone.release() }
+    }
+
+    @Test fun pausedTvCanMoveToThePhoneAndStartsHere() = runBlocking {
+        tvPhase = "paused"
+        repository.refreshOutputs().getOrThrow()
+        val phone = controller()
+        val exo = player()
+        phone.attachExternalPlayer(exo)
+        try {
+            phone.selectOutputForControl("tv")
+            waitForPlayer { phone.store.state.value.currentTrack?.id == "99" }
+            assertFalse(phone.store.state.value.isPlaying)
+            val move = async { phone.switchOutputTo("local") }
+            waitForPlayer { move.isCompleted }
+            assertTrue(move.await().isSuccess)
+            assertEquals("local", phone.store.state.value.outputTargetId)
+            assertTrue(exo.isPlaying)
+        } finally { phone.release() }
+    }
+
+    @Test fun pausedTvCanChangeVersion() = pausedRemoteVersion("tv", OutputKind.Tv)
+    @Test fun pausedSpeakerCanChangeVersion() = pausedRemoteVersion("speaker", OutputKind.XiaoAi)
+
+    private fun pausedRemoteVersion(id: String, kind: OutputKind) = runBlocking {
+        tvPhase = "paused"
+        repository.refreshOutputs().getOrThrow()
+        val phone = controller()
+        try {
+            phone.selectOutputForControl(id)
+            val base = FakeMvHost.track("99")
+            phone.store.setQueue(listOf(base), autoPlay = false)
+            phone.switchVersion(base, base.copy(id = "13"), OutputTarget(id, "那台", "", kind))
+            val sent = handoffs.single()
+            val items = sent.getJSONArray("items")
+            assertEquals(listOf(13L, 98L), List(items.length()) { items.getJSONObject(it).getLong("id") })
+            assertEquals(0, sent.getInt("index"))
+            assertEquals(81_000L, sent.getLong("position_ms"))
+        } finally { phone.release() }
+    }
+
+    @Test fun pausedVersionChangePreservesPositionAndUpcomingSongs() = runBlocking {
+        val phone = controller()
+        val exo = player()
+        phone.attachExternalPlayer(exo)
+        try {
+            val local = OutputTarget("local", "本机", "", OutputKind.Local)
+            val first = FakeMvHost.track("11").copy(streamUrl = "$base/first")
+            val second = first.copy(id = "12", streamUrl = "$base/second")
+            val version = first.copy(id = "13", streamUrl = "$base/other")
+            phone.playQueue(listOf(first, second), playlistId = "list")
+            waitForPlayer { exo.isPlaying }
+            phone.togglePlayPause()
+            waitForPlayer { !exo.playWhenReady }
+            phone.seekTo(23_000L)
+            var restarted = false
+            exo.addListener(object : Player.Listener {
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (playWhenReady) restarted = true
+                }
+            })
+            val switch = launch { phone.switchVersion(first, version, local) }
+            waitForPlayer { switch.isCompleted }
+            assertFalse(restarted)
+            assertFalse(exo.isPlaying)
+            assertFalse(phone.store.state.value.isPlaying)
+            assertEquals("13", exo.currentMediaItem?.mediaId)
+            assertEquals(23_000L, exo.currentPosition)
+            assertEquals(listOf("13", "12"), phone.store.state.value.queue.map { it.id })
+            assertEquals("list", phone.playlist)
+        } finally { phone.release() }
     }
 
     @Test fun endOfListParksAtStartUntilPlay() = runBlocking {

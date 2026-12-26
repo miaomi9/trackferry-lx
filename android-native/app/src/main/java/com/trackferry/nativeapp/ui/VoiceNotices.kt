@@ -41,12 +41,24 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 /** 小米账号和听歌识别此刻的样子；没读到的是空。只有管理员读得到。 */
+internal data class VoiceDevice(val name: String, val state: String, val error: String) {
+    val text: String get() = listOf(name, when (state) {
+        "starting" -> "正在连接"
+        "listening" -> "正在听"
+        "error" -> "读取失败"
+        "paused" -> "已暂停"
+        "unsupported" -> "这个型号暂不支持"
+        else -> "没有在听"
+    }, error).filter { it.isNotBlank() }.joinToString(" ")
+}
+
 internal data class VoiceStatus(
     val linked: Boolean? = null,
     val relink: Boolean = false,
     /** 为什么没在听；在听是空串。 */
     val paused: String? = null,
     val watching: Int = 0,
+    val devices: List<VoiceDevice> = emptyList(),
 ) {
     /** 小米账号没关联或登录失效，“更多”和“设置”上点一个点，同网页 `App.tsx` 的 needsAttention。 */
     val needsAttention: Boolean get() = linked == false || relink
@@ -56,8 +68,13 @@ internal data class VoiceStatus(
         return copy(linked = account.optBoolean("linked", false), relink = account.optBoolean("relink_required", false))
     }
 
-    fun withObserver(root: JSONObject): VoiceStatus =
-        copy(paused = root.optString("paused"), watching = root.optJSONArray("devices")?.length() ?: 0)
+    fun withObserver(root: JSONObject): VoiceStatus {
+        val rows = root.optJSONArray("devices")
+        val devices = (0 until (rows?.length() ?: 0)).mapNotNull { i ->
+            rows?.optJSONObject(i)?.let { VoiceDevice(it.optString("name"), it.optString("state"), it.optString("error")) }
+        }
+        return copy(paused = root.optString("paused"), watching = devices.size, devices = devices)
+    }
 }
 
 internal enum class NoticeGo { LinkAccount, Settings, Speakers }

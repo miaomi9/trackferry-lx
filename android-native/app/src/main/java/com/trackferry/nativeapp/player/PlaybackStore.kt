@@ -3,6 +3,7 @@ package com.trackferry.nativeapp.player
 import com.trackferry.nativeapp.core.TfCoreBridge
 import androidx.compose.runtime.Immutable
 import com.trackferry.nativeapp.model.PlayMode
+import com.trackferry.nativeapp.model.PlaybackNotice
 import com.trackferry.nativeapp.model.PlaybackSnapshot
 import com.trackferry.nativeapp.model.QualityTier
 import com.trackferry.nativeapp.model.Track
@@ -137,7 +138,7 @@ class PlaybackStore(
                 durationMs = tracks[safeIdx].durationMs,
                 pendingSeekTargetMs = null,
                 isScrubbing = false,
-                errorMessage = null,
+                notice = null,
             )
         }
         syncClockAnchor(0L, tracks[safeIdx].durationMs, autoPlay)
@@ -158,7 +159,7 @@ class PlaybackStore(
                 outputTargetId = "local",
                 pendingSeekTargetMs = null,
                 isScrubbing = false,
-                errorMessage = null,
+                notice = null,
             )
         }
         syncClockAnchor(0L, 0L, false)
@@ -228,7 +229,7 @@ class PlaybackStore(
                 durationMs = s.queue[selected].durationMs,
                 pendingSeekTargetMs = null,
                 isScrubbing = false,
-                errorMessage = null,
+                notice = null,
             )
         }
         syncClockAnchor(0L, _state.value.queue[selected].durationMs, autoPlay)
@@ -276,7 +277,7 @@ class PlaybackStore(
                 positionMs = 0L,
                 durationMs = track.durationMs,
                 pendingSeekTargetMs = null,
-                errorMessage = null,
+                notice = null,
             )
         }
         syncClockAnchor(0L, track.durationMs, true)
@@ -562,11 +563,19 @@ class PlaybackStore(
     }
 
     fun setErrorMessage(message: String?) {
-        // 所有弹给用户的报错都进诊断日志
-        if (!message.isNullOrBlank() && message != _state.value.errorMessage) {
+        if (!message.isNullOrBlank() && message != _state.value.notice?.text) {
             com.trackferry.nativeapp.core.DiagLog.w("提示", message)
         }
-        _state.update { it.copy(errorMessage = message) }
+        val notice = message?.takeIf(String::isNotBlank)?.let { PlaybackNotice(it, failed = true) }
+        _state.update { it.copy(notice = notice) }
+    }
+
+    fun showSuccess(text: String, action: PlaybackNotice.Action? = null) {
+        _state.update { it.copy(notice = PlaybackNotice(text, failed = false, action)) }
+    }
+
+    fun dismissNotice(notice: PlaybackNotice) {
+        _state.update { if (it.notice === notice) it.copy(notice = null) else it }
     }
 
     fun replaceCurrentTrack(track: Track) = synchronized(queueLock) {

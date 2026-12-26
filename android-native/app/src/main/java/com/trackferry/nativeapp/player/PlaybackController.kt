@@ -83,6 +83,9 @@ class PlaybackController(
     private var tvSnapshot: NetworkRepository.TvSnapshot? = null
 
     /** 选中的电视或投屏最近一次报来的状态。 */
+    internal val localSeekable: Boolean? get() = player?.takeIf {
+        it.playbackState == Player.STATE_READY && it.currentMediaItem?.mediaId == store.state.value.currentTrack?.id
+    }?.isCurrentMediaItemSeekable
     internal val tvNow: NetworkRepository.TvSnapshot? get() = tvSnapshot
     private var activeTrackId: String? = null
     private var activeQualityKey: String = QualityTier.Original.key
@@ -324,6 +327,9 @@ class PlaybackController(
         })
     }
 
+    private val editingTv = kotlinx.coroutines.flow.MutableStateFlow<Pair<String, Int>?>(null)
+    internal val tvQueueEdit: kotlinx.coroutines.flow.StateFlow<Pair<String, Int>?> = editingTv
+
     private fun editTvQueue(action: String, index: Int) {
         val network = activeNetworkRepository() ?: return
         val snapshot = tvSnapshot
@@ -331,10 +337,19 @@ class PlaybackController(
             store.setErrorMessage("正在等待电视同步队列")
             return
         }
+        val edit = snapshot.device to index
+        // 同一台一次只改一处；别的电视还没回应时，不挡这台。
+        if (editingTv.value?.first == snapshot.device) return
+        editingTv.value = edit
         scope.launch {
-            network.tvQueueCommand(snapshot, action, index)
-                .onFailure { store.setErrorMessage(it.message ?: "电视队列修改失败") }
-            refreshTv(network, snapshot.device)
+            try {
+                val failure = network.tvQueueCommand(snapshot, action, index).exceptionOrNull()
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                refreshTv(network, snapshot.device)
+                if (failure != null && store.state.value.outputTargetId == snapshot.device) {
+                    store.setErrorMessage(failure.message ?: "电视队列修改失败")
+                }
+            } finally { editingTv.compareAndSet(edit, null) }
         }
     }
 
@@ -440,7 +455,7 @@ class PlaybackController(
         val netRepo = activeNetworkRepository() ?: return
         scope.launch {
             netRepo.sendRemoteControl(target, "wake").onSuccess {
-                store.setErrorMessage("已唤醒，直接说话就行")
+                store.showSuccess("已唤醒，直接说话就行")
             }.onFailure { err ->
                 store.setErrorMessage(err.message ?: "唤醒 ${target.name} 失败")
             }
@@ -860,6 +875,91 @@ class PlaybackController(
         return next
     }
 
+    /** 从记录里选了在本机重放：先切回看本机，再照常点歌。原设备不受影响，加载失败也走平常的提示。 */
+    internal fun replayLocal(track: Track) {
+        if (store.state.value.outputTargetId != "local") selectOutputForControl("local")
+        playTrack(track)
+    }
+
+    /** 只替换正在听的那一项。本机暂停时换完仍停着；音箱和电视同网页，换完就起播。 */
+    internal suspend fun switchVersion(base: Track, next: Track, output: OutputTarget) {
+        val before = store.state.value
+        val request = playRequest
+        fun unchanged() = request == playRequest && store.state.value.let {
+            it.outputTargetId == output.id && it.currentTrack?.id == base.id
+        }
+        check(unchanged()) { "等这首开始播放后才能换。" }
+        if (output.kind == OutputKind.Local) {
+            val position = store.currentPositionMs().coerceAtMost(next.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE)
+            val playing = before.isPlaying
+            val swap = ++playRequest
+            store.replaceCurrentTrack(next)
+            store.reconcileClock(position, next.durationMs, playing)
+            if (playing) ensureServiceStarted()
+            prepareAndPlay(next, position, autoPlay = playing)
+            try {
+                awaitLocalTrack(next.id, playing)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // 失败不自动恢复出声，避免盖掉用户在取流期间的暂停或切歌。
+                if (playRequest == swap && store.state.value.currentTrack?.id == next.id && store.state.value.outputTargetId == "local") {
+                    loadJob?.cancel()
+                    player?.pause()
+                    store.replaceCurrentTrack(base)
+                    store.reconcileClock(position, base.durationMs, false)
+                    store.setBuffering(false)
+                }
+                throw failure
+            }
+            return
+        }
+        val network = checkNotNull(activeNetworkRepository()) { "无法连接到播放设备" }
+        val speaker = if (output.kind == OutputKind.XiaoAi) network.takeSpeakerSnapshot(output.id, before.qualityTier.key).getOrThrow() else null
+        val tv = if (speaker == null) network.takeTvSnapshot(output.id).getOrThrow() else null
+        val tracks = speaker?.tracks ?: checkNotNull(tv).tracks
+        val index = speaker?.index ?: checkNotNull(tv).index
+        check(tracks.getOrNull(index)?.id?.removePrefix("online:") == base.id.removePrefix("online:")) { "那边已经不在放这首了" }
+        check(tv?.phase != "buffering") { "电视还没有可接续的播放" }
+        check(unchanged()) { "播放状态已变化" }
+        val playlist = speaker?.playlistId ?: tv?.playlistId
+        val items = speaker?.items?.takeIf { it.size == tracks.size }?.toMutableList()?.apply {
+            this[index] = com.trackferry.nativeapp.network.HandoffRefItem(
+                id = next.id.toLongOrNull() ?: 0L,
+                online = if (next.id.toLongOrNull() == null) next.id.removePrefix("online:") else "",
+                title = next.title, artist = next.artist,
+            )
+        }
+        check(network.handoffToRemote(
+            output, tracks.toMutableList().apply { this[index] = next }, index,
+            speaker?.positionMs ?: checkNotNull(tv).position,
+            mode = speaker?.mode ?: checkNotNull(tv).mode, playlistId = playlist,
+            listName = speaker?.listName ?: tv?.list, drift = speaker?.drift ?: tv?.drift,
+            sessionMs = if (playlist == null) 0L else System.currentTimeMillis(), explicitItems = items,
+        ).getOrThrow()) { "播放设备没有确认" }
+    }
+
+    private suspend fun awaitLocalTrack(id: String, playing: Boolean) {
+        val loading = loadJob ?: error("播放失败")
+        val ready = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+            loading.join()
+            while (loadJob === loading && !loading.isCancelled && store.state.value.outputTargetId == "local" &&
+                store.state.value.currentTrack?.id == id) {
+                val local = player ?: break
+                if (local.playerError != null || local.currentMediaItem?.mediaId != id) break
+                if (local.playbackState == Player.STATE_READY && (!playing || local.isPlaying)) return@withTimeoutOrNull true
+                if (local.playbackState == Player.STATE_IDLE || local.playbackState == Player.STATE_ENDED) break
+                delay(40L)
+            }
+            false
+        }
+        if (ready != true) {
+            val problem = store.state.value.notice?.takeIf { it.failed }
+            if (problem != null) store.dismissNotice(problem)
+            error(problem?.text ?: "本机未能播放这首歌")
+        }
+    }
+
     fun playTrack(track: Track, startFromMs: Long = 0L) {
         playRequest++
         activePlaylistId = null
@@ -963,7 +1063,8 @@ class PlaybackController(
         scope.launch {
             val result = network.queueRemote(target, track, next)
             if (store.state.value.outputTargetId == target.id)
-                store.setErrorMessage(result.getOrElse { it.message ?: "队列操作失败" })
+                result.onSuccess { store.showSuccess(it) }
+                    .onFailure { store.setErrorMessage(it.message ?: "队列操作失败") }
         }
     }
 
@@ -1364,6 +1465,8 @@ class PlaybackController(
                 player?.pause()
                 seekTo(0L)
                 store.reconcileClock(0L, isPlaying = false)
+                // 状态先变、时钟后停，订阅方抢在中间存档会多记几毫秒；时钟停稳后再存一次 0。只写本机存档，不上报。
+                listening.save()
                 pushWidgetState(force = true)
             } else {
                 selectQueueIndex(nextIdx)

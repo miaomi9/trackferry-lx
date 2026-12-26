@@ -421,6 +421,13 @@ data class SandboxSimulationState(
     val routeNotice: String? = null,
 )
 
+/** 同样的内容连续触发也要重新计时。 */
+@Immutable
+class PlaybackNotice(val text: String, val failed: Boolean, val action: Action? = null) {
+    class Action(val label: String, val run: () -> Unit)
+    val durationMs get() = if (failed || action != null) 12_000L else 3_500L
+}
+
 @Immutable
 data class PlaybackSnapshot(
     val queue: List<Track> = emptyList(),
@@ -441,7 +448,7 @@ data class PlaybackSnapshot(
     val pendingSeekStartedAtMs: Long = 0L,
     val isScrubbing: Boolean = false,
     val scrubPreviewMs: Long = 0L,
-    val errorMessage: String? = null,
+    val notice: PlaybackNotice? = null,
     val remoteQueueCount: Int = 0,
     val remoteQueueListName: String = "",
     val remotePhase: String = "",

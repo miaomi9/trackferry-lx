@@ -205,6 +205,7 @@ class MvController(
                 val recheck = canAdmin && adminKnown == false &&
                     (adminCheckedAtMs == Long.MIN_VALUE || started - adminCheckedAtMs >= MV_ADMIN_RECHECK_MS)
                 val isZeroTag = etag == "0" || etag == "\"0\"" || etag == "W/\"0\""
+                // 别处清空未配对的视频时，配对清单的 ETag 可能不变。
                 val skipEtag = (_owned.value.isEmpty() && _anyVideo.value) ||
                     (canAdmin && !isZeroTag && (adminKnown == null || recheck))
                 val sendTag = if (skipEtag) "" else etag
@@ -217,7 +218,9 @@ class MvController(
                 }
                 if (mine != account) return@launch
                 if (got != null) {
-                    etag = got.etag
+                    // 纯听查不了视频池，切回管理员后要能重新核实。
+                    val uncheckedPool = !canAdmin && got.tracks.isEmpty() && got.rev.isNotBlank() && got.rev != "0"
+                    etag = if (uncheckedPool) "" else got.etag
                     infos.clear()
                     _owned.value = got.tracks
                     _anyVideo.value = got.anyVideo || got.tracks.isNotEmpty()

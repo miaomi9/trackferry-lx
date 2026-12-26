@@ -2,6 +2,7 @@ package com.trackferry.nativeapp.player
 
 import android.app.Application
 import android.content.ComponentName
+import android.os.Bundle
 import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -13,7 +14,9 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.SilenceMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.session.MediaSession
 import androidx.test.core.app.ApplicationProvider
+import com.trackferry.nativeapp.TrackFerryApp
 import com.trackferry.nativeapp.core.TfCoreBridge
 import com.trackferry.nativeapp.data.AudioCacheManager
 import com.trackferry.nativeapp.data.InMemoryCacheIndexStore
@@ -37,9 +40,11 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -57,11 +62,13 @@ class LocalHandoffTest {
     private val writes = ConcurrentLinkedQueue<JSONObject>()
     private val api = ClientApiService(OkHttpClient.Builder().addInterceptor { chain ->
         val body = when (chain.request().url.pathSegments.last()) {
-            "outputs" -> """{"tvs":[{"id":"tv","online":true}]}"""
-            "commands", "progress" -> {
-                val buffer = Buffer().also { chain.request().body!!.writeTo(it) }
-                writes.add(JSONObject(buffer.readUtf8()))
-                """{"confirmed":true}"""
+            "outputs" -> """{"tvs":[{"id":"tv","online":true}],"speakers":[{"id":"speaker","online":true}]}"""
+            "commands", "progress", "control" -> {
+                if (chain.request().method == "GET") """{"state":"playing"}""" else {
+                    val buffer = Buffer().also { chain.request().body!!.writeTo(it) }
+                    writes.add(JSONObject(buffer.readUtf8()))
+                    """{"confirmed":true}"""
+                }
             }
             "snapshot" -> """{"playback":{"count":1,"index":0,"position_ms":81000,"phase":"playing",
                 "mode":"loop","playlist_id":"tv-list","revision":"r"},"items":[{"id":99,"duration_ms":180000}]}"""
@@ -99,6 +106,69 @@ class LocalHandoffTest {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
             delay(2)
         }
+    }
+
+    private fun withSession(test: suspend (PlaybackController, Player) -> Unit) = runBlocking {
+        val app = context as TrackFerryApp
+        val original = app.playbackController
+        val phone = PlaybackController(app, app.playbackStore, AudioDspController(), repository,
+            SandboxAudioGenerator(app.cacheDir))
+        phone.attachExternalPlayer(player())
+        val field = TrackFerryApp::class.java.getDeclaredField("playbackController").apply { isAccessible = true }
+        field.set(app, phone)
+        val service = Robolectric.buildService(TrackFerryPlaybackService::class.java).create()
+        try {
+            val info = MediaSession.ControllerInfo.createTestOnlyControllerInfo(app.packageName, 1, 1, 1, 1, true, Bundle.EMPTY, false)
+            test(phone, service.get().onGetSession(info)!!.player)
+        } finally {
+            service.destroy()
+            field.set(app, original)
+            phone.release()
+        }
+    }
+
+    @Test @Config(application = TrackFerryApp::class)
+    fun sessionStopWhileBufferingWaitsForPlayToRestart() = withSession { phone, session ->
+        phone.playQueue(listOf(FakeMvHost.track("11").copy(streamUrl = "$base/song")))
+        assertEquals(Player.STATE_BUFFERING, session.playbackState)
+        assertTrue(session.playWhenReady)
+        session.stop()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+        assertEquals(Player.STATE_IDLE, session.playbackState)
+        assertFalse(session.playWhenReady)
+        assertFalse(phone.store.state.value.isPlaying)
+        assertFalse(phone.store.state.value.isBuffering)
+
+        session.play()
+        waitForPlayer { session.isPlaying }
+        assertEquals("11", session.currentMediaItem?.mediaId)
+        assertTrue(phone.store.state.value.isPlaying)
+    }
+
+    @Test @Config(application = TrackFerryApp::class)
+    fun sessionStopCancelsPendingLoadBeforePlayerStarts() = withSession { phone, session ->
+        repository.updateSimulation { it.copy(slowNetworkMs = 500L) }
+        phone.playQueue(listOf(FakeMvHost.track("11").copy(streamUrl = "$base/song")))
+        assertTrue(phone.store.state.value.isBuffering)
+        session.stop()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        assertEquals(0, session.mediaItemCount)
+        assertFalse(phone.store.state.value.isPlaying)
+        assertFalse(phone.store.state.value.isBuffering)
+    }
+
+    @Test @Config(application = TrackFerryApp::class)
+    fun sessionStopLeavesSpeakerPlayingButPauseStillControlsIt() = withSession { phone, session ->
+        repository.refreshOutputs().getOrThrow()
+        phone.selectOutputForControl("speaker")
+        waitForPlayer { phone.store.state.value.isPlaying }
+        session.stop()
+        assertTrue(phone.store.state.value.isPlaying)
+        assertTrue(writes.isEmpty())
+
+        session.pause()
+        waitForPlayer { writes.isNotEmpty() }
+        assertEquals(listOf("pause"), writes.map { it.getString("action") })
     }
 
     @Test fun endOfListParksAtStartUntilPlay() = runBlocking {

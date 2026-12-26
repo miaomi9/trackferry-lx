@@ -233,6 +233,12 @@ class NetworkRepositorySyncTest {
             val file = File(filesDir, "test.zip")
             session.downloadPlaylistZip(file)
             assertTrue(file.readBytes().contentEquals(bytes))
+            // 服务端推送新地址、重新确认身份时家庭控制关一下再开，都不算换了身份
+            config = config.copy(wanUrl = "https://music.example.com")
+            repo.setHomeControlAllowed(false)
+            assertTrue(session.current())
+            repo.setHomeControlAllowed(true)
+            session.downloadPlaylistZip(file)
             config = config.copy(serverId = "other")
             assertTrue(runCatching { session.downloadPlaylistZip(file) }.isFailure)
         } finally { scope.cancel() }
@@ -250,14 +256,24 @@ class NetworkRepositorySyncTest {
         val repo = NetworkRepository(filesDir = filesDir, apiService = api, routeSelector = RouteSelector(api),
             serverConfigProvider = { cfg }, routeStatusProvider = { RouteStatus(kind = RouteKind.Lan, activeUrl = base, serverId = serverId) }, scope = scope)
         val sent = AtomicReference("")
+        var changed = false
+        server.createContext("/api/lists") { ex -> respond(ex, 200, """{"guid":"remote~1","name":"测试","local":false,"trackCount":1}""") }
         server.createContext("/api/lists/remote~1/items") { ex ->
             sent.set(org.json.JSONObject(ex.requestBody.bufferedReader().readText()).getString("ref"))
-            respond(ex, 200, """{"changed":false}""")
+            respond(ex, 200, """{"changed":$changed}""")
         }
         try {
             repo.awaitMirror()
+            repo.createPlaylistAt(repo.ListSession(), "测试", "remote")
+            repo.cachePlaylistTracks("remote~1", listOf(com.trackferry.nativeapp.data.SandboxRepository().library.value.tracks.first().copy(id = "7")), 1)
+            val before = repo.library.value.playlists
             assertTrue(!repo.removePlaylistEntry(repo.ListSession(), "remote~1", "row-2", "7"))
             assertEquals("row-2", sent.get())
+            assertEquals("条目标识过期时歌还在，本地不能先删", before, repo.library.value.playlists)
+            assertEquals(listOf("7"), repo.getCachedPlaylistTracks("remote~1").map { it.id })
+            changed = true
+            assertTrue(repo.removePlaylistEntry(repo.ListSession(), "remote~1", "row-2", "7"))
+            assertTrue(repo.getCachedPlaylistTracks("remote~1").isEmpty())
         } finally { scope.cancel() }
     }
 

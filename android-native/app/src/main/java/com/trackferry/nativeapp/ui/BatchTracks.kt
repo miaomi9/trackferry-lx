@@ -169,9 +169,7 @@ internal fun BatchActionBar(selection: TrackSelection) {
         if (songs.isEmpty()) selection.exit() else pending = songs
     })
     pending?.takeIf { it.isNotEmpty() }?.let { songs ->
-        key(selection, LocalListSession.current) {
-            BatchAddSheet(songs, onClose = { pending = null }, onDone = selection::exit)
-        }
+        BatchAddSheet(songs, onClose = { pending = null }, onDone = selection::exit)
     }
 }
 
@@ -218,8 +216,10 @@ private fun BatchAction(label: String, onClick: () -> Unit, primary: Boolean = f
 private fun BatchAddSheet(songs: List<Track>, onClose: () -> Unit, onDone: () -> Unit) {
     val context = LocalContext.current
     val write = remember { PlaylistWriteState() }
-    val scope = rememberCoroutineScope()
     var minimized by remember { mutableStateOf(false) }
+    // 收起后切标签，这里会卸掉。写入照样做完，结果改用底部提示。
+    val open = remember { booleanArrayOf(true) }
+    DisposableEffect(Unit) { onDispose { open[0] = false } }
     val busy by write.busy
     val close = { if (busy) minimized = true else onClose() }
     if (minimized) {
@@ -235,7 +235,7 @@ private fun BatchAddSheet(songs: List<Track>, onClose: () -> Unit, onDone: () ->
             androidx.compose.foundation.layout.Column {
                 if (busy) PwaButton("正在加入 ${songs.size} 首…  收起", onClick = close, small = true)
                 AddToPlaylistSheetContent(playlists = emptyList(), track = songs.first(), batchTracks = songs,
-                    write = write, scope = scope, onPickPlaylist = {},
+                    write = write, isOpen = { open[0] }, onPickPlaylist = {},
                     onCompleted = { Toast.makeText(context, it, Toast.LENGTH_LONG).show(); onDone() })
             }
         }
@@ -272,7 +272,7 @@ internal fun FolderAddAll(folderId: String, count: Int) {
         }
     })
     if (active) pending?.let { songs ->
-        key(folderId, LocalListSession.current) { BatchAddSheet(songs, onClose = { pending = null }, onDone = { pending = null }) }
+        BatchAddSheet(songs, onClose = { pending = null }, onDone = { pending = null })
     }
 }
 

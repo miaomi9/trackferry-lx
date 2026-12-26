@@ -60,6 +60,8 @@ import java.util.concurrent.TimeUnit
  */
 class TrackFerryApp : Application(), ImageLoaderFactory {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** 界面发出的写入在这里跑：关抽屉、切页、切歌都不取消，结果照样送到。 */
+    internal val writeScope = CoroutineScope(appScope.coroutineContext + Dispatchers.Main.immediate)
 
     lateinit var preferences: AppPreferences
         private set
@@ -269,6 +271,7 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
             isOnWifiProvider = { isOnWifi() },
             audioCacheManagerProvider = { if (::audioCacheManager.isInitialized) audioCacheManager else null },
             canSettingsProvider = { _currentMe.value.canSettings },
+            listeningProvider = { _currentMe.value.isLocalPlayer },
         )
         nativeUpdates = com.trackferry.nativeapp.network.NativeUpdates(this, CoroutineScope(appScope.coroutineContext + Dispatchers.Main.immediate))
         networkRepository.liveClient.onUpdate = nativeUpdates::receiveStatus

@@ -133,6 +133,8 @@ import java.util.Locale
  * 栈顶决定当前唯一渲染的 `GlassBottomSheet`，栈深度 > 1 时自动展示左上角返回按钮。
  */
 sealed interface SheetRoute {
+    /** 有写入还没回来，这时不让关。 */
+    val writing: Boolean get() = false
     data object Experience : SheetRoute
     data object PlaybackMembers : SheetRoute
     data object PlayerSettings : SheetRoute
@@ -158,8 +160,12 @@ sealed interface SheetRoute {
     ) : SheetRoute
     class AddToPlaylist(val track: Track) : SheetRoute {
         internal val write = PlaylistWriteState()
+        override val writing get() = write.busy.value
     }
-    class CreatePlaylist(val pendingTrack: Track? = null) : SheetRoute
+    class CreatePlaylist(val pendingTrack: Track? = null, val initial: String = "local") : SheetRoute {
+        internal val write = PlaylistWriteState()
+        override val writing get() = write.busy.value
+    }
     data class RecordDetail(val entry: PlayHistoryEntry) : SheetRoute
 }
 
@@ -2973,7 +2979,6 @@ private fun PlaylistSourceChips(chips: List<PlaylistSource>, selected: String, b
 internal fun NewPlaylistForm(
     sources: List<PlaylistSource>, initial: String = "local", adding: Boolean = false,
     write: PlaylistWriteState = remember { PlaylistWriteState() },
-    scope: kotlinx.coroutines.CoroutineScope = rememberCoroutineScope(),
     isOpen: () -> Boolean, onCancel: () -> Unit, onCreated: (Playlist) -> Unit,
 ) {
     val app = LocalContext.current.applicationContext as? TrackFerryApp
@@ -3016,13 +3021,18 @@ internal fun NewPlaylistForm(
                     app.haptics.lightTick()
                     busy = true
                     error = null
-                    scope.launch {
-                        val result = playbackResult {
-                            if (app.serverConfig.value.isSandboxMode) app.repository.createPlaylist(name.trim())
-                            else app.networkRepository.createPlaylistAt(session, name, destination.id)
+                    app.writeScope.launch {
+                        val result = try {
+                            playbackResult {
+                                if (app.serverConfig.value.isSandboxMode) app.repository.createPlaylist(name.trim())
+                                else app.networkRepository.createPlaylistAt(session, name, destination.id)
+                            }
+                        } finally { busy = false }
+                        if (!session.current()) return@launch
+                        result.onSuccess(onCreated).onFailure {
+                            val message = it.message ?: "新建歌单失败"
+                            if (isOpen()) error = message else app.playbackStore.setErrorMessage("「${name.trim()}」没有建成：$message")
                         }
-                        busy = false
-                        if (isOpen() && session.current()) result.onSuccess(onCreated).onFailure { error = it.message ?: "新建歌单失败" }
                     }
                 })
         }
@@ -4523,7 +4533,6 @@ internal fun AddToPlaylistSheetContent(
     onOpenCreatePlaylist: (() -> Unit)? = null,
     onCompleted: ((String) -> Unit)? = null,
     write: PlaylistWriteState = remember { PlaylistWriteState() },
-    scope: kotlinx.coroutines.CoroutineScope = rememberCoroutineScope(),
     isOpen: () -> Boolean = { true },
 ) {
     val palette = LocalPalette.current
@@ -4607,33 +4616,39 @@ internal fun AddToPlaylistSheetContent(
         loading = false
     }
 
-    fun submitWrite(name: String, ids: List<String>) {
-        if (busy || app == null || track == null || session == null || !isOpen()) return
+    // 刚建好的歌单要接着加歌，抽屉不在了也不能停在半路
+    fun submitWrite(name: String, ids: List<String>, created: Boolean = false) {
+        if (busy || app == null || track == null || session == null || !created && !isOpen()) return
         busy = true
         errorMsg = null
         val previous = write.report?.second
         val names = remotePlaylists.associate { it.guid to it.from.ifBlank { it.name } }
-        scope.launch {
-            try {
+        app.writeScope.launch {
+            val written = try {
                 playbackResult {
                     val result = app.networkRepository.addTracksToPlaylists(ids, batchTracks ?: listOf(track), session,
                         single = batchTracks == null, names = names)
                     previous?.withRetry(result) ?: result
-                }.onSuccess { results ->
-                    if (!isOpen() || !session.current()) return@launch
-                    if (results.incomplete) {
-                        makingNew = false
-                        write.report = name to results
-                    } else {
-                        onCompleted?.invoke(results.addSummary(name, track.title, batchTracks?.size)) ?: onPickPlaylist(ids.first())
-                    }
-                }.onFailure {
-                    if (isOpen() && session.current()) {
-                        makingNew = false
-                        errorMsg = it.message ?: "加入歌单失败"
-                    }
                 }
             } finally { busy = false }
+            written.onSuccess { results ->
+                val summary = if (results.incomplete) "" else results.addSummary(name, track.title, batchTracks?.size)
+                when {
+                    results.incomplete && isOpen() -> {
+                        makingNew = false
+                        write.report = name to results
+                    }
+                    results.incomplete -> app.playbackStore.setErrorMessage("加入「$name」没有全部完成。${results.problems}")
+                    !isOpen() -> app.playbackStore.showSuccess(summary)
+                    else -> onCompleted?.invoke(summary) ?: onPickPlaylist(ids.first())
+                }
+            }.onFailure {
+                val message = it.message ?: "加入歌单失败"
+                if (isOpen()) {
+                    makingNew = false
+                    errorMsg = message
+                } else app.playbackStore.setErrorMessage("加入「$name」没成功：$message")
+            }
         }
     }
 
@@ -4752,9 +4767,9 @@ internal fun AddToPlaylistSheetContent(
             // 读取失败时没有可确认的来源，不向猜测的目标写入。
             return@Column
         } else if (makingNew) {
-            NewPlaylistForm(locations, initial = selectedSource, adding = true, write = write, scope = scope,
+            NewPlaylistForm(locations, initial = selectedSource, adding = true, write = write,
                 isOpen = isOpen, onCancel = { makingNew = false; errorMsg = null },
-                onCreated = { created -> submitWrite(created.name, listOf(created.guid.ifBlank { created.id })) })
+                onCreated = { created -> submitWrite(created.name, listOf(created.guid.ifBlank { created.id }), created = true) })
         } else {
             LazyColumn(
                 modifier = Modifier

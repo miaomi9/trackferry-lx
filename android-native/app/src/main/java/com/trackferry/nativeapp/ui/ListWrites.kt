@@ -43,74 +43,88 @@ internal fun WriteResultsPanel(results: WriteResults, busy: Boolean, error: Stri
     }
 }
 
+private class FavoriteAsk(val track: Track, val choices: List<Pair<String, String>> = emptyList(), val report: WriteResults? = null) {
+    var error by mutableStateOf<String?>(null)
+}
+
+/** 写入跑在应用里，一定做完。[place] 是点红心时的页面和歌，变了就不再弹窗，没成功的改用底部提示。 */
 @Composable
-internal fun rememberFavoriteAction(app: TrackFerryApp, session: NetworkRepository.ListSession): (Track) -> Unit {
-    val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
-    var song by remember { mutableStateOf<Track?>(null) }
-    var choices by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
-    var report by remember { mutableStateOf<WriteResults?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+internal fun rememberFavoriteAction(app: TrackFerryApp, session: NetworkRepository.ListSession, place: Any?): (Track) -> Unit {
+    val writing = remember { mutableStateMapOf<String, Boolean>() }
+    val latest by rememberUpdatedState(session to place)
+    var ask by remember(session, place) { mutableStateOf<FavoriteAsk?>(null) }
 
     fun submit(track: Track, ids: List<String>? = null) {
-        if (busy || !session.current() || track.sourceKey == "missing") return
+        if (track.id in writing || track.sourceKey == "missing") return
         if (app.serverConfig.value.isSandboxMode) {
             app.playbackStore.setFavorite(track.id, !track.isFavorite)
             app.repository.setFavorite(track, !track.isFavorite)
             return
         }
-        busy = true
-        error = null
-        scope.launch {
+        if (!session.current()) {
+            app.playbackStore.setErrorMessage("服务端或账号已切换，请再点一次")
+            return
+        }
+        val here = session to place
+        // 同页连点几首时，别的歌正开着弹窗也不能抢
+        fun canAsk() = latest == here && ask.let { it == null || it.track.id == track.id }
+        val name = "《${track.title}》"
+        writing[track.id] = true
+        ask?.error = null
+        app.writeScope.launch {
             try {
                 playbackResult {
                     if (track.isFavorite && ids == null) {
                         val state = session.favoriteState(track)
                         if (state.needsChoice) {
-                            choices = state.locations
-                            song = track
+                            if (canAsk()) ask = FavoriteAsk(track, state.locations)
+                            else app.playbackStore.setErrorMessage("${name}收藏在多个位置，还没有移除，请回到这首歌再选")
                             return@launch
                         }
                     }
                     session.writeFavorite(track, !track.isFavorite, ids.orEmpty())
                 }.onSuccess { result ->
-                    if (!session.current()) return@launch
-                    choices = emptyList()
-                    report = result.takeIf { it.incomplete }
-                    song = track.takeIf { report != null }
+                    when {
+                        !session.current() -> Unit
+                        !result.incomplete -> if (ask?.track?.id == track.id) ask = null
+                        canAsk() -> ask = FavoriteAsk(track, report = result)
+                        else -> app.playbackStore.setErrorMessage("${name}的收藏没有全部完成。${result.problems}")
+                    }
                 }.onFailure {
                     if (!session.current()) return@launch
                     val message = it.message ?: "收藏未确认，请刷新"
-                    if (song == null) app.playbackStore.setErrorMessage(message) else error = message
+                    val open = ask?.takeIf { a -> latest == here && a.track.id == track.id }
+                    if (open != null) open.error = message
+                    else app.playbackStore.setErrorMessage("${name}${if (track.isFavorite) "取消收藏" else "收藏"}没成功：$message")
                 }
-            } finally { busy = false }
+            } finally { writing.remove(track.id) }
         }
     }
 
-    song?.let { track ->
-        val results = report
+    ask?.let { current ->
+        val track = current.track
+        val results = current.report
+        val busy = track.id in writing
         val palette = LocalPalette.current
         val title = if (results == null) "从哪里移除收藏" else if (track.isFavorite) "取消收藏结果" else "收藏结果"
-        UpdateDialog(title, onDismiss = {
-            if (!busy) { song = null; choices = emptyList(); report = null; error = null }
-        }) {
+        UpdateDialog(title, onDismiss = { if (track.id !in writing) ask = null }) {
             if (results == null) {
                 Text("《${track.title}》", color = palette.ink2, fontSize = T.caption)
                 Column {
                     SheetOptionRow(onClick = if (busy) null else ({ submit(track, emptyList()) })) {
                         Text("从所有收藏位置移除", color = palette.ink, fontSize = T.body)
                     }
-                    choices.forEach { (id, name) ->
+                    current.choices.forEach { (id, name) ->
                         SheetOptionRow(onClick = if (busy) null else ({ submit(track, listOf(id)) })) {
                             Text(name, color = palette.ink, fontSize = T.body)
                         }
                     }
                 }
-                error?.let { Text(it, color = palette.bad, fontSize = T.caption) }
-            } else WriteResultsPanel(results, busy, error) { submit(track, it) }
+                current.error?.let { Text(it, color = palette.bad, fontSize = T.caption) }
+            } else WriteResultsPanel(results, busy, current.error) { submit(track, it) }
         }
     }
-    return remember { { track -> submit(track) } }
+    return remember(session, place) { { track -> submit(track) } }
 }
 
 internal fun WriteResults.addSummary(name: String, title: String, batchSize: Int?): String {

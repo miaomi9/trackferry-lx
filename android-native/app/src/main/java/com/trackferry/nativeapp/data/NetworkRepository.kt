@@ -86,6 +86,7 @@ class NetworkRepository(
     private val isOnWifiProvider: () -> Boolean = { true },
     private val audioCacheManagerProvider: () -> AudioCacheManager? = { null },
     private val canSettingsProvider: () -> Boolean = { true },
+    private val listeningProvider: () -> Boolean = { false },
 ) : TrackFerryRepository {
 
     constructor(
@@ -99,6 +100,7 @@ class NetworkRepository(
         isOnWifiProvider: () -> Boolean = { true },
         audioCacheManagerProvider: () -> AudioCacheManager? = { null },
         canSettingsProvider: () -> Boolean = { true },
+        listeningProvider: () -> Boolean = { false },
     ) : this(
         filesDir = context.filesDir,
         apiService = apiService,
@@ -110,6 +112,7 @@ class NetworkRepository(
         isOnWifiProvider = isOnWifiProvider,
         audioCacheManagerProvider = audioCacheManagerProvider,
         canSettingsProvider = canSettingsProvider,
+        listeningProvider = listeningProvider,
     )
 
     private val mirrorFile: File get() = File(filesDir, "library_mirror.json")
@@ -772,14 +775,14 @@ class NetworkRepository(
         return searchLocalTracks(q)
     }
 
-    /** 在点击时绑定账号、服务器和使用模式。重试、批量及先建后加都沿用这次身份。 */
+    /**
+     * 绑定账号、服务器、沙盒和使用模式。重试、批量及先建后加都沿用这次身份。
+     * 地址由服务端推送更新，家庭控制在重新确认身份时会短暂关闭，都不算换了身份。
+     */
     internal inner class ListSession {
-        private val generation = syncGeneration.get()
-        private val mode = homeGeneration.get()
-        private val config = serverConfigProvider()
-        fun current() = generation == syncGeneration.get() && mode == homeGeneration.get() &&
-            serverConfigProvider().let { it.deviceToken == config.deviceToken && it.serverId == config.serverId &&
-                it.lanUrl == config.lanUrl && it.wanUrl == config.wanUrl && it.isSandboxMode == config.isSandboxMode }
+        private val identity = identity()
+        private fun identity() = serverConfigProvider().let { listOf(it.deviceToken, it.serverId, it.isSandboxMode, listeningProvider()) }
+        fun current() = identity == identity()
 
         fun checkCurrent() = check(current()) { "服务端或账号已切换，请重新打开" }
 
@@ -1009,7 +1012,7 @@ class NetworkRepository(
 
     override suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
         val ref = playlistEntryRefMap["$playlistId|$trackId"] ?: error("未找到歌单条目标识，请刷新歌单")
-        removePlaylistEntry(ListSession(), playlistId, ref, trackId)
+        check(removePlaylistEntry(ListSession(), playlistId, ref, trackId)) { "歌单已有变化，请刷新后再试" }
     }
 
     internal suspend fun removePlaylistEntry(session: ListSession, playlistId: String, ref: String, trackId: String): Boolean {
@@ -1017,6 +1020,8 @@ class NetworkRepository(
         val response = session.request("DELETE", "/api/lists/${encodePathSegment(playlistId)}/items", JSONObject().put("ref", ref))
         session.checkCurrent()
         val changed = response.opt("changed") as? Boolean ?: error("服务器未确认移除结果，请刷新歌单")
+        // 条目标识过期时歌还在，本地不能先删
+        if (!changed) return false
         playlistTracksCache.remove(playlistId)
         playlistEntryRefMap.remove("$playlistId|$trackId", ref)
         updatePlaylist(playlistId) { playlist ->
@@ -1024,7 +1029,7 @@ class NetworkRepository(
             val present = ids.remove(trackId)
             playlist.copy(trackIds = ids, trackCount = if (present) (playlist.trackCount - 1).coerceAtLeast(0) else playlist.trackCount)
         }
-        return changed
+        return true
     }
 
     override suspend fun createPlaylist(name: String, description: String): Playlist =

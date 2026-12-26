@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -176,7 +178,10 @@ internal fun HideVoiceHintContent(onCancel: () -> Unit, onHide: (forever: Boolea
     var forever by remember { mutableStateOf(true) }
     Column(
         verticalArrangement = Arrangement.spacedBy(layout.space3xlDp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = layout.spaceXlDp, vertical = layout.spaceXsDp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = layout.spaceXlDp, vertical = layout.spaceXsDp),
     ) {
         Text(
             "如果平时只在网页、手机或电视上听歌，不使用小爱语音点歌，可以关闭这条提示。之后随时仍可在「音箱」页开启语音接管。",

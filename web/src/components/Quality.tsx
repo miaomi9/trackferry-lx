@@ -80,7 +80,7 @@ export function Quality({ song, onPick, rate, source, onFrom }: { song: QualityR
       setTech(x);
       // An online song's bit rate is known once its stream has been fetched; a smaller copy
       // once it has been made, a few seconds after the song is asked for.
-      const making = kbps && !x.from && (x.tier === 'hires' || x.tier === 'lossless' || (x.kbps ?? 0) > kbps * 1.1);
+      const making = kbps && !x.cue && !x.from && (x.tier === 'hires' || x.tier === 'lossless' || (x.kbps ?? 0) > kbps * 1.1);
       if ((!x.known && song.online || making) && ++tries < 6) t = setTimeout(read, 3000);
     }, () => {});
     read();
@@ -97,7 +97,10 @@ export function Quality({ song, onPick, rate, source, onFrom }: { song: QualityR
   const converted = tech && song.mp3 && (tech.tier === 'hires' || tech.tier === 'lossless');
   const from = <From online={!song.track && !!song.online} source={song.track ? undefined : playedFrom || undefined} onlineKey={song.online} tech={tech} tight={tight} />;
   if (!tech) return <span ref={pill} className="tech-pill">{from}</span>;
-  const [tier, title, body] = tech.from
+  const cueNote = tech.cue ? `飞牛将${tech.from || '整轨'}转成单曲。所有音质档位都播放同一份音频（${tech.label}）。` : undefined;
+  const [tier, title, body] = cueNote
+    ? [tech.tier, cueNote, <Label tech={tech} />]
+    : tech.from
     ? [tech.tier, `原文件 ${tech.from}，本机按选的音质放 ${tech.label}；点开换音质或版本`, <><b>转码</b><Label tech={tech} /><small>原 {tech.from}</small></>]
     : converted
     ? ['high', `原文件 ${tech.label}，转成 320k MP3 给音箱；点开换一个版本`, <><b>转码</b><span>MP3 320k</span><small>原 {tech.label}</small></>]
@@ -105,12 +108,12 @@ export function Quality({ song, onPick, rate, source, onFrom }: { song: QualityR
   return (
     <>
       <button ref={pill as RefObject<HTMLButtonElement>} type="button" className={`tech-pill quality q-${tier || 'plain'}`} onClick={() => setOpen(true)} aria-haspopup="dialog" title={title}>{from}{body}</button>
-      {open && <Versions song={song} current={key} onPick={onPick} rate={rate} onClose={() => setOpen(false)} />}
+      {open && <Versions song={song} current={key} cueNote={cueNote} onPick={onPick} rate={rate} onClose={() => setOpen(false)} />}
     </>
   );
 }
 
-function Versions({ song, current, onPick, rate, onClose }: { song: QualityRef; current: string; onPick?: (v: SongVersion) => Promise<void> | void; rate?: RateChoice; onClose: () => void }) {
+function Versions({ song, current, cueNote, onPick, rate, onClose }: { song: QualityRef; current: string; cueNote?: string; onPick?: (v: SongVersion) => Promise<void> | void; rate?: RateChoice; onClose: () => void }) {
   const [list, setList] = useState<SongVersion[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -129,7 +132,7 @@ function Versions({ song, current, onPick, rate, onClose }: { song: QualityRef; 
   };
   return (
     <Sheet title="换个版本" onClose={onClose} className="versions">
-      {rate && <RatePicker rate={rate} />}
+      {cueNote ? <p className="hint">{cueNote}</p> : rate && <RatePicker rate={rate} />}
       <p className="hint">每个版本都实际取过一次，标的是真实格式和码率。{onPick ? '点一下从当前进度接着放，后面排着的歌不变。' : '等这首开始播放后才能换。'}</p>
       {!list && !error && <p className="hint"><span className="spinner spinner-tiny" />正在问曲库和各个平台</p>}
       {error && <p className="field-error" role="alert">{error}</p>}

@@ -602,8 +602,13 @@ func (s *Server) remote(rel string) bool {
 
 // Song registers a library file whose play length is known (0 = unknown).
 func (s *Server) Song(rel, label string, d time.Duration) (*Handle, error) {
+	return s.SongContext(context.Background(), rel, label, d)
+}
+
+// SongContext also bounds waiting for a cold single-track cache.
+func (s *Server) SongContext(ctx context.Context, rel, label string, d time.Duration) (*Handle, error) {
 	if m := s.representation(rel); m != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 		defer cancel()
 		return s.registerMedia(ctx, m, label)
 	}

@@ -57,6 +57,8 @@ type Dispatcher struct {
 	FavoriteReport func(context.Context, lists.Song, bool, []string) ([]lists.WriteTarget, error)
 	// Next is the route of a later song of a list; optional.
 	Next func(track int64, list string) (*routing.Route, bool)
+	// WarmCue checks the index without probing normal songs when MP3 is off.
+	WarmCue func(track int64)
 	// Put adds a song to a playlist named aloud, or takes it out; optional.
 	Put       func(ctx context.Context, s lists.Song, name string, on bool) (list string, changed bool, err error)
 	PutReport func(context.Context, lists.Song, string, bool) (string, []lists.WriteTarget, error)
@@ -346,7 +348,7 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 	length := time.Duration(rt.DurationMS) * time.Millisecond
 	switch {
 	case rt.Match() != nil:
-		if d.MP3 != nil && d.MP3(dev) {
+		if rt.Match().Cue == nil && d.MP3 != nil && d.MP3(dev) {
 			ctx, cancel := context.WithTimeout(context.Background(), mp3Wait)
 			start := time.Now()
 			h, err = d.Streams.SongMP3(ctx, rt.Path, rt.Label(), length)
@@ -463,9 +465,6 @@ var mp3Wait = 90 * time.Second
 
 // warm converts the song after the current one of q while it plays.
 func (d *Dispatcher) warm(q *queue) {
-	if d.MP3 == nil || !d.MP3(q.dev) {
-		return
-	}
 	d.mu.Lock()
 	var id int64
 	if len(q.wishes) > 0 {
@@ -475,6 +474,12 @@ func (d *Dispatcher) warm(q *queue) {
 	}
 	d.mu.Unlock()
 	if id <= 0 || d.Next == nil {
+		return
+	}
+	if d.MP3 == nil || !d.MP3(q.dev) {
+		if d.WarmCue != nil {
+			d.WarmCue(id)
+		}
 		return
 	}
 	if rt, ok := d.song(q, id); ok && rt.Match() != nil {

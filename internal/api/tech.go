@@ -22,6 +22,7 @@ type techView struct {
 	Known bool   `json:"known"` // read from the audio; false: only the format is known
 	// From is the original's label when this is a smaller copy made of it.
 	From string `json:"from,omitempty"`
+	Cue  bool   `json:"cue,omitempty"`
 	// Where a library song is kept: folder | feiniu | server; Brand is the server's software.
 	Origin     string `json:"origin,omitempty"`
 	OriginName string `json:"origin_name,omitempty"`
@@ -153,6 +154,18 @@ func (s *Server) tech(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) trackTech(t store.TrackRow) techView {
 	tt := online.Tech{Format: t.Format, SampleRate: t.SampleRate, Bits: t.Bits}
+	if t.Cue != nil {
+		tt.Kbps = 320
+		v := viewOf(tt, true)
+		v.Cue = true
+		v.Label += " · CUE 仅转码"
+		if t.Cue.MissingMS > 0 {
+			v.Label += fmt.Sprintf(" · 结尾缺约 %.1f 秒", float64(t.Cue.MissingMS)/1000)
+		}
+		src := t.Cue.Source
+		v.From = strings.TrimSpace(viewOf(online.Tech{Format: src.Format, SampleRate: src.Rate, Bits: src.Bits}, true).Label + " 整轨")
+		return v
+	}
 	if t.GUID == "" && !strings.HasPrefix(t.Path, library.RemotePrefix) {
 		// The folder's own file: read its frames for the real bit rate.
 		ext := strings.ToLower(filepath.Ext(t.Path))

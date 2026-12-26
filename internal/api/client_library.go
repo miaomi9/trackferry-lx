@@ -95,7 +95,9 @@ func clientAlbumID(t store.TrackRow) string {
 
 func clientTrackFrom(t store.TrackRow) clientTrack {
 	version := ""
-	if t.MTimeMS > 0 {
+	if t.Cue != nil {
+		version = t.Cue.Version
+	} else if t.MTimeMS > 0 {
 		version = fmt.Sprintf("%d:%d", t.Size, t.MTimeMS)
 	}
 	return clientTrack{
@@ -409,6 +411,9 @@ func parseClientQuality(raw string) (kbps int, quality string, ok bool) {
 }
 
 func trackETag(t store.TrackRow, quality, codec string) string {
+	if t.Cue != nil {
+		return `"` + t.Cue.Version + `"`
+	}
 	raw := fmt.Sprintf("track:%d:%d:%d:%s:%s", t.ID, t.Size, t.MTimeMS, quality, codec)
 	sum := sha256.Sum256([]byte(raw))
 	return `"` + hex.EncodeToString(sum[:8]) + `"`
@@ -434,6 +439,9 @@ func safeDownloadFilename(t store.TrackRow, kbps int, aac bool) string {
 	}
 	base = strings.NewReplacer("/", "_", "\\", "_", "\"", "'", "\r", "", "\n", "").Replace(base)
 	ext := strings.ToLower(filepath.Ext(t.Path))
+	if t.Cue != nil {
+		return base + ".mp3"
+	}
 	if kbps > 0 {
 		if aac {
 			ext = ".m4a"

@@ -664,3 +664,20 @@ func TestManualOnlinePlayKeepsCacheAfterHalt(t *testing.T) {
 		t.Fatal("等待跳过缓存超时")
 	}
 }
+
+func TestWarmCueWithoutOrdinaryProbe(t *testing.T) {
+	var checked []int64
+	d := Dispatcher{Next: func(int64, string) (*routing.Route, bool) {
+		t.Fatal("preheating probed an ordinary remote song")
+		return nil, false
+	}, WarmCue: func(id int64) { checked = append(checked, id) }}
+	q := &queue{ids: []int64{10, 20}}
+	d.warm(q)
+	q.wishes = []Wish{{Track: 30}}
+	d.warm(q)
+	q.wishes = []Wish{{Track: -1}}
+	d.warm(q)
+	if !slices.Equal(checked, []int64{20, 30}) {
+		t.Fatal(checked)
+	}
+}

@@ -88,9 +88,6 @@ class PlaybackController(
     }?.isCurrentMediaItemSeekable
     internal val tvNow: NetworkRepository.TvSnapshot? get() = tvSnapshot
     private var activeTrackId: String? = null
-    // 看着音箱时从记录点“在本机再放一次”，当前控制对象仍然是音箱。
-    private var localReplay: Track? = null
-    internal val sessionIsLocalReplay: Boolean get() = localReplay != null && store.state.value.outputTargetId != "local"
     private var activeQualityKey: String = QualityTier.Original.key
     /** 放到一半线路断了：记下请求序号、位置和音质，选好新线路后从这里接着放。 */
     internal data class Interrupted(
@@ -340,7 +337,10 @@ class PlaybackController(
             store.setErrorMessage("正在等待电视同步队列")
             return
         }
-        if (!editingTv.compareAndSet(null, snapshot.device to index)) return
+        val edit = snapshot.device to index
+        // 同一台一次只改一处；别的电视还没回应时，不挡这台。
+        if (editingTv.value?.first == snapshot.device) return
+        editingTv.value = edit
         scope.launch {
             try {
                 val failure = network.tvQueueCommand(snapshot, action, index).exceptionOrNull()
@@ -349,7 +349,7 @@ class PlaybackController(
                 if (failure != null && store.state.value.outputTargetId == snapshot.device) {
                     store.setErrorMessage(failure.message ?: "电视队列修改失败")
                 }
-            } finally { editingTv.value = null }
+            } finally { editingTv.compareAndSet(edit, null) }
         }
     }
 
@@ -585,14 +585,6 @@ class PlaybackController(
 
     /** 供锁屏 / 通知栏 / 蓝牙耳机通过 MediaSession 直接触发恢复播放（与 App 内按钮同源）。 */
     internal fun playFromSession() {
-        if (sessionIsLocalReplay) {
-            player?.takeIf { it.currentMediaItem?.mediaId == localReplay?.id }?.let {
-                if (it.playbackState == Player.STATE_IDLE) it.prepare()
-                if (it.playbackState == Player.STATE_ENDED) it.seekTo(0L)
-                it.play()
-            }
-            return
-        }
         val s = store.state.value
         store.remotePlayAction(true, isSandboxMode())?.let { action ->
             dispatchRemoteControl(action)
@@ -619,11 +611,6 @@ class PlaybackController(
 
     /** 供锁屏 / 通知栏 / 蓝牙耳机通过 MediaSession 直接触发暂停（与 App 内按钮同源）。 */
     internal fun pauseFromSession() {
-        if (sessionIsLocalReplay) {
-            loadJob?.cancel()
-            player?.pause()
-            return
-        }
         cancelPendingRecovery()
         playRequest++
         store.setOptimisticPlaying(false)
@@ -825,22 +812,12 @@ class PlaybackController(
         if (prevTargetId == "local" && targetId != "local") saveBeforeRemote()
         if (prevTargetId != "local" && targetId == "local") {
             // 在输出仍是远端时恢复，避免监听先把远端列表当成本机列表保存。
-            val replay = localReplay?.takeIf { player?.currentMediaItem?.mediaId == it.id }
-            localReplay = null
-            if (replay != null) {
-                store.dropLocalSession()
-                activeTrackId = replay.id
-                activePlaylistId = null
-                activePlaylistSessionMs = 0L
-                store.setQueue(listOf(replay), autoPlay = player?.playWhenReady == true)
-            } else {
-                player?.pause()
-                val saved = store.restoreLocalSession()
-                activePlaylistId = saved?.playlist
-                activePlaylistSessionMs = saved?.sessionMs ?: 0L
-                if (saved == null) store.clearQueue()
-            }
+            player?.pause()
+            val saved = store.restoreLocalSession()
+            activePlaylistId = saved?.playlist
+            activePlaylistSessionMs = saved?.sessionMs ?: 0L
             lastProgressReportWallMs = 0L
+            if (saved == null) store.clearQueue()
         }
         store.setOutputTarget(targetId)
         store.setErrorMessage(null)
@@ -898,50 +875,13 @@ class PlaybackController(
         return next
     }
 
-    /** 记录卡片的重放必须等到播放确认。远端点歌由调用方直接发给指定设备。 */
-    internal suspend fun replayLocal(track: Track) {
-        val selected = store.state.value.outputTargetId
-        if (selected == "local") {
-            playTrack(track)
-            val loading = loadJob
-            try {
-                awaitLocalTrack(track.id, playing = true)
-            } catch (failure: Exception) {
-                if (loadJob === loading && player?.isPlaying != true) {
-                    loading?.cancel()
-                    player?.pause()
-                    store.setBuffering(false)
-                    store.setOptimisticPlaying(false)
-                }
-                throw failure
-            }
-            return
-        }
-        // 和接回本机共用一台播放器。只播这一首，不接走远端队列，也不暂停原设备。
-        val request = playRequest
-        val local = activeNetworkRepository()?.ensurePlayableTrack(track, store.state.value.qualityTier.key) ?: track
-        check(request == playRequest) { "播放状态已变化" }
-        check(store.state.value.outputTargetId == selected && homeAllowed()) { "播放设备已切换" }
-        check(!local.streamUrl.isNullOrBlank() || isSandboxMode()) { "这首歌暂时无法播放" }
-        ensureServiceStarted()
-        localReplay = local
-        prepareAndPlay(local, 0L, takingOverFrom = selected)
-        val loading = loadJob
-        var started = false
-        try {
-            awaitLocalTrack(local.id, playing = true, selected = selected)
-            started = true
-            repository.recordPlayHistory(local, "本机")
-        } finally {
-            if (!started && loadJob === loading && localReplay === local) {
-                localReplay = null
-                loading?.cancel()
-                player?.pause()
-            }
-        }
+    /** 从记录里选了在本机重放：先切回看本机，再照常点歌。原设备不受影响，加载失败也走平常的提示。 */
+    internal fun replayLocal(track: Track) {
+        if (store.state.value.outputTargetId != "local") selectOutputForControl("local")
+        playTrack(track)
     }
 
-    /** 只替换正在听的那一项。接力接口会起播，远端暂停时绝不能调用。 */
+    /** 只替换正在听的那一项。本机暂停时换完仍停着；音箱和电视同网页，换完就起播。 */
     internal suspend fun switchVersion(base: Track, next: Track, output: OutputTarget) {
         val before = store.state.value
         val request = playRequest
@@ -975,17 +915,13 @@ class PlaybackController(
             return
         }
         val network = checkNotNull(activeNetworkRepository()) { "无法连接到播放设备" }
-        check(before.isPlaying && !before.isBuffering) { "请先继续播放再换版本" }
         val speaker = if (output.kind == OutputKind.XiaoAi) network.takeSpeakerSnapshot(output.id, before.qualityTier.key).getOrThrow() else null
         val tv = if (speaker == null) network.takeTvSnapshot(output.id).getOrThrow() else null
         val tracks = speaker?.tracks ?: checkNotNull(tv).tracks
         val index = speaker?.index ?: checkNotNull(tv).index
         check(tracks.getOrNull(index)?.id?.removePrefix("online:") == base.id.removePrefix("online:")) { "那边已经不在放这首了" }
-        if (speaker != null) {
-            val live = network.liveState.value.onDeck(output.id)
-            check(live?.runId == speaker.runId && live.phase == "playing") { "那边已经不在放这首了" }
-        } else check(tv?.phase == "playing") { "请先继续播放再换版本" }
-        check(unchanged() && store.state.value.isPlaying) { "播放状态已变化" }
+        check(tv?.phase != "buffering") { "电视还没有可接续的播放" }
+        check(unchanged()) { "播放状态已变化" }
         val playlist = speaker?.playlistId ?: tv?.playlistId
         val items = speaker?.items?.takeIf { it.size == tracks.size }?.toMutableList()?.apply {
             this[index] = com.trackferry.nativeapp.network.HandoffRefItem(
@@ -1003,12 +939,12 @@ class PlaybackController(
         ).getOrThrow()) { "播放设备没有确认" }
     }
 
-    private suspend fun awaitLocalTrack(id: String, playing: Boolean, selected: String = "local") {
+    private suspend fun awaitLocalTrack(id: String, playing: Boolean) {
         val loading = loadJob ?: error("播放失败")
         val ready = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
             loading.join()
-            while (loadJob === loading && !loading.isCancelled && store.state.value.outputTargetId == selected &&
-                (if (selected == "local") store.state.value.currentTrack?.id == id else localReplay?.id == id)) {
+            while (loadJob === loading && !loading.isCancelled && store.state.value.outputTargetId == "local" &&
+                store.state.value.currentTrack?.id == id) {
                 val local = player ?: break
                 if (local.playerError != null || local.currentMediaItem?.mediaId != id) break
                 if (local.playbackState == Player.STATE_READY && (!playing || local.isPlaying)) return@withTimeoutOrNull true
@@ -1228,7 +1164,6 @@ class PlaybackController(
     suspend fun switchOutputTo(
         targetId: String,
         onStage: (String) -> Unit = {},
-        onlyPlaying: Boolean = false,
     ): Result<String> {
         val epoch = handoffEpoch
         val request = playRequest
@@ -1237,14 +1172,6 @@ class PlaybackController(
         if (stale()) return expired()
         val s = store.state.value
         val prevTargetId = s.outputTargetId
-        // 接力会起播。按钮发起的搬移必须仍在播放，主动点歌走原来的逻辑。
-        fun paused() = Result.failure<String>(IllegalStateException("播放已暂停，请先继续播放再切换输出"))
-        fun stillPlaying() = store.state.value.let {
-            it.isPlaying && !it.isBuffering && it.outputTargetId == prevTargetId &&
-                it.currentTrack?.id == s.currentTrack?.id && request == playRequest
-        }
-        if (onlyPlaying && s.isBuffering) return Result.failure(IllegalStateException("正在缓冲，请稍后再切换输出"))
-        if (onlyPlaying && !stillPlaying()) return paused()
         val targets = repository.outputTargets.value
         val target = targets.firstOrNull { it.id == targetId }
             ?: if (targetId == "local") OutputTarget("local", "本机", "", OutputKind.Local, true, volume = 1f) else null
@@ -1281,14 +1208,6 @@ class PlaybackController(
             netRepo.takeTvSnapshot(prevTargetId).getOrElse { return Result.failure(it) }
             else null
         if (stale()) return expired()
-        if (onlyPlaying) {
-            if (sourceTv != null && sourceTv.phase != "playing") return paused()
-            if (sourceSnap != null) {
-                val live = netRepo.liveState.value.onDeck(prevTargetId)
-                if (live?.runId != sourceSnap.runId || live.phase != "playing") return paused()
-            }
-            if (!stillPlaying()) return paused()
-        }
         val sourceTracks = sourceSnap?.tracks ?: sourceTv?.tracks ?: s.queue
         val sourceIndex = sourceSnap?.index ?: sourceTv?.index ?: s.currentIndex
         val sourcePosition = sourceSnap?.positionMs ?: sourceTv?.position ?: store.currentPositionMs()
@@ -1307,12 +1226,11 @@ class PlaybackController(
             onStage("正在切回本机…")
             val track = netRepo.ensurePlayableTrack(sourceTracks[sourceIndex], s.qualityTier.key)
             if (stale()) return expired()
-            if (request != playRequest || onlyPlaying && !stillPlaying()) return cancelled()
+            if (request != playRequest) return cancelled()
             val position = sourcePosition + if (sourceSnap != null) (android.os.SystemClock.elapsedRealtime() - asked) / 2 else 0L
             // 等播放器确认起播再发布本机队列。期间监听、定时和退后台保存仍只看到远端。
             val newTrack = activeTrackId != track.id
             ensureServiceStarted()
-            localReplay = null
             prepareAndPlay(track, position, takingOverFrom = prevTargetId)
             val loading = loadJob
             var started = false
@@ -1547,8 +1465,7 @@ class PlaybackController(
                 player?.pause()
                 seekTo(0L)
                 store.reconcileClock(0L, isPlaying = false)
-                // 暂停和归零可能在同一帧，状态订阅方未必能看到中间的 seek。
-                // 此后没有播放中的定期保存，按已归零的时钟再存一次。
+                // 状态先变、时钟后停，订阅方抢在中间存档会多记几毫秒；时钟停稳后再存一次 0。只写本机存档，不上报。
                 listening.save()
                 pushWidgetState(force = true)
             } else {
@@ -1652,7 +1569,6 @@ class PlaybackController(
     fun forgetLocalQueue() {
         if (store.state.value.outputTargetId == "local" || isSandboxMode()) stopAndClear()
         else {
-            localReplay = null
             store.clearSavedLocalQueue()
             listening.forgetQueue()
             // 本机播放器里还留着切去音箱/电视前暂停的旧歌，一并清掉，切回本机不带上旧进度；
@@ -1674,7 +1590,6 @@ class PlaybackController(
 
     /** 停掉本机播放并清空队列；正在音箱或电视上放的不受影响。可在任意线程调用。 */
     fun stopAndClear() {
-        localReplay = null
         listening.sleep(0)
         handoffEpoch++
         driftJob?.cancel()

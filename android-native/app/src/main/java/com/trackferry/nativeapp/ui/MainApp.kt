@@ -987,7 +987,8 @@ fun TrackFerryRoot(
                                     dockSmall = false
                                     activeTab = RootTab.Home
                                 },
-                                canSwitch = outputs.any { it.id != playback.outputTargetId && it.isOnline } && !playback.isBuffering,
+                                canSwitch = outputs.any { it.id != playback.outputTargetId && (it.kind == OutputKind.Local || it.isOnline) } &&
+                                    playback.canMoveFrom(activeOutput, liveSnapshot, serverConfig.isSandboxMode),
                                 onOpenOutput = if (listen) openPlaybackSheet else openOutputSwitchSheet,
                                 onPrev = {
                                     app.haptics.lightTick()
@@ -1401,7 +1402,9 @@ fun TrackFerryRoot(
                                         activeTargetId = playback.outputTargetId,
                                         onSwitchTo = { targetId, onStage ->
                                             app.haptics.mediumClick()
-                                            app.playbackController.switchOutputTo(targetId, onStage, onlyPlaying = true)
+                                            if (app.playbackStore.state.value.isBuffering) {
+                                                Result.failure(IllegalStateException("正在缓冲，请稍后再切换输出"))
+                                            } else app.playbackController.switchOutputTo(targetId, onStage)
                                         },
                                         onCompleted = { targetName ->
                                             clearSheets()

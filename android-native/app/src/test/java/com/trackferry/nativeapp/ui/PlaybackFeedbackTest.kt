@@ -8,6 +8,7 @@ import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.model.OutputKind
 import com.trackferry.nativeapp.model.OutputTarget
 import com.trackferry.nativeapp.network.LiveFlow
+import com.trackferry.nativeapp.network.LiveSnapshot
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -26,6 +27,23 @@ class PlaybackFeedbackTest {
         assertFalse(single.canSkipFromBar())
         assertTrue(single.copy(queue = listOf(song, song.copy(id = "2"))).canSkipFromBar())
         assertTrue(single.copy(outputTargetId = "speaker").canSkipFromBar())
+    }
+
+    @Test fun pausedSongsCanMoveButBufferingOrForeignOnesCannot() {
+        val tv = OutputTarget("tv", "电视", "", OutputKind.Tv)
+        val speaker = OutputTarget("speaker", "音箱", "", OutputKind.XiaoAi)
+        val phone = tv.copy(id = "local", kind = OutputKind.Local)
+        val paused = PlaybackSnapshot(queue = listOf(song), remotePhase = "paused")
+        fun live(phase: String, ours: Boolean) =
+            LiveSnapshot(flows = listOf(LiveFlow(id = 1, deviceId = "speaker", phase = phase, ours = ours, trackId = 1)))
+        assertTrue(paused.canMoveFrom(phone, LiveSnapshot(), false))
+        assertTrue(paused.canMoveFrom(tv, LiveSnapshot(), false))
+        assertTrue(paused.canMoveFrom(speaker, live("paused", false), false))
+        assertTrue(paused.canMoveFrom(speaker, live("playing", true), false))
+        assertFalse(paused.canMoveFrom(speaker, live("playing", false), false))
+        assertFalse(paused.copy(isBuffering = true).canMoveFrom(phone, LiveSnapshot(), false))
+        assertFalse(paused.copy(remotePhase = "idle").canMoveFrom(tv, LiveSnapshot(), false))
+        assertFalse(PlaybackSnapshot().canMoveFrom(phone, LiveSnapshot(), false))
     }
 
     @Test fun errorsAndActionsStayLongerThanSuccess() {

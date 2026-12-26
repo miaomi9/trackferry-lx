@@ -180,6 +180,7 @@ internal object AdminApiHelper {
         path: String,
         body: JSONObject? = null,
         experience: Boolean = false,
+        session: com.trackferry.nativeapp.data.NetworkRepository.ListSession? = null,
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
         val cfg = app?.serverConfig?.value
             ?: return@withContext Result.failure(IllegalStateException("sandbox"))
@@ -188,6 +189,8 @@ internal object AdminApiHelper {
         if (base.isBlank()) return@withContext Result.failure(IllegalStateException("no_server"))
         val normalizedPath = if (path.startsWith("/")) path else "/$path"
         runCatching {
+            // 取到本次请求的地址和凭据后再核对，避免排队期间换了账号。
+            session?.checkCurrent()
             val builder = Request.Builder()
                 .url("$base$normalizedPath")
                 .header("X-Requested-With", "trackferry")

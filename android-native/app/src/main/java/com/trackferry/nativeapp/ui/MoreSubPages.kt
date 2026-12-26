@@ -3468,7 +3468,7 @@ internal class QualityWrites {
     }
 }
 
-private class SettingsExtraUiState {
+private class SettingsExtraUiState(val session: com.trackferry.nativeapp.data.NetworkRepository.ListSession?) {
     var confirmRotateHookId by mutableStateOf<String?>(null)
     var hookSecretBannerIsError by mutableStateOf(false)
     var feiniuNoticeIsError by mutableStateOf(false)
@@ -4001,7 +4001,9 @@ fun SettingsSubPage(
     var feiniuDiscovering by remember(libraryScope) { mutableStateOf(false) }
     var feiniuTracks by remember(libraryScope, liveMode) { mutableIntStateOf(cached?.feiniuTracks ?: defaultTrackCount) }
     var folderWhy by remember(libraryScope, liveMode) { mutableStateOf(cached?.folderWhy.orEmpty()) }
-    val extraUi = remember(libraryScope) { SettingsExtraUiState() }
+    val extraUi = remember(libraryScope, serverConfig.deviceToken, serverConfig.isSandboxMode) {
+        SettingsExtraUiState(app?.networkRepository?.ListSession())
+    }
     val qualityWrites = remember(libraryScope, currentMe.userId, canSettings) { QualityWrites() }
     var xiaomiLinkedAt by remember(libraryScope, liveMode) { mutableStateOf(cached?.xiaomiLinkedAt.orEmpty()) }
     var xiaomiTokenNote by remember(libraryScope, liveMode) { mutableStateOf(cached?.xiaomiTokenNote.orEmpty()) }
@@ -4367,10 +4369,10 @@ fun SettingsSubPage(
         listenSleepTo = v.sleepTo
     }
 
-    // 排队中的整份设置只能发给当初那台服务器
+    // 整轮写入沿用这组设置的登录会话，每笔发送前都核对。
     suspend fun putSettings(path: String, body: JSONObject): Result<JSONObject> =
         if (app?.serverConfig?.value?.let(::settingsScopeOf) != libraryScope) Result.failure(IllegalStateException("服务器已切换"))
-        else AdminApiHelper.requestJson(app, "PUT", path, body)
+        else AdminApiHelper.requestJson(app, "PUT", path, body, session = extraUi.session)
 
     suspend fun readListening() = extraUi.listeningWrites.load({ AdminApiHelper.requestJson(app, "GET", "/api/listening") }) { obj ->
         extraUi.clock = obj.optJSONObject("clock")
@@ -5501,7 +5503,7 @@ fun SettingsSubPage(
     LaunchedEffect(activeBaseUrl, serverConfig.isSandboxMode, serverConfig.deviceToken) {
         if (app != null) fundingData = FundingCache.prefetch(app)
     }
-    BackHandler(enabled = showPartnersPage) {
+    BackHandler(enabled = tabActive && showPartnersPage) {
         showPartnersPage = false
     }
 

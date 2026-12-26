@@ -4,6 +4,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.hasAnySibling
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isOn
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
@@ -40,6 +44,8 @@ class SettingsOfflineRecoveryTest {
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     private val pool = Executors.newCachedThreadPool()
     private val counts = ConcurrentHashMap<String, AtomicInteger>()
+    private val release = java.util.concurrent.CountDownLatch(1)
+    @Volatile private var user = 1
     @Volatile private var online = false
 
     private val watched = listOf("/api/listening", "/api/playing", "/api/comments/settings", "/api/acquire", "/api/library")
@@ -54,7 +60,7 @@ class SettingsOfflineRecoveryTest {
             var code = 200
             val body = when {
                 path == "/api/client/v1/me" ->
-                    """{"user":{"id":1,"name":"管理员","role":"admin"},"can":{"settings":true},"server_id":"fake"}"""
+                    """{"user":{"id":$user,"name":"管理员","role":"admin"},"can":{"settings":true},"server_id":"fake"}"""
                 path in watched && path != "/api/listening" -> {
                     counts.getOrPut(path) { AtomicInteger() }.incrementAndGet()
                     if (!online) {
@@ -66,6 +72,11 @@ class SettingsOfflineRecoveryTest {
                         "/api/acquire" -> """{"settings":{"place":"music"},"status":{}}"""
                         else -> """{"use":{"order":["feiniu"],"feiniu":true},"library":{"tracks":0}}"""
                     }
+                }
+                path == "/api/listening" && ex.requestMethod == "PUT" -> {
+                    counts.getOrPut("writes") { AtomicInteger() }.incrementAndGet()
+                    release.await(15, java.util.concurrent.TimeUnit.SECONDS)
+                    "{}"
                 }
                 path == "/api/listening" -> {
                     counts.getOrPut(path) { AtomicInteger() }.incrementAndGet()
@@ -89,20 +100,18 @@ class SettingsOfflineRecoveryTest {
 
     @After
     fun tearDown() {
+        release.countDown()
         server.stop(0)
         pool.shutdownNow()
     }
 
-    @Test
-    fun reconnectReadsOnlyUnreadItemsAndRouteSwitchDoesNotReread() {
-        val baseUrl = "http://127.0.0.1:" + server.address.port
+    private fun showListening(route: () -> RouteStatus) {
         val config = app.serverConfig.value
-        var route by mutableStateOf(RouteStatus(kind = RouteKind.Offline, serverId = "fake"))
         rule.setContent {
             TrackFerryTheme(preset = ThemePreset.Night) {
                 CompositionLocalProvider(LocalHazeState provides null, LocalGlassBlurEnabled provides false) {
                     SettingsSubPage(
-                        PerformanceTier.Low, config, route, emptyList(),
+                        PerformanceTier.Low, config, route(), emptyList(),
                         SandboxSimulationState(), 0, {}, {}, {}, {}, {}, {}, {},
                         startGroup = "speaker", onBack = {},
                     )
@@ -121,6 +130,32 @@ class SettingsOfflineRecoveryTest {
             rule.waitForIdle()
             rule.onAllNodesWithText("听音箱说的话").fetchSemanticsNodes().isNotEmpty()
         }
+    }
+
+    @Test
+    fun queuedSettingDoesNotFollowAnotherAccountOnTheSameServer() {
+        showListening { RouteStatus() }
+        val toggle = isToggleable() and hasAnySibling(hasText("听音箱说的话"))
+        rule.onAllNodes(toggle)[0].performClick()
+        rule.waitUntil(10_000) { count("writes") == 1 }
+        rule.onAllNodes(toggle)[0].performClick()
+        rule.runOnIdle {
+            user = 2
+            app.updateServerConfig(app.serverConfig.value.copy(deviceToken = "other"))
+            app.refreshCurrentMe()
+        }
+        rule.waitUntil(10_000) { rule.waitForIdle(); app.currentMe.value.userId == 2L }
+        release.countDown()
+        // 等到第二笔被拒绝、开关退回已确认值，或错误地发出了第二笔。
+        rule.waitUntil(10_000) { count("writes") > 1 || rule.onAllNodes(toggle and isOn()).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, count("writes"))
+    }
+
+    @Test
+    fun reconnectReadsOnlyUnreadItemsAndRouteSwitchDoesNotReread() {
+        val baseUrl = "http://127.0.0.1:" + server.address.port
+        var route by mutableStateOf(RouteStatus(kind = RouteKind.Offline, serverId = "fake"))
+        showListening { route }
         assertEquals("离线时已读到的听歌识别不该被算作未读", 1, count("/api/listening"))
 
         online = true

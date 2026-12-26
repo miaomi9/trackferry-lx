@@ -14,6 +14,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.Dialog
@@ -109,7 +111,14 @@ internal fun NeteaseLogin(app: TrackFerryApp?, close: () -> Unit, done: (JSONObj
                 })
             } else {
                 if (error != null || state == "expired") PwaButton("换一张", onClick = { round++ })
-                else if (url.isNotBlank()) LocalQr(url, "网易云登录二维码") else PlaybackSpinner()
+                else if (url.isNotBlank()) {
+                    LocalQr(url, "网易云登录二维码")
+                    val clipboard = LocalClipboard.current
+                    PwaButton("复制链接", kind = PwaBtnKind.Quiet, onClick = {
+                        val link = android.content.ClipData.newPlainText("网易云登录二维码", url)
+                        scope.launch { clipboard.setClipEntry(ClipEntry(link)) }
+                    })
+                } else PlaybackSpinner()
                 if (error == null) Text(when {
                     state == "expired" -> "二维码过期了"
                     state == "scanned" -> "扫到了，在手机上点确认"

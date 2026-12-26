@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.net.Uri
+import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.compose.ui.graphics.toArgb
 import androidx.media3.common.ForwardingPlayer
@@ -169,6 +170,13 @@ class TrackFerryPlaybackService : MediaLibraryService() {
         override fun pause() {
             app.mv.onPress(false)
             app.playbackController.pauseFromSession()
+        }
+
+        override fun stop() {
+            // 直接发来的停止命令也先交给 MV。还在加载时，停歌并记住不要自动起播。
+            if (app.mv.takeKey(KeyEvent.KEYCODE_MEDIA_STOP, down = true)) return
+            app.mv.onPress(false)
+            super.stop()
         }
 
         override fun setPlayWhenReady(playWhenReady: Boolean) {

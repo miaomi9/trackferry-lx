@@ -445,6 +445,8 @@ data class PlaybackSnapshot(
     val remoteQueueCount: Int = 0,
     val remoteQueueListName: String = "",
     val remotePhase: String = "",
+    /** 随机时每条在原列表里的序号，跟随队列快照一起保存。 */
+    val originalRanks: List<Int> = emptyList(),
 ) {
     val currentTrack: Track? get() = queue.getOrNull(currentIndex)
     val displayPositionMs: Long

@@ -39,7 +39,8 @@ internal class ListeningArchive(root: File, server: String, user: Long) {
     private var lastHistory: List<HeardTrack>? = null
 
     data class Snapshot(val queue: List<Track>, val index: Int, val positionMs: Long, val mode: PlayMode,
-        val quality: QualityTier, val playlist: String?, val recent: List<HeardTrack>)
+        val quality: QualityTier, val playlist: String?, val recent: List<HeardTrack>,
+        val originalRanks: List<Int> = emptyList())
 
     private fun isPersistable(track: Track): Boolean =
         track.id.isNotBlank() && !track.id.contains("://") && !track.id.startsWith("remote-")
@@ -78,31 +79,35 @@ internal class ListeningArchive(root: File, server: String, user: Long) {
             revision = ""
             return
         }
-        val persistable = if (state.queue.all(::isPersistable)) {
-            state.queue
-        } else {
-            state.queue.filter(::isPersistable)
-        }
-        val rawIdx = persistable.indexOfFirst { it.id == current.id }.takeIf { it >= 0 } ?: 0
-        val capped = if (persistable.size > ListRules.MAX_QUEUE) {
-            val start = (rawIdx - 30).coerceIn(0, persistable.size - ListRules.MAX_QUEUE)
-            persistable.subList(start, start + ListRules.MAX_QUEUE)
-        } else {
-            persistable
-        }
-        val saveIdx = capped.indexOfFirst { it.id == current.id }.coerceIn(0, capped.lastIndex)
-        val sameQueueRef = state.queue === lastQueue && capped.size == state.queue.size
-        val next = if (sameQueueRef && revision.isNotEmpty()) revision else UUID.randomUUID().toString()
+        // 队列没变时只写进度。序号跟歌曲一起写一次，旧版会忽略这个可选字段。
+        val next = if (state.queue === lastQueue) revision else UUID.randomUUID().toString()
+        var saveIdx = state.currentIndex
+        var whole = true
         if (next != revision) {
+            // 按下标过滤和截取，重复的歌曲也能保留选中的那一条。
+            val filtered = if (state.queue.all(::isPersistable)) null
+                else state.queue.indices.filter { isPersistable(state.queue[it]) }
+            val size = filtered?.size ?: state.queue.size
+            val rawIdx = filtered?.indexOf(state.currentIndex) ?: state.currentIndex
+            val start = (rawIdx - 30).coerceIn(0, (size - ListRules.MAX_QUEUE).coerceAtLeast(0))
+            saveIdx = rawIdx - start
             val tracks = JSONArray()
-            capped.forEach { tracks.put(encode(it)) }
+            val ranks = if (state.originalRanks.isEmpty()) null else JSONArray()
+            for (at in start until minOf(size, start + ListRules.MAX_QUEUE)) {
+                val i = filtered?.get(at) ?: at
+                tracks.put(encode(state.queue[i]))
+                ranks?.put(state.originalRanks[i])
+            }
+            // 旧版要求顶层是歌曲数组。借首条存整列序号，免得每首重复写字段名。
+            if (ranks != null) tracks.getJSONObject(0).put("ranks", ranks)
+            whole = tracks.length() == state.queue.size
             write(File(directory, "$next.json"), tracks.toString())
         }
         write(position, JSONObject().put("schema_version", 1).put("revision", next)
             .put("id", current.id).put("index", saveIdx).put("position_ms", positionMs.coerceAtLeast(0L))
             .put("mode", state.playMode.name).put("quality", state.qualityTier.name).put("playlist", playlist).toString())
         if (revision.isNotEmpty() && next != revision) File(directory, "$revision.json").delete()
-        lastQueue = if (capped.size == state.queue.size) state.queue else capped
+        lastQueue = if (whole) state.queue else null
         revision = next
     }
 
@@ -136,13 +141,16 @@ internal class ListeningArchive(root: File, server: String, user: Long) {
         val tracks = JSONArray(File(directory, "$key.json").readText())
         require(tracks.length() in 1..ListRules.MAX_QUEUE)
         val queue = List(tracks.length()) { decode(tracks.getJSONObject(it)) }
+        val ranks = tracks.getJSONObject(0).optJSONArray("ranks")?.takeIf { it.length() == queue.size }
+            ?.let { order -> List(queue.size) { order.optInt(it, -1) } }
+            ?.takeIf { values -> values.all { it >= 0 } }.orEmpty()
         val index = saved.getInt("index")
         require(queue.getOrNull(index)?.id == saved.getString("id"))
         revision = key
         lastQueue = queue
         return Snapshot(queue, index, saved.getLong("position_ms").coerceIn(0, queue[index].durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE),
             PlayMode.valueOf(saved.getString("mode")), QualityTier.valueOf(saved.getString("quality")),
-            saved.optString("playlist").ifBlank { null }, recent)
+            saved.optString("playlist").ifBlank { null }, recent, ranks)
     }
 }
 
@@ -206,7 +214,7 @@ internal class ListeningSession(private val root: File, private val controller: 
         restored.onSuccess { saved ->
             _recent.value = saved.recent
             if (store.state.value.currentTrack == null && saved.queue.isNotEmpty()) {
-                store.setQueue(saved.queue, saved.index, false)
+                store.setQueue(saved.queue, saved.index, false, saved.originalRanks)
                 store.setPlayMode(saved.mode)
                 store.setQualityTier(saved.quality)
                 store.reconcileClock(saved.positionMs, isPlaying = false)

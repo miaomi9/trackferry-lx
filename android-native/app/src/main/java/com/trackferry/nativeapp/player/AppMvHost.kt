@@ -17,6 +17,7 @@ internal class AppMvHost(private val app: TrackFerryApp) : MvHost {
     private val live get() = !app.serverConfig.value.isSandboxMode && token.isNotBlank()
 
     override val ability: MvAbility = SystemMvAbility
+    override val identityPending: Boolean get() = live && app.currentMe.value.userId == 0L
     override val canAdmin: Boolean get() = live && app.currentMe.value.canSettings
 
     override val deck = object : MvDeck {

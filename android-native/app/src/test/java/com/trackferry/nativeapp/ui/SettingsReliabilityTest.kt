@@ -1,5 +1,8 @@
 package com.trackferry.nativeapp.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -384,6 +387,56 @@ class SettingsReliabilityTest {
         assertEquals(1024, limit)
         rollbackIfCurrent(listOf("a", "b"), listOf("b", "a")) { error("顺序已变") }
         rollbackIfCurrent(false, true) { error("开关已变") }
+    }
+
+    @Test
+    fun lifecycleStopsOnlyCastingAndSwitchingTabsStopsItToo() {
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            override val lifecycle = androidx.lifecycle.LifecycleRegistry.createUnsafe(this)
+        }
+        var active by mutableStateOf(true)
+        var seenActive = false
+        var polls = 0
+        var polling = false
+        rule.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) {
+                KeepAliveTabSlot(active = active, animateInitialMount = false) {
+                    seenActive = LocalTabActive.current
+                    CastPolling(true, null, false) {
+                        polls++
+                        polling = true
+                        try { kotlinx.coroutines.awaitCancellation() } finally { polling = false }
+                    }
+                }
+            }
+        }
+        fun move(state: androidx.lifecycle.Lifecycle.State) {
+            rule.runOnIdle { owner.lifecycle.currentState = state }
+            rule.waitForIdle()
+        }
+        move(androidx.lifecycle.Lifecycle.State.STARTED)
+        assertTrue(polling)
+        move(androidx.lifecycle.Lifecycle.State.CREATED)
+        assertTrue(seenActive)
+        assertFalse(polling)
+        move(androidx.lifecycle.Lifecycle.State.STARTED)
+        assertEquals(2, polls)
+        active = false
+        rule.waitForIdle()
+        assertFalse(seenActive)
+        assertFalse(polling)
+    }
+
+    @Test
+    fun failedQualityWriteKeepsSelectionAndCanRetry() = kotlinx.coroutines.runBlocking {
+        val writes = QualityWrites()
+        var mp3 = false
+        writes.save("cast", { Result.failure(Exception("failed")) }) { mp3 = true }
+        assertFalse(mp3)
+        assertEquals("failed", writes.error)
+        writes.save("cast", { Result.success(JSONObject()) }) { mp3 = true }
+        assertTrue(mp3)
+        assertNull(writes.error)
     }
 
     private fun speaker(id: String, mode: String, inAccount: Boolean) = SpeakerDeviceState(

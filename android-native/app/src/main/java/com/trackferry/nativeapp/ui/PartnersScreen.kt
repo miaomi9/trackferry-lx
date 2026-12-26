@@ -71,6 +71,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1675,7 +1676,7 @@ private fun PartnerAvatarFace(
     val context = LocalContext.current
     val app = context.applicationContext as? TrackFerryApp
     val baseUrl = app?.activeBaseUrl().orEmpty()
-    val token = app?.serverConfig?.value?.deviceToken.orEmpty()
+    val token = app?.serverConfig?.collectAsState()?.value?.deviceToken.orEmpty()
     val resolvedUrl = remember(avatar, baseUrl) { resolvePartnerAvatarUrl(avatar, baseUrl) }
     var retryTick by remember(resolvedUrl) { mutableStateOf(0) }
     var loadFailed by remember(resolvedUrl) { mutableStateOf(false) }

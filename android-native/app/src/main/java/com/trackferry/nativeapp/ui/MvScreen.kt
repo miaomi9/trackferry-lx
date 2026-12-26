@@ -137,6 +137,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -298,6 +299,7 @@ internal fun MvHostLayer(
     onFitCoverChange: (Boolean) -> Unit = {},
     inPictureInPicture: Boolean = false,
     onEnterPictureInPicture: ((aspectRatio: Float, sourceRect: Rect?) -> Boolean)? = null,
+    onUpdatePictureInPictureRatio: ((aspectRatio: Float) -> Unit)? = null,
 ) {
     val show by mv.show.collectAsState()
     val context = LocalContext.current
@@ -351,6 +353,7 @@ internal fun MvHostLayer(
                 onFitCoverChange = onFitCoverChange,
                 inPictureInPicture = inPictureInPicture,
                 onEnterPictureInPicture = onEnterPictureInPicture,
+                onUpdatePictureInPictureRatio = onUpdatePictureInPictureRatio,
             )
         }
     }
@@ -392,6 +395,7 @@ private fun MvScreen(
     onFitCoverChange: (Boolean) -> Unit,
     inPictureInPicture: Boolean,
     onEnterPictureInPicture: ((aspectRatio: Float, sourceRect: Rect?) -> Boolean)?,
+    onUpdatePictureInPictureRatio: ((aspectRatio: Float) -> Unit)?,
 ) {
     val view = LocalView.current
     val context = LocalContext.current
@@ -420,11 +424,12 @@ private fun MvScreen(
     var frameSourceRect by remember { mutableStateOf<Rect?>(null) }
 
     val item = s.item
-    val ratio = when {
+    val knownRatio = when {
         s.ratio > 0f -> s.ratio
         item != null && item.width > 0 && item.height > 0 -> item.width.toFloat() / item.height
-        else -> 16f / 9f
+        else -> null
     }
+    val ratio = knownRatio ?: (16f / 9f)
     val tall = ratio <= 1f
     val on = s.phase == MvPhase.ON || s.phase == MvPhase.OPENING || s.phase == MvPhase.HUSHING
     val comments = talkState.items
@@ -456,6 +461,13 @@ private fun MvScreen(
         if (tipSeq <= 0) return@LaunchedEffect
         delay(MV_TIP_MS)
         tipText = null
+    }
+    // 未拿到尺寸先进入小窗时，解码就绪或切视频拿到真实尺寸后立刻更新小窗比例
+    LaunchedEffect(inPictureInPicture, knownRatio) {
+        val real = knownRatio ?: return@LaunchedEffect
+        if (!inPictureInPicture) return@LaunchedEffect
+        onUpdatePictureInPictureRatio?.invoke(real)
+            ?: (activity as? MainActivity)?.updateMvPictureInPictureAspectRatio(real)
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -1913,6 +1925,23 @@ private fun MvWideDeck(
     } else {
         DesignTokens.Layout.trackCoverSizeDp
     }
+    val playBtnWidth = if (compactMain) DesignTokens.Layout.flowSpeakerDp else DesignTokens.Layout.announceRowDp
+    val tenBtnWidth = if (compactMain) DesignTokens.Layout.chipHeightDp else DesignTokens.Layout.trackCoverSizeDp
+    val rightStartPad = if (narrowWide) DesignTokens.Layout.spaceMdDp else DesignTokens.Layout.spaceXlDp
+    val availWidthDp = (minOf(screenWidthDp, maxWideBar.value) - startPad.value - endPad.value).coerceAtLeast(0f)
+    val slots = resolveWideDeckSlots(
+        availWidthDp = availWidthDp,
+        equalSides = !narrowWide,
+        on = on,
+        playBtnDp = playBtnWidth.value,
+        tenBtnDp = tenBtnWidth.value,
+        mainGapDp = mainGap.value,
+        actBtnDp = actBtnWidth.value,
+        rightGapDp = rightStartPad.value,
+        wantSwap = showSwap,
+        wantPip = canPip,
+        wantFit = phoneWide,
+    )
     val wideShadow = remember(density) {
         Shadow(
             color = Color.Black.copy(alpha = 0.45f),
@@ -1952,75 +1981,85 @@ private fun MvWideDeck(
                 .height(row2Height),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 左：44dp（矮屏 38dp）封面 + 歌名歌手
-            Row(
-                modifier = Modifier.weight(1f).padding(end = DesignTokens.Layout.spaceXlDp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXlDp),
-            ) {
-                if (showCover) {
-                    CoverArtwork(
-                        artwork = s.track.artwork,
-                        size = coverSize,
-                        cornerRadius = DesignTokens.Layout.playerCoverRadiusDp,
-                        coverUrl = s.track.coverUrl,
-                    )
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = s.track.title,
-                        color = palette.inkBright,
-                        style = TextStyle(
-                            fontSize = DesignTokens.TypeSize.pickTitle,
-                            lineHeight = DesignTokens.TypeSize.pickTitleLineHeight,
-                            fontWeight = FontWeight.SemiBold,
-                            shadow = wideShadow,
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                    val sharp = s.item?.let { MvRules.sharpness(it.width, it.height) }.orEmpty()
-                    Text(
-                        text = listOf(s.track.artist, "MV $sharp".trim()).filter { it.isNotBlank() }.joinToString(" · "),
-                        color = palette.ink2,
-                        style = TextStyle(
-                            fontSize = DesignTokens.TypeSize.caption,
-                            lineHeight = DesignTokens.TypeSize.captionLineHeight,
-                            shadow = wideShadow,
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            // 左：44dp（矮屏 38dp）封面 + 歌名歌手；极窄横屏优先让位给播放和退出按钮
+            if (slots.showMeta) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = DesignTokens.Layout.spaceXlDp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXlDp),
+                ) {
+                    if (showCover) {
+                        CoverArtwork(
+                            artwork = s.track.artwork,
+                            size = coverSize,
+                            cornerRadius = DesignTokens.Layout.playerCoverRadiusDp,
+                            coverUrl = s.track.coverUrl,
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = s.track.title,
+                            color = palette.inkBright,
+                            style = TextStyle(
+                                fontSize = DesignTokens.TypeSize.pickTitle,
+                                lineHeight = DesignTokens.TypeSize.pickTitleLineHeight,
+                                fontWeight = FontWeight.SemiBold,
+                                shadow = wideShadow,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                        val sharp = s.item?.let { MvRules.sharpness(it.width, it.height) }.orEmpty()
+                        Text(
+                            text = listOf(s.track.artist, "MV $sharp".trim()).filter { it.isNotBlank() }.joinToString(" · "),
+                            color = palette.ink2,
+                            style = TextStyle(
+                                fontSize = DesignTokens.TypeSize.caption,
+                                lineHeight = DesignTokens.TypeSize.captionLineHeight,
+                                shadow = wideShadow,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
-            // 中：退 10 秒、主播放键、进 10 秒（宽屏正中对齐，窄屏紧凑防挤出）
+            // 中：退 10 秒、主播放键、进 10 秒（宽屏正中对齐，极窄横屏至少保留播放键）
             if (on) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(mainGap),
                     modifier = Modifier.testTag("mv.mainControls"),
                 ) {
-                    MvTenButton("后退 10 秒", BACK_TEN_PATH, act { mv.jump(-TEN_MS) }, compact = compactMain)
+                    if (slots.showTen) {
+                        MvTenButton("后退 10 秒", BACK_TEN_PATH, act { mv.jump(-TEN_MS) }, compact = compactMain)
+                    }
                     MvPlayMainButton(
                         playing = s.playing,
                         compact = compactMain,
                         onClick = act { mv.toggle() },
                     )
-                    MvTenButton("前进 10 秒", AHEAD_TEN_PATH, act { mv.jump(TEN_MS) }, compact = compactMain)
+                    if (slots.showTen) {
+                        MvTenButton("前进 10 秒", AHEAD_TEN_PATH, act { mv.jump(TEN_MS) }, compact = compactMain)
+                    }
                 }
             }
 
-            // 右：热评、换一个/更换 MV、小窗、完整/铺满、退出横屏/退出全屏/全屏
+            if (!slots.showMeta) {
+                Spacer(Modifier.weight(1f))
+            }
+
+            // 右：热评、换一个/更换 MV、小窗、完整/铺满、退出横屏/退出全屏/全屏（空间不足时优先保留最右侧退出/全屏）
             Row(
                 modifier = Modifier
-                    .then(if (narrowWide) Modifier else Modifier.weight(1f))
-                    .padding(start = if (narrowWide) DesignTokens.Layout.spaceMdDp else DesignTokens.Layout.spaceXlDp),
+                    .then(if (narrowWide || !slots.showMeta) Modifier else Modifier.weight(1f))
+                    .padding(start = rightStartPad),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.End,
             ) {
-                if (on) {
+                if (on && slots.showComments) {
                     val ready = talkState.status == TalkLoadStatus.Ready
                     val talkLoading = talkState.status == TalkLoadStatus.Loading
                     val talkFailed = talkState.status == TalkLoadStatus.Failed
@@ -2052,7 +2091,7 @@ private fun MvWideDeck(
                         TfVectorIcon(icon = TfIcon.Comment, tint = tint, size = DesignTokens.Layout.space4xlDp)
                     }
                 }
-                if (showSwap) {
+                if (slots.showSwap) {
                     MvIconButton(
                         label = swapLabel,
                         onClick = onSwap,
@@ -2062,7 +2101,7 @@ private fun MvWideDeck(
                         SvgPathIcon(SWAP_PATH, palette.ink2, size = DesignTokens.Layout.space4xlDp)
                     }
                 }
-                if (on && canPip) {
+                if (on && slots.showPip) {
                     MvIconButton(
                         label = "小窗播放",
                         onClick = onPip,
@@ -2072,7 +2111,7 @@ private fun MvWideDeck(
                         SvgPathIcon(PIP_PATH, palette.ink2, size = DesignTokens.Layout.space4xlDp)
                     }
                 }
-                if (on && phoneWide) {
+                if (on && slots.showFit) {
                     val fitLabel = if (cropped) "完整画面" else "铺满画面"
                     MvIconButton(
                         label = fitLabel,
@@ -2098,6 +2137,67 @@ private fun MvWideDeck(
             }
         }
     }
+}
+
+internal data class WideDeckSlots(
+    val showMeta: Boolean,
+    val showTen: Boolean,
+    val showComments: Boolean,
+    val showSwap: Boolean,
+    val showPip: Boolean,
+    val showFit: Boolean,
+)
+
+/** 横屏底栏空间不够时按优先级裁剪：始终保留播放键和最右侧退出/全屏键。 */
+internal fun resolveWideDeckSlots(
+    availWidthDp: Float,
+    equalSides: Boolean,
+    on: Boolean,
+    playBtnDp: Float,
+    tenBtnDp: Float,
+    mainGapDp: Float,
+    actBtnDp: Float,
+    rightGapDp: Float,
+    wantSwap: Boolean,
+    wantPip: Boolean,
+    wantFit: Boolean,
+): WideDeckSlots {
+    if (!on) {
+        return WideDeckSlots(
+            showMeta = true,
+            showTen = false,
+            showComments = false,
+            showSwap = wantSwap,
+            showPip = false,
+            showFit = false,
+        )
+    }
+    var left = availWidthDp - playBtnDp - actBtnDp - rightGapDp
+    fun take(need: Float, want: Boolean = true): Boolean {
+        if (!want || left < need) return false
+        left -= need
+        return true
+    }
+    val showTen = take((tenBtnDp + mainGapDp) * 2f)
+    // 左右都有 weight(1f) 时，中间播放区之外的空间只能分到一半。
+    // 等分连退出键都放不下时，和极窄横屏一样让出左侧。
+    val reserved = actBtnDp + rightGapDp
+    val side = (left + reserved) / 2f
+    val split = equalSides && side >= maxOf(88f, reserved)
+    if (split) left = side - reserved
+    val showFit = take(actBtnDp, wantFit)
+    val showPip = take(actBtnDp, wantPip)
+    val showSwap = take(actBtnDp, wantSwap)
+    val showComments = take(actBtnDp)
+    val showMeta = if (equalSides) split else left >= 88f
+    return WideDeckSlots(
+        showMeta = showMeta,
+        showTen = showTen,
+        showComments = showComments,
+        showSwap = showSwap,
+        showPip = showPip,
+        showFit = showFit,
+    )
 }
 
 /** 横屏热评开关：就绪且开着时亮字加底部短光条，不用底块；未就绪或暂无热评时降透明。 */
@@ -2538,28 +2638,28 @@ private fun MvSkyReflection(
                 val midStart = (1f - midFrac).coerceIn(0f, 1f)
                 val softAt = (1f - softFrac).coerceIn(midStart, 1f)
                 val solidAt = (1f - overlapFrac).coerceIn(softAt, 1f)
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0.00f to Color.Transparent,
+                        midStart to Color.Black.copy(alpha = deep),
+                        softAt to Color.Black.copy(alpha = deep),
+                        solidAt to Color.Black,
+                        1.00f to Color.Black,
+                    ),
+                    blendMode = BlendMode.DstIn,
+                )
+                if (featherSides && size.width > 1f) {
+                    val edgeFrac = maxOf(0.22f, sideFeatherDp.toPx() / size.width).coerceAtMost(0.35f)
                     drawRect(
-                        brush = Brush.verticalGradient(
+                        brush = Brush.horizontalGradient(
                             0.00f to Color.Transparent,
-                            midStart to Color.Black.copy(alpha = deep),
-                            softAt to Color.Black.copy(alpha = deep),
-                            solidAt to Color.Black,
-                            1.00f to Color.Black,
+                            edgeFrac to Color.Black,
+                            1f - edgeFrac to Color.Black,
+                            1.00f to Color.Transparent,
                         ),
                         blendMode = BlendMode.DstIn,
                     )
-                    if (featherSides && size.width > 1f) {
-                        val edgeFrac = maxOf(0.22f, sideFeatherDp.toPx() / size.width).coerceAtMost(0.35f)
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                0.00f to Color.Transparent,
-                                edgeFrac to Color.Black,
-                                1f - edgeFrac to Color.Black,
-                                1.00f to Color.Transparent,
-                            ),
-                            blendMode = BlendMode.DstIn,
-                        )
-                    }
+                }
             },
     ) {
         Box(
@@ -2731,8 +2831,42 @@ private fun captureLowResSurface(surfaceView: SurfaceView, handler: Handler, onR
 }
 
 /**
- * 视频容器：完整画面时 1:1 填满精确宽高比的画框；铺满裁剪（object-fit: cover）时等比放大 SurfaceView 并居中裁切，
- * 避免任何拉伸变形，且切换铺满或旋转时始终复用同一个 SurfaceView。
+ * 计算视频画面在容器内的真实绘制矩形：
+ * - [cropped] 为 true 时等比放大并居中裁切（object-fit: cover）；
+ * - [cropped] 为 false 时始终按真实比例居中适配（object-fit: contain），容器比例与视频不一致时留黑边，绝不拉伸变形。
+ */
+internal fun mvVideoFitRect(containerW: Int, containerH: Int, videoRatio: Float, cropped: Boolean): IntRect {
+    val w = containerW.coerceAtLeast(1)
+    val h = containerH.coerceAtLeast(1)
+    val safeRatio = if (videoRatio.isFinite() && videoRatio > 0.1f) videoRatio else 16f / 9f
+    val viewRatio = w.toFloat() / h
+    val cw: Int
+    val ch: Int
+    if (cropped) {
+        if (viewRatio > safeRatio) {
+            cw = w
+            ch = (w / safeRatio).roundToInt().coerceAtLeast(h)
+        } else {
+            ch = h
+            cw = (h * safeRatio).roundToInt().coerceAtLeast(w)
+        }
+    } else {
+        if (viewRatio > safeRatio) {
+            ch = h
+            cw = (h * safeRatio).roundToInt().coerceIn(1, w)
+        } else {
+            cw = w
+            ch = (w / safeRatio).roundToInt().coerceIn(1, h)
+        }
+    }
+    val l = (w - cw) / 2
+    val t = (h - ch) / 2
+    return IntRect(l, t, l + cw, t + ch)
+}
+
+/**
+ * 视频容器：完整画面时始终按真实宽高比居中（容器比例不一致时留黑边，小窗绝不拉伸变形）；
+ * 铺满裁剪（object-fit: cover）时等比放大 SurfaceView 并居中裁切，切换铺满或旋转时始终复用同一个 SurfaceView。
  */
 private class MvVideoSurfaceContainer(context: Context) : FrameLayout(context) {
     val surfaceView: SurfaceView = SurfaceView(context)
@@ -2746,7 +2880,7 @@ private class MvVideoSurfaceContainer(context: Context) : FrameLayout(context) {
     }
 
     fun updateScale(ratio: Float, crop: Boolean) {
-        val safe = if (ratio > 0.1f) ratio else 16f / 9f
+        val safe = if (ratio.isFinite() && ratio > 0.1f) ratio else 16f / 9f
         if (abs(safe - videoRatio) < 0.001f && crop == cropped) return
         videoRatio = safe
         cropped = crop
@@ -2754,25 +2888,8 @@ private class MvVideoSurfaceContainer(context: Context) : FrameLayout(context) {
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        val w = (right - left).coerceAtLeast(1)
-        val h = (bottom - top).coerceAtLeast(1)
-        if (!cropped) {
-            surfaceView.layout(0, 0, w, h)
-            return
-        }
-        val viewRatio = w.toFloat() / h
-        val cw: Int
-        val ch: Int
-        if (viewRatio > videoRatio) {
-            cw = w
-            ch = (w / videoRatio).roundToInt().coerceAtLeast(h)
-        } else {
-            ch = h
-            cw = (h * videoRatio).roundToInt().coerceAtLeast(w)
-        }
-        val l = (w - cw) / 2
-        val t = (h - ch) / 2
-        surfaceView.layout(l, t, l + cw, t + ch)
+        val rect = mvVideoFitRect(right - left, bottom - top, videoRatio, cropped)
+        surfaceView.layout(rect.left, rect.top, rect.right, rect.bottom)
     }
 }
 
@@ -2793,29 +2910,15 @@ private fun MvFrame(
 
     if (on) {
         if (previewFrame != null) {
-            if (cropped) {
-                val safeRatio = if (ratio > 0.1f) ratio else 16f / 9f
-                Layout(
-                    content = { Box(Modifier.fillMaxSize()) { previewFrame() } },
-                    modifier = Modifier.fillMaxSize().clipToBounds(),
-                ) { measurables, c ->
-                    val w = c.maxWidth.coerceAtLeast(1)
-                    val h = c.maxHeight.coerceAtLeast(1)
-                    val viewRatio = w.toFloat() / h
-                    val cw: Int
-                    val ch: Int
-                    if (viewRatio > safeRatio) {
-                        cw = w
-                        ch = (w / safeRatio).roundToInt().coerceAtLeast(h)
-                    } else {
-                        ch = h
-                        cw = (h * safeRatio).roundToInt().coerceAtLeast(w)
-                    }
-                    val p = measurables.first().measure(Constraints.fixed(cw, ch))
-                    layout(w, h) { p.place((w - cw) / 2, (h - ch) / 2) }
-                }
-            } else {
-                Box(Modifier.fillMaxSize()) { previewFrame() }
+            Layout(
+                content = { Box(Modifier.fillMaxSize().testTag("mv.video.surface")) { previewFrame() } },
+                modifier = Modifier.fillMaxSize().clipToBounds(),
+            ) { measurables, c ->
+                val w = c.maxWidth.coerceAtLeast(1)
+                val h = c.maxHeight.coerceAtLeast(1)
+                val rect = mvVideoFitRect(w, h, ratio, cropped)
+                val p = measurables.first().measure(Constraints.fixed(rect.width, rect.height))
+                layout(w, h) { p.place(rect.left, rect.top) }
             }
         } else {
             AndroidView(

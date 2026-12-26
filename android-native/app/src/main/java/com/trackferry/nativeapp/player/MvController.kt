@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -97,6 +98,7 @@ interface MvHost {
     val ability: MvAbility
     /** 当前登录身份是否为全功能管理员（可用于探测服务端 MV 管理能力）。 */
     val canAdmin: Boolean get() = false
+    val identityPending: Boolean get() = false
     /** 哪些歌有 MV；和 [etag] 一样时给 null，读不到时抛出。旧服务端没有接口，给空清单。 */
     suspend fun list(etag: String): MvList?
     suspend fun list(
@@ -131,12 +133,22 @@ class MvController(
 ) {
     private enum class How { BACK, /** 看完了 */ END, /** 声音让给了别处 */ AWAY }
 
+    data class MvFolderSnapshot(
+        val scanning: Boolean,
+        val videos: Int,
+        val payload: Any? = null,
+    )
+
     private val _owned = MutableStateFlow<Set<Long>>(emptySet())
     val owned: StateFlow<Set<Long>> = _owned.asStateFlow()
     private val _anyVideo = MutableStateFlow(false)
     val anyVideo: StateFlow<Boolean> = _anyVideo.asStateFlow()
     private val _adminSupported = MutableStateFlow(false)
     val adminSupported: StateFlow<Boolean> = _adminSupported.asStateFlow()
+    private val _folderScanPayload = MutableStateFlow<Any?>(null)
+    val folderScanPayload: StateFlow<Any?> = _folderScanPayload.asStateFlow()
+    private val _folderScanError = MutableStateFlow<String?>(null)
+    val folderScanError: StateFlow<String?> = _folderScanError.asStateFlow()
     private val _show = MutableStateFlow<MvShow?>(null)
     val show: StateFlow<MvShow?> = _show.asStateFlow()
     private val _clock = MutableStateFlow(MvClock())
@@ -149,6 +161,10 @@ class MvController(
     private var account = 0
     private var listing: Job? = null
     private var listAgain = false
+    private var folderWatch: Job? = null
+    private var folderWatchGen = 0
+    private var folderSave: Job? = null
+    private var resumeFolderScan: (() -> Unit)? = null
 
     private var visible = true
     private var leave: MvLeave? = null
@@ -216,9 +232,115 @@ class MvController(
         }
     }
 
+    /** 每次打开卡片都重新读。若在上次保存途中回来，等 PUT 结束再读。 */
+    internal suspend fun readFolders(fetch: suspend () -> MvFolderSnapshot): Boolean {
+        folderSave?.join()
+        val gen = folderWatchGen
+        if (!host.canAdmin) return false
+        val now = fetch()
+        if (gen != folderWatchGen || !host.canAdmin) return false
+        trackFolderScan(now, fetch = fetch)
+        return true
+    }
+
+    /** PUT 和启动扫描属于同一次操作，关闭抽屉只取消等待结果的界面。 */
+    internal suspend fun saveFolders(save: suspend () -> MvFolderSnapshot, fetch: suspend () -> MvFolderSnapshot): MvFolderSnapshot {
+        check(host.canAdmin && folderSave?.isActive != true) { "暂时不能保存 MV 文件夹" }
+        val task = scope.async {
+            runCatching {
+                val now = save()
+                coroutineContext.ensureActive()
+                trackFolderScan(now, saved = true, fetch = fetch)
+                now
+            }
+        }
+        folderSave = task
+        return task.await().getOrThrow()
+    }
+
+    /** 离开设置页继续跟踪，应用不可见时暂停，回来立即补读。 */
+    fun trackFolderScan(
+        initial: MvFolderSnapshot,
+        saved: Boolean = false,
+        waitsMs: LongArray = MV_FOLDER_SCAN_WAITS,
+        fetch: suspend () -> MvFolderSnapshot,
+    ) {
+        if (!host.canAdmin && !host.identityPending) return stopFolderScan()
+        val wasWatching = resumeFolderScan != null
+        val gen = ++folderWatchGen
+        folderWatch?.cancel()
+        resumeFolderScan = null
+        _folderScanError.value = null
+        _folderScanPayload.value = initial.payload
+        if (visible && (saved || wasWatching && !initial.scanning)) refresh()
+        if (!initial.scanning) return
+
+        var prevVideos = initial.videos
+        fun start(immediate: Boolean) {
+            if (!visible || host.identityPending) return
+            folderWatch?.cancel()
+            folderWatch = scope.launch {
+                var step = 0
+                var failures = 0
+                var first = immediate
+                while (visible && gen == folderWatchGen) {
+                    if (!first) delay(waitsMs[minOf(step++, waitsMs.lastIndex)])
+                    first = false
+                    if (!canPollFolders()) return@launch
+                    val now = try {
+                        fetch()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        coroutineContext.ensureActive()
+                        if (!canPollFolders()) return@launch
+                        if (++failures < 3) continue
+                        _folderScanError.value = e.message ?: "暂时读不到 MV 文件夹。"
+                        return@launch
+                    }
+                    coroutineContext.ensureActive()
+                    if (!canPollFolders()) return@launch
+                    failures = 0
+                    _folderScanError.value = null
+                    _folderScanPayload.value = now.payload
+                    if (!now.scanning || now.videos != prevVideos) refresh()
+                    prevVideos = now.videos
+                    if (!now.scanning) {
+                        resumeFolderScan = null
+                        return@launch
+                    }
+                }
+            }
+        }
+        resumeFolderScan = { start(true) }
+        start(false)
+    }
+
+    private fun canPollFolders(): Boolean {
+        if (host.canAdmin) return true
+        if (!host.identityPending) stopFolderScan()
+        return false
+    }
+
+    internal fun retryFolderScan() {
+        resumeFolderScan?.invoke()
+    }
+
+    internal fun stopFolderScan() {
+        folderWatchGen++
+        folderSave?.cancel()
+        folderSave = null
+        resumeFolderScan = null
+        folderWatch?.cancel()
+        folderWatch = null
+        _folderScanPayload.value = null
+        _folderScanError.value = null
+    }
+
     /** 换了账号或服务端。 */
     fun reset() {
         account++
+        stopFolderScan()
         listing?.cancel()
         listing = null
         etag = ""
@@ -470,7 +592,11 @@ class MvController(
 
     /** 退到后台或锁屏就停下，不转成只放声音，按键交给歌；回来以后由用户自己接着放。 */
     fun setVisible(value: Boolean) {
+        val changed = visible != value
         visible = value
+        if (changed) {
+            if (value) retryFolderScan() else folderWatch?.cancel()
+        }
         watch()
         if (value) {
             player?.setSession(true)
@@ -616,6 +742,7 @@ class MvController(
     private companion object {
         const val TICK_MS = 250L
         const val MV_ADMIN_RECHECK_MS = 5 * 60_000L
+        val MV_FOLDER_SCAN_WAITS = longArrayOf(1_000L, 1_000L, 1_500L, 2_000L, 3_000L, 5_000L)
         const val OFFLINE = "连不上 TrackFerry，MV 停在这里了。"
     }
 }

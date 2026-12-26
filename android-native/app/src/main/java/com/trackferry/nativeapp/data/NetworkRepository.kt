@@ -81,6 +81,7 @@ class NetworkRepository(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val isOnWifiProvider: () -> Boolean = { true },
     private val audioCacheManagerProvider: () -> AudioCacheManager? = { null },
+    private val canSettingsProvider: () -> Boolean = { true },
 ) : TrackFerryRepository {
 
     constructor(
@@ -93,6 +94,7 @@ class NetworkRepository(
         scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         isOnWifiProvider: () -> Boolean = { true },
         audioCacheManagerProvider: () -> AudioCacheManager? = { null },
+        canSettingsProvider: () -> Boolean = { true },
     ) : this(
         filesDir = context.filesDir,
         apiService = apiService,
@@ -103,6 +105,7 @@ class NetworkRepository(
         scope = scope,
         isOnWifiProvider = isOnWifiProvider,
         audioCacheManagerProvider = audioCacheManagerProvider,
+        canSettingsProvider = canSettingsProvider,
     )
 
     private val mirrorFile: File get() = File(filesDir, "library_mirror.json")
@@ -411,6 +414,7 @@ class NetworkRepository(
 
     @Volatile private var homeAllowed = true
     val canUseHomeControl get() = homeAllowed
+    internal val isOffline get() = routeStatusProvider().kind == RouteKind.Offline
     private val homeGeneration = AtomicLong()
     val liveClient = LiveEventClient(scope = scope) { if (homeAllowed) resolveConnection() else null }
     val liveState: StateFlow<LiveSnapshot> = liveClient.state
@@ -937,6 +941,7 @@ class NetworkRepository(
         }
 
     override suspend fun followNeteasePlaylist(linkOrId: String?, liked: Boolean): Result<NeteasePlaylist> {
+        if (!canSettingsProvider()) return Result.failure(IllegalStateException("只有管理员可以添加网易云歌单"))
         val key = if (liked) "liked" else linkOrId?.trim().orEmpty()
         if (key.isEmpty()) return Result.failure(IllegalArgumentException("请输入网易云歌单的分享链接或 ID"))
         val snap = _library.value
@@ -970,6 +975,7 @@ class NetworkRepository(
     }
 
     override suspend fun syncNeteasePlaylist(id: String): Result<Unit> {
+        if (!canSettingsProvider()) return Result.failure(IllegalStateException("只有管理员可以刷新网易云歌单"))
         val result = confirmedWrite("POST", "/api/lists/${encodePathSegment(id)}/sync", JSONObject()).mapCatching {
             check(it.optString("guid") == id) { "服务端未确认这张歌单" }
             check(it.optString("sync_error").isBlank()) { it.optString("sync_error") }

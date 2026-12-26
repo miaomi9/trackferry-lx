@@ -1,0 +1,290 @@
+package com.trackferry.nativeapp.player
+
+import android.app.Application
+import android.content.ComponentName
+import android.os.Looper
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.SilenceMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.test.core.app.ApplicationProvider
+import com.trackferry.nativeapp.core.TfCoreBridge
+import com.trackferry.nativeapp.data.AudioCacheManager
+import com.trackferry.nativeapp.data.InMemoryCacheIndexStore
+import com.trackferry.nativeapp.data.NetworkRepository
+import com.trackferry.nativeapp.data.SandboxAudioGenerator
+import com.trackferry.nativeapp.model.ClientMeInfo
+import com.trackferry.nativeapp.model.PlayMode
+import com.trackferry.nativeapp.model.ServerConfig
+import com.trackferry.nativeapp.network.ClientApiService
+import com.trackferry.nativeapp.network.RouteSelector
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.net.ConnectException
+import java.time.Duration
+import java.util.concurrent.ConcurrentLinkedQueue
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class LocalHandoffTest {
+    private val context = ApplicationProvider.getApplicationContext<Application>()
+    private val me = ClientMeInfo(serverId = "demo")
+    private val base = "http://127.0.0.1:1"
+    private val writes = ConcurrentLinkedQueue<JSONObject>()
+    private val api = ClientApiService(OkHttpClient.Builder().addInterceptor { chain ->
+        val body = when (chain.request().url.pathSegments.last()) {
+            "outputs" -> """{"tvs":[{"id":"tv","online":true}]}"""
+            "commands", "progress" -> {
+                val buffer = Buffer().also { chain.request().body!!.writeTo(it) }
+                writes.add(JSONObject(buffer.readUtf8()))
+                """{"confirmed":true}"""
+            }
+            "snapshot" -> """{"playback":{"count":1,"index":0,"position_ms":81000,"phase":"playing",
+                "mode":"loop","playlist_id":"tv-list","revision":"r"},"items":[{"id":99,"duration_ms":180000}]}"""
+            else -> """{"confirmed":true}"""
+        }
+        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+            .body(body.toResponseBody()).build()
+    }.build())
+    // 不启动后台实时流，电视快照和命令全部在本地应答。
+    private val repository = NetworkRepository(context, api, RouteSelector(api),
+        { ServerConfig(lanUrl = base, deviceToken = "demo") }, scope = CoroutineScope(Job().apply { cancel() }))
+
+    private fun controller() = PlaybackController(context, PlaybackStore(), AudioDspController(), repository,
+        SandboxAudioGenerator(context.cacheDir))
+
+    // 静音源由 ExoPlayer 自己计时，保留真实的准备、播完、清空和错误回调。
+    private fun player(): ExoPlayer {
+        shadowOf(context).declareComponentUnbindable(ComponentName(context, TrackFerryPlaybackService::class.java))
+        val offline = OkHttpClient.Builder().addInterceptor { throw ConnectException() }.build()
+        val network = DefaultMediaSourceFactory(OkHttpDataSource.Factory(offline))
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(0))
+        val sources = object : MediaSource.Factory by network {
+            override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+                if (mediaItem.localConfiguration?.uri?.lastPathSegment == "missing") return network.createMediaSource(mediaItem)
+                return SilenceMediaSource(200_000_000L).apply { updateMediaItem(mediaItem) }
+            }
+        }
+        return ExoPlayer.Builder(context).setMediaSourceFactory(sources).build().apply {
+            trackSelectionParameters = trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
+        }
+    }
+
+    private suspend fun waitForPlayer(done: () -> Boolean) = withTimeout(5_000L) {
+        while (!done()) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
+            delay(2)
+        }
+    }
+
+    @Test fun endOfListParksAtStartUntilPlay() = runBlocking {
+        val phone = controller()
+        val exo = player()
+        phone.attachExternalPlayer(exo)
+        try {
+            phone.listening.bind(me, base) { true }
+            val archive = ListeningArchive(context.filesDir, me.serverId, me.userId)
+            phone.playQueue(listOf(FakeMvHost.track("11")), startFromMs = 23_000L, playlistId = "phone-list")
+            waitForPlayer { exo.isPlaying }
+            waitForPlayer { archive.read(base).positionMs > 0 }
+            // 进度请求体由 JNI 生成，普通 JVM 测试只检查播放器和本机存档。
+            if (TfCoreBridge.isNativeAvailable) waitForPlayer { writes.isNotEmpty() }
+            exo.seekTo(exo.duration)
+            waitForPlayer { !exo.playWhenReady }
+            assertEquals(0L, exo.currentPosition)
+            assertEquals(0L, phone.store.currentPositionMs())
+            waitForPlayer { exo.playbackState == Player.STATE_READY }
+            assertEquals(false, phone.store.state.value.isPlaying)
+            assertEquals(false, exo.isPlaying)
+            waitForPlayer { archive.read(base).let { it.queue.singleOrNull()?.id == "11" && it.positionMs == 0L } }
+            if (TfCoreBridge.isNativeAvailable) {
+                waitForPlayer { writes.size >= 2 }
+                assertEquals(listOf(false, true), writes.map { it.getBoolean("finished") })
+                assertTrue(writes.last().getLong("position_ms") > 0)
+            }
+            phone.togglePlayPause()
+            assertTrue(exo.isPlaying)
+        } finally { phone.release() }
+    }
+
+    @Test fun forcedReturnDoesNotAdvanceTheLocalQueue() = interruptHandoff(force = true)
+    @Test fun sessionPauseCancelsIncomingPlayback() = interruptHandoff(force = false)
+
+    private fun interruptHandoff(force: Boolean) = runBlocking {
+        repository.refreshOutputs().getOrThrow()
+        val phone = controller()
+        val exo = player()
+        phone.attachExternalPlayer(exo)
+        try {
+            phone.store.setQueue(listOf(FakeMvHost.track("11"), FakeMvHost.track("12")), autoPlay = false)
+            phone.selectOutputForControl("tv")
+            waitForPlayer { phone.store.state.value.isPlaying }
+            val attempt = async { phone.switchOutputTo("local") }
+            withTimeout(5_000) { while (!exo.playWhenReady) delay(2) }
+            assertEquals(Player.STATE_BUFFERING, exo.playbackState)
+            if (force) phone.forceLocalExperience() else phone.pauseFromSession()
+            assertEquals(false, exo.playWhenReady)
+            waitForPlayer { attempt.isCompleted }
+            assertTrue(attempt.await().isFailure)
+            assertEquals(if (force) "local" else "tv", phone.store.state.value.outputTargetId)
+            if (force) assertEquals("11", phone.store.state.value.currentTrack?.id)
+            else {
+                waitForPlayer { writes.isNotEmpty() }
+                assertEquals(listOf("pause"), writes.map { it.getString("action") })
+            }
+            assertEquals(false, phone.store.state.value.isPlaying)
+            assertEquals(0, exo.mediaItemCount)
+        } finally { phone.release() }
+    }
+
+    @Test fun playButtonRetriesFailedMediaAtLastPosition() = retryAfterError(session = false)
+    @Test fun sessionRetriesFailedMediaAtLastPosition() = retryAfterError(session = true)
+
+    private fun retryAfterError(session: Boolean) = runBlocking {
+        val cache = AudioCacheManager(context.cacheDir, InMemoryCacheIndexStore())
+        val store = PlaybackStore(clockMs = android.os.SystemClock::elapsedRealtime)
+        val phone = PlaybackController(context, store, AudioDspController(), repository,
+            SandboxAudioGenerator(context.cacheDir), cache)
+        val exo = player()
+        phone.attachExternalPlayer(exo)
+        try {
+            phone.playQueue(listOf(FakeMvHost.track("11").copy(streamUrl = "$base/missing")), startFromMs = 23_000L)
+            waitForPlayer { exo.playerError != null }
+            assertEquals(Player.STATE_IDLE, exo.playbackState)
+            assertEquals(23_000L, phone.store.currentPositionMs())
+            val downloaded = cache.putLocalFile("11", byteArrayOf(1), "192", isPinned = true)
+            if (session) phone.playFromSession() else phone.togglePlayPause()
+            assertEquals(Player.STATE_BUFFERING, exo.playbackState)
+            assertEquals(downloaded.path, exo.currentMediaItem?.localConfiguration?.uri?.path)
+            assertEquals(23_000L, exo.currentPosition)
+            val loading = exo.currentMediaItem
+            phone.playFromSession()
+            assertTrue(loading === exo.currentMediaItem)
+            waitForPlayer { exo.isPlaying }
+        } finally { phone.release() }
+    }
+
+    @Test fun clearingPhoneWhileViewingTvKeepsPhoneMode() {
+        val phone = controller()
+        try {
+            phone.store.setPlayMode(PlayMode.Shuffle)
+            phone.selectOutputForControl("tv")
+            phone.store.setPlayMode(PlayMode.Loop)
+            phone.forgetLocalQueue()
+            assertEquals(PlayMode.Loop, phone.store.state.value.playMode)
+            phone.selectOutputForControl("local")
+            assertEquals(PlayMode.Shuffle, phone.store.state.value.playMode)
+            assertTrue(phone.store.state.value.queue.isEmpty())
+        } finally { phone.release() }
+    }
+
+    @Test
+    fun viewingAnotherDevicePreservesThePausedPhoneWithoutAPlayer() {
+        val phone = controller()
+        val store = phone.store
+        store.setQueue(listOf(FakeMvHost.track("11"), FakeMvHost.track("12")), 1, false)
+        store.setPlayMode(PlayMode.Shuffle)
+        phone.restorePlaylist("phone-list")
+        store.advanceClock(23_000) // 只走了播放时钟，界面快照里的位置还在 0
+        for (forced in listOf(false, true)) {
+            phone.selectOutputForControl("tv")
+            store.setQueue(listOf(FakeMvHost.track("99")))
+            store.setPlayMode(PlayMode.Loop)
+            store.reconcileClock(81_000)
+            phone.restorePlaylist("tv-list")
+            if (forced) phone.forceLocalExperience() else phone.selectOutputForControl("local")
+            assertEquals("12", store.state.value.currentTrack?.id)
+            assertEquals(PlayMode.Shuffle, store.state.value.playMode)
+            assertEquals(23_000L, store.currentPositionMs())
+            assertEquals("phone-list", phone.playlist)
+            assertEquals(false, store.state.value.isPlaying)
+        }
+        phone.release()
+    }
+
+    @Test fun failedStartKeepsLocalSessionAfterRestart() = handoff(clear = false, starts = false)
+    @Test fun failedStartKeepsClearedSessionEmptyAfterRestart() = handoff(clear = true, starts = false)
+    @Test fun confirmedStartSavesTheIncomingPlaylist() = handoff(clear = false, starts = true)
+
+    private fun handoff(clear: Boolean, starts: Boolean) = runBlocking {
+        repository.refreshOutputs().getOrThrow()
+        val phone = controller()
+        val store = phone.store
+        phone.restorePlaylist("phone-list")
+        store.setQueue(listOf(FakeMvHost.track("11"), FakeMvHost.track("12")), 1, false)
+        store.setPlayMode(PlayMode.RepeatOne)
+        store.reconcileClock(23_000)
+        phone.listening.bind(me, base) { true }
+        phone.selectOutputForControl("tv")
+        if (clear) phone.forgetLocalQueue()
+        var tried = false
+        phone.attachExternalPlayer(object : ExoPlayer by ExoPlayer.Builder(context).build() {
+            override fun prepare() = Unit
+            override fun play() {
+                tried = true
+                phone.listening.save(periodic = true)
+                phone.setForeground(false)
+            }
+            override fun getPlayWhenReady() = starts
+            override fun isPlaying() = starts
+        })
+        val result = phone.switchOutputTo("local")
+        assertTrue(tried)
+        assertEquals(starts, result.isSuccess)
+        assertEquals(if (starts) "local" else "tv", store.state.value.outputTargetId)
+        // 同一写盘队列再写一个独立账号，读到它时前面的保存、清空都已完成。
+        phone.listening.detach()
+        store.clearQueue()
+        store.setQueue(listOf(FakeMvHost.track("88")), autoPlay = false)
+        phone.listening.bind(me.copy(userId = 2), base) { true }
+        val marker = ListeningArchive(context.filesDir, me.serverId, 2)
+        withTimeout(5_000) { while (marker.read(base).queue.isEmpty()) delay(10) }
+        phone.listening.detach()
+        phone.release()
+
+        val reopened = controller()
+        reopened.listening.bind(me, base) { true }
+        val restored = reopened.store.state.value
+        when {
+            starts -> {
+                assertEquals("99", restored.currentTrack?.id)
+                assertEquals(PlayMode.Loop, restored.playMode)
+                assertTrue(restored.positionMs in 81_000L..82_000L)
+                assertEquals("tv-list", reopened.playlist)
+            }
+            clear -> assertTrue(restored.queue.isEmpty())
+            else -> {
+                assertEquals(listOf("11", "12"), restored.queue.map { it.id })
+                assertEquals(1, restored.currentIndex)
+                assertEquals(23_000L, reopened.store.currentPositionMs())
+                assertEquals(PlayMode.RepeatOne, restored.playMode)
+                assertEquals("phone-list", reopened.playlist)
+            }
+        }
+        reopened.release()
+    }
+}

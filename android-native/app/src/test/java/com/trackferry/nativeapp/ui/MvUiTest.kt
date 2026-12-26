@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -97,6 +98,10 @@ class MvUiTest {
         safeInsets: PaddingValues? = null,
         seen: Boolean = false,
         motion: Boolean? = null,
+        inPip: Boolean = false,
+        previewFrame: (@Composable () -> Unit)? = null,
+        canPip: Boolean? = null,
+        onUpdatePipRatio: ((Float) -> Unit)? = null,
     ) {
         rule.setContent {
             val showTalk = if (store != null) store.state.collectAsState().value.showCommentBubbles else true
@@ -104,6 +109,8 @@ class MvUiTest {
                 CompositionLocalProvider(
                     LocalMvSafeInsetsOverride provides safeInsets,
                     LocalMvMotionOverride provides motion,
+                    LocalMvPreviewFrame provides previewFrame,
+                    LocalMvPipAvailableOverride provides canPip,
                 ) {
                     Box(Modifier.fillMaxSize()) {
                         MvHostLayer(
@@ -111,6 +118,8 @@ class MvUiTest {
                             showComments = showTalk,
                             onToggleComments = { store?.toggleCommentBubbles() },
                             commentsFor = { comments },
+                            inPictureInPicture = inPip,
+                            onUpdatePictureInPictureRatio = onUpdatePipRatio,
                         )
                     }
                 }
@@ -359,4 +368,94 @@ class MvUiTest {
         val settledTop = rule.onNodeWithTag("mv.frame").fetchSemanticsNode().boundsInRoot.top
         assertEquals("竖屏下拉被系统取消后下拉位移应复位", initialBounds.top, settledTop, 1f)
     }
+
+    @Test
+    @Config(qualifiers = "w320dp-h180dp-xxhdpi", sdk = [34], application = android.app.Application::class)
+    fun pipUpdatesAspectRatioWhenDimensionsArriveAndCentersPortraitVideoWithLetterbox() {
+        // 先以未知宽高进入小窗（服务端条目未带尺寸，播放器也尚未上报尺寸）
+        host.videos = listOf(FakeMvHost.video(1, width = 0, height = 0))
+        val updatedRatios = mutableListOf<Float>()
+        page(
+            inPip = true,
+            previewFrame = { Box(Modifier.fillMaxSize()) },
+            onUpdatePipRatio = { updatedRatios += it },
+            motion = false,
+        )
+        assertTrue("未拿到尺寸前不应上报小窗比例", updatedRatios.isEmpty())
+
+        // 播放器解出竖版 9:16 尺寸：既通知系统更新小窗比例，也在横版小窗内按 9:16 居中留黑边
+        val portraitRatio = 9f / 16f
+        rule.runOnIdle {
+            host.player.ratio = portraitRatio
+            host.player.listener.onChanged()
+            host.player.listener.onFrame()
+        }
+        pump()
+
+        assertEquals(listOf(portraitRatio), updatedRatios)
+        val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
+        val surface = rule.onNodeWithTag("mv.video.surface").fetchSemanticsNode().boundsInRoot
+        assertEquals("竖版视频在横版小窗中应保持 9:16 真实比例", portraitRatio, surface.width / surface.height, 0.03f)
+        assertEquals("竖版视频应水平居中留黑边", root.left + root.right, surface.left + surface.right, 2f)
+        assertTrue("竖版视频左右应留黑边，不被拉伸满宽", surface.left > root.left + 10f && surface.right < root.right - 10f)
+
+        // 超出系统允许比例的极窄/极宽视频：系统小窗比例被限幅，画面仍按真实比例居中留黑边
+        assertEquals(0.42f, com.trackferry.nativeapp.mvPipAspectRational(0.25f).toFloat(), 0.005f)
+        assertEquals(2.38f, com.trackferry.nativeapp.mvPipAspectRational(3.5f).toFloat(), 0.005f)
+        val ultrawide = mvVideoFitRect(containerW = 238, containerH = 100, videoRatio = 3.5f, cropped = false)
+        assertEquals(238, ultrawide.width)
+        assertEquals(68, ultrawide.height)
+        assertEquals(16, ultrawide.top)
+    }
+
+    @Test
+    @Config(qualifiers = "w300dp-h220dp-xxhdpi", sdk = [34], application = android.app.Application::class)
+    fun narrowLandscapeWindowKeepsPlayAndExitButtonsInsideBounds() {
+        host.videos = listOf(FakeMvHost.video(1), FakeMvHost.video(2))
+        page(
+            comments = sampleComments(),
+            seen = true,
+            motion = false,
+            canPip = true,
+        )
+        rule.onNodeWithTag("mv.root.wide").assertIsDisplayed()
+        val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
+        val play = rule.onNodeWithTag("mv.playPause").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val grow = rule.onNodeWithTag("mv.growBtn").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("300dp 宽横屏播放键必须完整可见", play.left >= root.left - 1f && play.right <= root.right + 1f)
+        assertTrue("300dp 宽横屏最右侧退出/全屏键不能被挤出屏幕", grow.left >= root.left - 1f && grow.right <= root.right + 1f)
+        assertTrue("退出键应仍在播放键右侧", grow.left >= play.right - 1f)
+    }
+
+    private fun checkRightButtons(width: Int, expected: Int) {
+        host.videos = listOf(FakeMvHost.video(1), FakeMvHost.video(2))
+        page(comments = sampleComments(), seen = true, motion = false, canPip = true)
+        val density = rule.density.density
+        val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
+        assertEquals(width.toFloat(), root.width / density, 1f)
+        val center = rule.onNodeWithTag("mv.mainControls").fetchSemanticsNode().boundsInRoot
+        assertEquals(root.center.x, center.center.x, 1f)
+        var edge = center.right
+        for (tag in listOf("mv.swapBtn", "mv.pipBtn", "mv.fitBtn", "mv.growBtn")) {
+            val bounds = rule.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(bounds.left >= edge - 1f)
+            assertEquals(expected.toFloat(), bounds.width / density, 0.5f)
+            edge = bounds.right
+        }
+        assertTrue(edge <= root.right)
+        if (width == 720) rule.onNodeWithContentDescription("收起热评弹幕").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w600dp-h360dp-xhdpi", sdk = [34], application = android.app.Application::class)
+    fun wideControls600() = checkRightButtons(600, 40)
+
+    @Test
+    @Config(qualifiers = "w641dp-h360dp-xhdpi", sdk = [34], application = android.app.Application::class)
+    fun wideControls641() = checkRightButtons(641, 48)
+
+    @Test
+    @Config(qualifiers = "w720dp-h360dp-xhdpi", sdk = [34], application = android.app.Application::class)
+    fun wideControls720() = checkRightButtons(720, 48)
+
 }

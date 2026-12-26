@@ -189,13 +189,27 @@ class MainActivity : ComponentActivity() {
     /** 进入系统小窗播放 MV；比例受系统 [1/2.39, 2.39] 约束，失败时静默返回 false。 */
     fun enterMvPictureInPicture(aspectRatio: Float, sourceRect: Rect? = null): Boolean {
         if (!canEnterPictureInPicture()) return false
-        val clamped = aspectRatio.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.42f, 2.38f) ?: (16f / 9f)
         val builder = PictureInPictureParams.Builder()
-            .setAspectRatio(Rational((clamped * 1000f).roundToInt().coerceAtLeast(1), 1000))
+            .setAspectRatio(mvPipAspectRational(aspectRatio))
         if (sourceRect != null && !sourceRect.isEmpty) {
             builder.setSourceRectHint(sourceRect)
         }
         return runCatching { enterPictureInPictureMode(builder.build()) }.getOrDefault(false)
+    }
+
+    /** 小窗播放期间视频尺寸就绪或变化时，同步更新系统小窗比例（仍受系统允许范围约束）。 */
+    fun updateMvPictureInPictureAspectRatio(aspectRatio: Float): Boolean {
+        if (!canEnterPictureInPicture()) return false
+        if (!aspectRatio.isFinite() || aspectRatio <= 0f) return false
+        val inPip = isInPipState.value || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode)
+        if (!inPip) return false
+        val params = PictureInPictureParams.Builder()
+            .setAspectRatio(mvPipAspectRational(aspectRatio))
+            .build()
+        return runCatching {
+            setPictureInPictureParams(params)
+            true
+        }.getOrDefault(false)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -219,4 +233,10 @@ class MainActivity : ComponentActivity() {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
+}
+
+/** 计算传给系统画中画的合法宽高比，超出 Android [1/2.39, 2.39] 区间时截断到边界。 */
+internal fun mvPipAspectRational(aspectRatio: Float): Rational {
+    val clamped = aspectRatio.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.42f, 2.38f) ?: (16f / 9f)
+    return Rational((clamped * 1000f).roundToInt().coerceAtLeast(1), 1000)
 }

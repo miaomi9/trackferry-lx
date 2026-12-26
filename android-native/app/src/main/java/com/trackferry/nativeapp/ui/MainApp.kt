@@ -2232,7 +2232,7 @@ private fun MiniNowBar(
  * - 激活页通过纯 GPU `graphicsLayer` 在连续水纹背景上做轻盈淡入上浮（160ms），丝滑且无双页绘制开销。
  */
 @Composable
-private fun KeepAliveTabSlot(
+internal fun KeepAliveTabSlot(
     active: Boolean,
     constrainWidth: Boolean = false,
     animateInitialMount: Boolean = true,

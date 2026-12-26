@@ -339,8 +339,11 @@ internal fun QueueSheetContent(
     val currentTrack = playback.currentTrack
     // 「接下来」按 ListRules 排（各端同一份规则），一次显示 ListRules.PAGE 首，滑到底再加；调整顺序时只列当前之后的
     var shown by remember(resetKey) { mutableIntStateOf(ListRules.PAGE) }
-    val comingAll = remember(playback.queue, playback.currentIndex, playback.playMode, editingOrder) {
-        val order = if (editingOrder) ((playback.currentIndex + 1)..playback.queue.lastIndex).toList()
+    val reorderableIndices = remember(playback.queue.size, playback.currentIndex) {
+        reorderableQueueIndices(playback.queue.size, playback.currentIndex)
+    }
+    val comingAll = remember(playback.queue, playback.currentIndex, playback.playMode, editingOrder, reorderableIndices) {
+        val order = if (editingOrder) reorderableIndices
         else ListRules.upcoming(playback.queue.size, playback.currentIndex, playback.playMode.wire)
         order.map { it to playback.queue[it] }
     }
@@ -356,13 +359,14 @@ internal fun QueueSheetContent(
         }
 
         // 工具栏（1:1 复刻 app.css:1115-1119 .q-tools：7dp 微圆角浅底无边框按钮，不用垃圾药丸胶囊）
-        if (playback.queue.size > 1 && playback.outputTargetId == "local") {
+        val showReorder = showQueueReorderButton(playback.queue.size, playback.currentIndex, editingOrder)
+        if ((playback.queue.size > 1 || showReorder) && playback.outputTargetId == "local") {
             Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = DesignTokens.Layout.space3xlDp),
                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
             ) {
-                if (upcomingEntries.size > 1) {
+                if (showReorder) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -379,23 +383,25 @@ internal fun QueueSheetContent(
                         )
                     }
                 }
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .heightIn(min = DesignTokens.Layout.folderResumeHeightDp)
-                        .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
-                        .background(palette.ink.copy(alpha = 0.07f))
-                        .clickable {
-                            editingOrder = false
-                            onKeepCurrentOnly()
-                        }
-                        .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
-                ) {
-                    Text(
-                        text = "仅保留当前曲目",
-                        color = palette.ink,
-                        fontSize = DesignTokens.TypeSize.caption,
-                    )
+                if (playback.queue.size > 1) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .heightIn(min = DesignTokens.Layout.folderResumeHeightDp)
+                            .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
+                            .background(palette.ink.copy(alpha = 0.07f))
+                            .clickable {
+                                editingOrder = false
+                                onKeepCurrentOnly()
+                            }
+                            .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
+                    ) {
+                        Text(
+                            text = "仅保留当前曲目",
+                            color = palette.ink,
+                            fontSize = DesignTokens.TypeSize.caption,
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(DesignTokens.Layout.spaceLgDp))
@@ -459,6 +465,14 @@ internal fun QueueSheetContent(
         if (upcomingEntries.isNotEmpty()) QueueTip()
     }
 }
+
+/** 当前曲目之后真正可以调整顺序的曲目下标，对应网页 HereQueue 的 pending。 */
+internal fun reorderableQueueIndices(queueSize: Int, currentIndex: Int): List<Int> =
+    if (currentIndex in 0 until queueSize) ((currentIndex + 1) until queueSize).toList() else emptyList()
+
+/** 未进入编辑态时只按实际可排序首数决定入口；进入编辑态后始终保留「完成排序」。 */
+internal fun showQueueReorderButton(queueSize: Int, currentIndex: Int, editingOrder: Boolean): Boolean =
+    editingOrder || (currentIndex in 0 until queueSize && queueSize - currentIndex > 2)
 
 /** 顶行：左边「本机　歌单名」，右边「顺序循环　N 首」；没有歌时不写首数（网页 `.q-of`）。 */
 @Composable

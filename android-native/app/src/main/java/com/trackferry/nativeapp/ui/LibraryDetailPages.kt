@@ -1097,6 +1097,7 @@ internal fun NeteasePlaylistDetailScreen(
     }
 
     val changeRule = rememberRuleChange(playlist.id, rules) { syncNonce++ }
+    val rowPlayback = rememberEntryPlayback(playlist.id, app?.playbackStore?.state)
     val effectiveEntries = remoteEntries ?: playlist.entries
     val effectiveSummary = remoteSummary ?: playlist.summary
 
@@ -1345,12 +1346,15 @@ internal fun NeteasePlaylistDetailScreen(
                 SyncedEntryRow(
                     entry = entry,
                     isCurrent = entry.track?.id != null && entry.track.id == currentTrackId,
-                    showDivider = idx < playableEntries.lastIndex,
+                    busy = rowPlayback.waiting == entry.ref,
+                    failed = rowPlayback.failed(entry.ref),
                     onClick = {
                         val trackIdx = playableTracks.indexOfFirst { it === entry.track }
                         if (trackIdx >= 0) {
-                            app?.playbackController?.playQueue(playableTracks, trackIdx, playlistId = playlist.id, ordered = orderedOnce)
-                                ?: onPlayTracks(playableTracks, trackIdx)
+                            rowPlayback.play(entry.ref, playableTracks[trackIdx].id) {
+                                app?.playbackController?.playQueue(playableTracks, trackIdx, playlistId = playlist.id, ordered = orderedOnce)
+                                    ?: onPlayTracks(playableTracks, trackIdx)
+                            }
                         } else {
                             onOpenSearch("${entry.title} ${entry.artist}".trim())
                         }
@@ -1393,17 +1397,13 @@ internal fun NeteasePlaylistDetailScreen(
                                     color = palette.ink3,
                                     fontSize = DesignTokens.TypeSize.caption,
                                 )
-                                missingEntries.forEachIndexed { idx, entry ->
-                                    SyncedEntryRow(
-                                        entry = entry,
-                                        isCurrent = false,
-                                        showDivider = idx < missingEntries.lastIndex,
-                                        onClick = { onOpenSearch("${entry.title} ${entry.artist}".trim()) },
-                                    )
-                                }
                             }
                         }
                     }
+                }
+                if (showMissingExpanded) items(missingEntries.size, key = { "ne_missing_$it" }) { index ->
+                    val entry = missingEntries[index]
+                    SyncedEntryRow(entry, isCurrent = false, onClick = { onOpenSearch("${entry.title} ${entry.artist}".trim()) })
                 }
             }
         }
@@ -1536,110 +1536,23 @@ private fun SummaryMeterBar(summary: SyncedPlaylistSummary) {
 private fun SyncedEntryRow(
     entry: SyncedPlaylistEntry,
     isCurrent: Boolean,
-    showDivider: Boolean,
+    busy: Boolean = false,
+    failed: Boolean = false,
     onClick: () -> Unit,
 ) {
     val palette = LocalPalette.current
     val actions = LocalTrackFerryActions.current
-    val menu = {
-        val track = entry.track?.takeIf { entry.state != "missing" }?.copy(durationMs = entry.durationMs) ?: Track(
-            id = entry.ref, title = entry.title, artist = entry.artist, artistId = "", album = entry.album, albumId = "",
-            durationMs = entry.durationMs, artwork = ArtworkPalette(palette.elevated, palette.bg, palette.stone),
-            sourceKey = "missing", sourcePlatform = "暂时放不了",
-        )
-        actions?.openEntryMenu(track, onClick, null, null)
-        Unit
-    }
-    val stateLabel = when {
-        entry.why != null -> "放不了"
-        entry.state == "library" -> "曲库"
-        entry.state == "online" -> entry.sourcePlatform ?: "在线"
-        else -> "没找到"
-    }
-    val stateColor = when {
-        entry.why != null || entry.state == "missing" -> palette.ink3
-        entry.state == "library" -> palette.stone
-        else -> palette.ink2
-    }
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = DesignTokens.Layout.dockHeightDp)
-                .alpha(if (entry.state == "missing") 0.62f else 1f)
-                .combinedClickable(onClick = onClick, onLongClick = menu)
-                .padding(vertical = DesignTokens.Layout.trackCoverRadiusDp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp),
-        ) {
-            CoverArtwork(
-                artwork = entry.track?.artwork ?: ArtworkPalette(palette.elevated, palette.bg, palette.stone),
-                size = DesignTokens.Layout.chipHeightDp,
-                cornerRadius = DesignTokens.Layout.dockCapsulePaddingDp,
-                coverUrl = entry.track?.coverUrl,
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = entry.title,
-                    color = if (isCurrent) palette.stone else palette.inkBright,
-                    fontSize = DesignTokens.TypeSize.body,
-                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                MvLine(entry.track.takeIf { entry.state == "library" }) {
-                    Text(
-                        text = entry.artist,
-                        color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.caption,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier.widthIn(max = DesignTokens.Layout.updateGateRingInnerDp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp),
-            ) {
-                if (entry.why == null && entry.state == "online" && entry.sourceKey.isNotBlank()) {
-                    SourceBadgeIcon(
-                        source = entry.sourceKey,
-                        origin = entry.origin.ifBlank { null },
-                        size = DesignTokens.Layout.dockBottomMarginDp,
-                    )
-                }
-                Text(
-                    text = stateLabel,
-                    color = stateColor,
-                    fontSize = DesignTokens.TypeSize.micro,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (entry.durationMs > 0L) {
-                Text(
-                    text = formatDuration(entry.durationMs),
-                    color = palette.ink3,
-                    fontSize = DesignTokens.TypeSize.micro,
-                )
-            }
-            Box(Modifier.size(DesignTokens.Layout.nowBarCoverSizeDp).clip(CircleShape)
-                .semantics { contentDescription = "${entry.title}，更多操作" }.clickable(onClick = menu),
-                contentAlignment = Alignment.Center) {
-                TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = DesignTokens.Layout.gutterDp)
-            }
-        }
-        if (showDivider) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(DesignTokens.Glass.borderWidth * 0.5f)
-                    .background(palette.lineSoft),
-            )
-        }
-    }
+    val track = entry.track?.takeIf { entry.state != "missing" }?.copy(durationMs = entry.durationMs) ?: Track(
+        id = entry.ref, title = entry.title, artist = entry.artist, artistId = "", album = entry.album, albumId = "",
+        durationMs = entry.durationMs, artwork = ArtworkPalette(palette.elevated, palette.bg, palette.stone),
+        sourceKey = "missing", sourcePlatform = "暂时放不了",
+    )
+    FavoriteEntryRow(
+        row = ClientApiService.FavoriteRow(track, entry.state, emptyList(), entry.sourceKey.isBlank(),
+            entry.why.orEmpty(), entry.state == "library", entry.ref),
+        isCurrent = isCurrent, busy = busy, playFailed = failed, onClick = onClick,
+        onOpenMenu = { actions?.openEntryMenu(track, onClick, null, null) },
+    )
 }
 
 /** 曲库目录的三类，顺序就是切换栏的顺序。 */
@@ -2777,12 +2690,14 @@ internal fun FavoritesDetailScreen(
 internal fun FavoriteEntryRow(
     row: ClientApiService.FavoriteRow,
     isCurrent: Boolean,
+    busy: Boolean = false,
+    playFailed: Boolean = false,
     onClick: () -> Unit,
     onOpenMenu: () -> Unit,
 ) {
     val palette = LocalPalette.current
     val track = row.track
-    val failed = row.why.isNotBlank()
+    val failed = playFailed || row.why.isNotBlank()
     val missing = row.state == "missing"
     val platform = !failed && row.state == "online" && !row.byName && track.sourceKey !in setOf("", "library", "online", "missing")
     val dim = if (missing || failed) 0.45f else 1f
@@ -2796,7 +2711,9 @@ internal fun FavoriteEntryRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceLgDp),
         ) {
-            CoverArtwork(
+            if (busy) Box(Modifier.size(DesignTokens.Layout.nowBarCoverSizeDp), contentAlignment = Alignment.Center) {
+                PlaybackSpinner()
+            } else CoverArtwork(
                 artwork = track.artwork,
                 size = DesignTokens.Layout.nowBarCoverSizeDp,
                 cornerRadius = DesignTokens.Layout.spaceSmDp,
@@ -2849,10 +2766,14 @@ internal fun FavoriteEntryRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (track.durationMs > 0L && androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp > DesignTokens.Layout.folderWideDp.value) {
+                Text(formatDuration(track.durationMs), color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
+            }
             Box(
                 modifier = Modifier
                     .size(DesignTokens.Layout.nowBarCoverSizeDp)
                     .clip(CircleShape)
+                    .semantics { contentDescription = "${track.title}，更多操作" }
                     .clickable(onClick = onOpenMenu),
                 contentAlignment = Alignment.Center,
             ) {

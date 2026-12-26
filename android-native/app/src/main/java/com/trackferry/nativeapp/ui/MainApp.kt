@@ -824,6 +824,10 @@ fun TrackFerryRoot(
                                         app.haptics.lightTick()
                                         app.playbackStore.enqueueNext(it)
                                     },
+                                    onOpenPlaylist = { created ->
+                                        pendingLibraryRoute = LibraryRoute.PlaylistDetail(created.guid.ifBlank { created.id }, created)
+                                        activeTab = RootTab.Library
+                                    },
                                     onSearchTrack = { q ->
                                         if (q.isNotBlank()) pendingSearchQuery = q
                                         activeTab = RootTab.Search

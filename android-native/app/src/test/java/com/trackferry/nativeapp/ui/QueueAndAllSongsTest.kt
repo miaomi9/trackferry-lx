@@ -21,6 +21,24 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class QueueAndAllSongsTest {
+    @Test fun playbackFailureMarksOnlyThePressedRowAndRetryClearsIt() = runBlocking {
+        val track = tracks(1).single()
+        val loading = com.trackferry.nativeapp.model.PlaybackSnapshot(listOf(track), isBuffering = true)
+        val flow = kotlinx.coroutines.flow.MutableStateFlow(loading)
+        val feedback = EntryPlayback(this, flow)
+        feedback.play("a", track.id) {}
+        kotlinx.coroutines.yield()
+        assertEquals("a", feedback.waiting)
+        flow.value = loading.copy(isBuffering = false, notice = com.trackferry.nativeapp.model.PlaybackNotice("失败", true))
+        kotlinx.coroutines.yield()
+        assertTrue(feedback.failed("a"))
+        assertFalse(feedback.failed("b"))
+        feedback.play("a", track.id) { flow.value = loading.copy(isBuffering = false, isPlaying = true) }
+        kotlinx.coroutines.yield()
+        assertFalse(feedback.failed("a"))
+        assertEquals(null, feedback.waiting)
+    }
+
     @Test fun failedRulesKeepConfirmedValuesAndRejectOverlapAndLateReads() = runBlocking {
         val rules = LibraryRules()
         rules.read(JSONObject("""{"listening":{"remember":true}}"""), rules.revision)

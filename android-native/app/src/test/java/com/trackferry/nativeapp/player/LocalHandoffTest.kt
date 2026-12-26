@@ -51,6 +51,30 @@ class LocalHandoffTest {
     private fun controller() = PlaybackController(context, PlaybackStore(), AudioDspController(), repository,
         SandboxAudioGenerator(context.cacheDir))
 
+    @Test
+    fun viewingAnotherDevicePreservesThePausedPhoneWithoutAPlayer() {
+        val phone = controller()
+        val store = phone.store
+        store.setQueue(listOf(FakeMvHost.track("11"), FakeMvHost.track("12")), 1, false)
+        store.setPlayMode(PlayMode.Shuffle)
+        phone.restorePlaylist("phone-list")
+        store.advanceClock(23_000) // 只走了播放时钟，界面快照里的位置还在 0
+        for (forced in listOf(false, true)) {
+            phone.selectOutputForControl("tv")
+            store.setQueue(listOf(FakeMvHost.track("99")))
+            store.setPlayMode(PlayMode.Loop)
+            store.reconcileClock(81_000)
+            phone.restorePlaylist("tv-list")
+            if (forced) phone.forceLocalExperience() else phone.selectOutputForControl("local")
+            assertEquals("12", store.state.value.currentTrack?.id)
+            assertEquals(PlayMode.Shuffle, store.state.value.playMode)
+            assertEquals(23_000L, store.currentPositionMs())
+            assertEquals("phone-list", phone.playlist)
+            assertEquals(false, store.state.value.isPlaying)
+        }
+        phone.release()
+    }
+
     @Test fun failedStartKeepsLocalSessionAfterRestart() = handoff(clear = false, starts = false)
     @Test fun failedStartKeepsClearedSessionEmptyAfterRestart() = handoff(clear = true, starts = false)
     @Test fun confirmedStartSavesTheIncomingPlaylist() = handoff(clear = false, starts = true)

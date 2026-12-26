@@ -170,7 +170,7 @@ class PlaybackStoreTest {
         store.setQueue(remote, startIndex = 1)
         store.setOutputTarget("local")
         store.dropLocalSession()
-        assertFalse(store.restoreLocalSession())
+        assertNull(store.restoreLocalSession())
         assertEquals(remote, store.state.value.queue)
         assertEquals(1, store.state.value.currentIndex)
     }

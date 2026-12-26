@@ -110,8 +110,6 @@ class PlaybackController(
     private var serviceStarted: Boolean = false
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var lastWidgetPushMs: Long = 0L
-    private var localModeBeforeRemote = PlayMode.Loop
-    private var localPlaylistBeforeRemote: String? = null
     private var handoffEpoch = 0L
     private fun homeAllowed() = activeNetworkRepository()?.canUseHomeControl != false
 
@@ -476,17 +474,15 @@ class PlaybackController(
             }
             return
         }
-        store.setPlayMode(localModeBeforeRemote)
-        store.setVolume(1f)
-        activePlaylistId = localPlaylistBeforeRemote
         selectOutputForControl("local")
     }
 
     private fun saveBeforeRemote() {
-        val current = store.state.value
-        localModeBeforeRemote = current.playMode
-        localPlaylistBeforeRemote = activePlaylistId
-        store.saveLocalSession()
+        if (activeTrackId != null && activeTrackId == store.state.value.currentTrack?.id && player != null) {
+            store.reconcileClock(currentScaledPositionMs())
+        }
+        store.saveLocalSession(activePlaylistId, activePlaylistSessionMs)
+        listening.save()
     }
 
     private fun rememberInterruption(error: androidx.media3.common.PlaybackException) {
@@ -800,6 +796,16 @@ class PlaybackController(
         val prevTargetId = store.state.value.outputTargetId
         cancelPendingRecovery()
         playRequest++
+        if (prevTargetId == "local" && targetId != "local") saveBeforeRemote()
+        if (prevTargetId != "local" && targetId == "local") {
+            // 在输出仍是远端时恢复，避免监听先把远端列表当成本机列表保存。
+            player?.pause()
+            val saved = store.restoreLocalSession()
+            activePlaylistId = saved?.playlist
+            activePlaylistSessionMs = saved?.sessionMs ?: 0L
+            lastProgressReportWallMs = 0L
+            if (saved == null) store.clearQueue()
+        }
         store.setOutputTarget(targetId)
         store.setErrorMessage(null)
         store.setBuffering(false)
@@ -808,10 +814,9 @@ class PlaybackController(
             // 切回本机观看时，彻底清除远端音箱元数据，并严格以本机真实 ExoPlayer 状态校准（推走暂停后必显示「停着」而非「仍在播放」）
             store.clearRemotePlaybackMeta()
             store.setVolume(1f)
-            // 放回切走前的本机列表；切走前本机没有列表时也不留远端那台的歌
-            if (prevTargetId != "local" && !store.restoreLocalSession()) store.clearQueue()
-            val localPlaying = player?.let { it.isPlaying || it.playWhenReady } == true
-            val localPosMs = if (player != null && activeTrackId != null) {
+            val loaded = activeTrackId != null && activeTrackId == store.state.value.currentTrack?.id
+            val localPlaying = loaded && player?.let { it.isPlaying || it.playWhenReady } == true
+            val localPosMs = if (player != null && loaded) {
                 currentScaledPositionMs()
             } else {
                 store.currentPositionMs()
@@ -824,7 +829,6 @@ class PlaybackController(
             return
         }
         if (prevTargetId == "local") {
-            saveBeforeRemote()
             loadJob?.cancel()
             player?.let {
                 it.playWhenReady = false
@@ -1456,7 +1460,6 @@ class PlaybackController(
         if (store.state.value.outputTargetId == "local" || isSandboxMode()) stopAndClear()
         else {
             store.dropLocalSession()
-            localPlaylistBeforeRemote = null
             listening.forgetQueue()
             // 本机播放器里还留着切去音箱/电视前暂停的旧歌，一并清掉，切回本机不带上旧进度；
             // 只动本机播放器，不停远端、不清远端队列、不停远端同步，也不动远端在用的播放列表记号

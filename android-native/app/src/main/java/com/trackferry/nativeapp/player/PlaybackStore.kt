@@ -159,21 +159,28 @@ class PlaybackStore(
         syncClockAnchor(0L, 0L, false)
     }
 
-    private var savedLocal: Pair<List<Track>, Int>? = null
+    internal data class LocalSession(val state: PlaybackSnapshot, val playlist: String?, val sessionMs: Long)
+    private var savedLocal: LocalSession? = null
 
-    /** 从本机切去查看音箱/电视前记下本机的列表，切回来时放回去，不被远端的歌顶掉。 */
-    fun saveLocalSession() = synchronized(queueLock) {
+    /** 低频界面快照的位置可能早已过时，保存播放时钟，忽略拖动中的预览点。 */
+    internal fun saveLocalSession(playlist: String? = null, sessionMs: Long = 0L) = synchronized(queueLock) {
         val s = _state.value
-        savedLocal = if (s.queue.isEmpty()) null else s.queue to s.currentIndex
+        val position = s.pendingSeekTargetMs ?: _clock.value.positionAt(clockMs())
+        savedLocal = LocalSession(s.copy(positionMs = position), playlist, sessionMs)
     }
 
-    /** 切回本机查看：放回切走前的本机列表。返回是否放回了。 */
-    fun restoreLocalSession(): Boolean = synchronized(queueLock) {
-        val (tracks, idx) = savedLocal ?: return@synchronized false
+    /** 切回本机查看。保留当前音质等全局设置，只还原切走前暂停的播放会话。 */
+    internal fun restoreLocalSession(): LocalSession? = synchronized(queueLock) {
+        val saved = savedLocal ?: return@synchronized null
         savedLocal = null
-        val safeIdx = resetNativeQueue(tracks, idx.coerceAtLeast(0)).coerceIn(0, tracks.lastIndex)
-        _state.update { it.copy(queue = tracks, currentIndex = safeIdx, durationMs = tracks[safeIdx].durationMs, pendingSeekTargetMs = null, isScrubbing = false) }
-        true
+        val s = saved.state
+        resetNativeQueue(s.queue, if (s.queue.isEmpty()) -1 else s.currentIndex)
+        syncClockAnchor(s.positionMs, s.durationMs, false)
+        _state.update {
+            it.copy(queue = s.queue, currentIndex = s.currentIndex, playMode = s.playMode, isPlaying = false,
+                positionMs = s.positionMs, durationMs = s.durationMs, pendingSeekTargetMs = null, isScrubbing = false)
+        }
+        saved
     }
 
     /** 已经从远端接回本机在放：不再放回旧的本机列表。 */

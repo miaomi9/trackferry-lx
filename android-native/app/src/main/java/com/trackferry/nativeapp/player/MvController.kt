@@ -98,6 +98,7 @@ interface MvHost {
     val ability: MvAbility
     /** 当前登录身份是否为全功能管理员（可用于探测服务端 MV 管理能力）。 */
     val canAdmin: Boolean get() = false
+    val identityPending: Boolean get() = false
     /** 哪些歌有 MV；和 [etag] 一样时给 null，读不到时抛出。旧服务端没有接口，给空清单。 */
     suspend fun list(etag: String): MvList?
     suspend fun list(
@@ -246,13 +247,15 @@ class MvController(
     internal suspend fun saveFolders(save: suspend () -> MvFolderSnapshot, fetch: suspend () -> MvFolderSnapshot): MvFolderSnapshot {
         check(host.canAdmin && folderSave?.isActive != true) { "暂时不能保存 MV 文件夹" }
         val task = scope.async {
-            val now = save()
-            coroutineContext.ensureActive()
-            trackFolderScan(now, saved = true, fetch = fetch)
-            now
+            runCatching {
+                val now = save()
+                coroutineContext.ensureActive()
+                trackFolderScan(now, saved = true, fetch = fetch)
+                now
+            }
         }
         folderSave = task
-        return task.await()
+        return task.await().getOrThrow()
     }
 
     /** 离开设置页继续跟踪，应用不可见时暂停，回来立即补读。 */
@@ -262,7 +265,7 @@ class MvController(
         waitsMs: LongArray = MV_FOLDER_SCAN_WAITS,
         fetch: suspend () -> MvFolderSnapshot,
     ) {
-        if (!host.canAdmin) return stopFolderScan()
+        if (!host.canAdmin && !host.identityPending) return stopFolderScan()
         val wasWatching = resumeFolderScan != null
         val gen = ++folderWatchGen
         folderWatch?.cancel()
@@ -273,30 +276,32 @@ class MvController(
         if (!initial.scanning) return
 
         var prevVideos = initial.videos
-        var step = 0
-        var failures = 0
         fun start(immediate: Boolean) {
+            if (!visible || host.identityPending) return
+            folderWatch?.cancel()
             folderWatch = scope.launch {
+                var step = 0
+                var failures = 0
                 var first = immediate
                 while (visible && gen == folderWatchGen) {
                     if (!first) delay(waitsMs[minOf(step++, waitsMs.lastIndex)])
                     first = false
-                    if (!host.canAdmin) return@launch stopFolderScan()
+                    if (!canPollFolders()) return@launch
                     val now = try {
                         fetch()
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         coroutineContext.ensureActive()
-                        if (!host.canAdmin) return@launch stopFolderScan()
+                        if (!canPollFolders()) return@launch
                         if (++failures < 3) continue
                         _folderScanError.value = e.message ?: "暂时读不到 MV 文件夹。"
-                        resumeFolderScan = null
                         return@launch
                     }
                     coroutineContext.ensureActive()
-                    if (!host.canAdmin) return@launch stopFolderScan()
+                    if (!canPollFolders()) return@launch
                     failures = 0
+                    _folderScanError.value = null
                     _folderScanPayload.value = now.payload
                     if (!now.scanning || now.videos != prevVideos) refresh()
                     prevVideos = now.videos
@@ -308,7 +313,17 @@ class MvController(
             }
         }
         resumeFolderScan = { start(true) }
-        if (visible) start(false)
+        start(false)
+    }
+
+    private fun canPollFolders(): Boolean {
+        if (host.canAdmin) return true
+        if (!host.identityPending) stopFolderScan()
+        return false
+    }
+
+    internal fun retryFolderScan() {
+        resumeFolderScan?.invoke()
     }
 
     internal fun stopFolderScan() {
@@ -580,7 +595,7 @@ class MvController(
         val changed = visible != value
         visible = value
         if (changed) {
-            if (value) resumeFolderScan?.invoke() else folderWatch?.cancel()
+            if (value) retryFolderScan() else folderWatch?.cancel()
         }
         watch()
         if (value) {

@@ -1318,9 +1318,10 @@ internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
         fetchMirrorPage: TrackPageReader? = mirror?.let { it::trackPage },
     ) {
         loading = true
-        val target = wanted
         val count = library.trackCount ?: library.tracks.size
+        if (!live && count > LOCAL_NAME_LIMIT && sort == "name") wanted = 1
         nameSortAvailable = live || count <= LOCAL_NAME_LIMIT
+        val target = wanted
         val sortKey = sort
         retryRemote = false
         if (live && app != null) {

@@ -90,6 +90,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -3432,7 +3433,9 @@ private data class SubsonicServerItem(
 
 /** 与网页一样，同一项保存成功才更新选中值。 */
 internal class QualityWrites {
-    private val pending = mutableSetOf<String>()
+    private val pending = mutableStateSetOf<String>()
+    fun saving(key: String) = key in pending
+
     var error by mutableStateOf<String?>(null)
         private set
 
@@ -6463,6 +6466,7 @@ FolderSettingCard(
                             subtitle = if (castMp3) "无损歌先转成 320k MP3" else "电视或投放设备放不了 FLAC 时选 MP3",
                             options = listOf("原文件", "MP3"),
                             selected = if (castMp3) "MP3" else "原文件",
+                            enabled = !qualityWrites.saving("/api/library/cast"),
                             onSelect = { sel ->
                                 val next = sel == "MP3"
                                 saveQuality("/api/library/cast", JSONObject().put("mp3", next)) { castMp3 = next }
@@ -6475,6 +6479,7 @@ FolderSettingCard(
                                     title = spkName,
                                     subtitle = if (mp3On) "无损歌先转成 320k MP3" else "音箱放无损不出声时打开",
                                     checked = mp3On,
+                                    enabled = !qualityWrites.saving("/api/devices/$spkId"),
                                     onCheckedChange = { next ->
                                         saveQuality("/api/devices/$spkId", JSONObject().put("mp3", next), "PATCH") {
                                             val index = qualitySpeakers.indexOfFirst { it.first == spkId }
@@ -6497,6 +6502,7 @@ FolderSettingCard(
                             subtitle = if (onlineQuality == "high") "免费接口多是 128k，网易云会员可到 320k" else "一律 128k，起播快；音乐服务器的歌也给 MP3",
                             options = listOf("要最高", "省流量"),
                             selected = if (onlineQuality == "high") "要最高" else "省流量",
+                            enabled = !qualityWrites.saving("/api/sources/quality"),
                             onSelect = { sel ->
                                 val next = if (sel == "要最高") "high" else "standard"
                                 saveQuality("/api/sources/quality", JSONObject().put("quality", next)) { onlineQuality = next }
@@ -6537,6 +6543,7 @@ FolderSettingCard(
                                     subtitle = if (srv.castMp3) "MP3，哪台设备都认得" else "原文件，取不到时给 MP3",
                                     options = listOf("原文件", "MP3"),
                                     selected = if (srv.castMp3) "MP3" else "原文件",
+                                    enabled = !qualityWrites.saving("/api/sources/subsonic/${srv.id}/keep"),
                                     onSelect = { sel ->
                                         val next = sel == "MP3"
                                         saveQuality("/api/sources/subsonic/${srv.id}/keep", JSONObject().put("cast_mp3", next)) {
@@ -6552,6 +6559,7 @@ FolderSettingCard(
                                         subtitle = if (srv.keepMp3) "存 MP3，哪台设备都能放" else "存原文件，放不了无损的设备另取 MP3",
                                         options = listOf("原文件", "MP3"),
                                         selected = if (srv.keepMp3) "MP3" else "原文件",
+                                        enabled = !qualityWrites.saving("/api/sources/subsonic/${srv.id}/keep"),
                                         onSelect = { sel ->
                                             val next = sel == "MP3"
                                             saveQuality("/api/sources/subsonic/${srv.id}/keep", JSONObject().put("mp3", next)) {
@@ -10374,7 +10382,7 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
                                     )
                                     .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.playerCoverRadiusDp),
                             ) {
-                                SubToggleRow(title, subtitle, checked, onToggle)
+                                SubToggleRow(title, subtitle, checked, onCheckedChange = onToggle)
                             }
                         }
                         OpsOptRow("应用设置", "听歌识别、连续播放、在线源排序与音质", bkSettings) { bkSettings = it }
@@ -11928,6 +11936,7 @@ internal fun SettingSegmentedRow(
     subtitle: String,
     options: List<String>,
     selected: String,
+    enabled: Boolean = true,
     onSelect: (String) -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -11950,6 +11959,7 @@ internal fun SettingSegmentedRow(
         SegmentedRow(
             options = options,
             selected = selected,
+            enabled = enabled,
             onSelect = onSelect,
         )
     }
@@ -12260,6 +12270,7 @@ internal fun SubPasswordField(
 internal fun SegmentedRow(
     options: List<String>,
     selected: String,
+    enabled: Boolean = true,
     onSelect: (String) -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -12275,6 +12286,7 @@ internal fun SegmentedRow(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.55f)
             .height(DesignTokens.Layout.nowBarCoverSizeDp)
             .clip(trackShape)
             .background(trackBg)
@@ -12324,7 +12336,7 @@ internal fun SegmentedRow(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(DesignTokens.Layout.gutterDp))
-                        .clickable { onSelect(opt) },
+                        .clickable(enabled = enabled) { onSelect(opt) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -12346,6 +12358,7 @@ private fun SubToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -12362,6 +12375,7 @@ private fun SubToggleRow(
         Spacer(Modifier.width(DesignTokens.Layout.playerCoverRadiusDp))
         TfSwitch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = onCheckedChange,
         )
     }

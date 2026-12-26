@@ -175,6 +175,7 @@ internal fun FolderLine(name: String, path: String, trouble: String = "", quiet:
 internal fun FolderPicker(
     packaged: Boolean,
     request: suspend (method: String, path: String, body: JSONObject?) -> JSONObject,
+    addEnabled: Boolean = true,
     add: suspend (dir: String) -> JSONObject = { request("POST", "/api/library/folder/extra", JSONObject().put("dir", it)) },
     onAdded: (JSONObject) -> Unit,
 ) {
@@ -214,7 +215,7 @@ internal fun FolderPicker(
         verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceLgDp)) {
         SubAddressField("文件夹路径，例如 ${if (packaged) "/vol2/1000/Live" else "/music-live"}", path) { path = it; error = "" }
         if (error.isNotEmpty()) Text(error, color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
-        SubActionPill(if (busy) "请稍等…" else "添加这个文件夹", accent = true, enabled = !busy && path.isNotBlank()) {
+        SubActionPill(if (busy) "请稍等…" else "添加这个文件夹", accent = true, enabled = addEnabled && !busy && path.isNotBlank()) {
             run { onAdded(add(path.trim())) }
         }
         val authorized = folders(opened?.optJSONArray("authorized"), "path")

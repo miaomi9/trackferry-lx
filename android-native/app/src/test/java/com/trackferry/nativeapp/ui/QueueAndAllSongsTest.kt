@@ -67,8 +67,14 @@ class QueueAndAllSongsTest {
         val state = AllSongsState(pageSize = 50)
         // 假设之前在线选了按名称排序，断网后加载应回退到最近收录，标记名称排序不可用，且能完整翻到第 101 页
         state.sortBy("name")
+        val small = LibrarySnapshot(tracks = allTracks.take(150))
+        state.load(null, null, small, true)
+        state.go(3)
+        state.load(null, null, small, true)
+        assertEquals(3, state.page)
         state.load(app = null, mirror = null, library = snapshot, live = false, fetchMirrorPage = fetcher)
 
+        assertEquals(1, state.page)
         assertFalse(state.nameSortAvailable)
         assertEquals("added", state.sort)
         assertEquals(totalTracks, state.total)

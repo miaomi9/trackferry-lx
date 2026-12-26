@@ -399,13 +399,23 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
     /** 哪些歌有 MV：登录确认、线路恢复和曲库变化时各问一次，回到前台由界面来叫；看 MV 期间监听歌和远端变化。 */
     private fun watchMvList() {
         appScope.launch(Dispatchers.Main.immediate) {
+            var lastUser = 0L
+            var pending = false
+            var wasOnline = false
             combine(_currentMe, _routeStatus, networkRepository.library) { me, route, library ->
                 listOf(me.userId, me.canSettings, route.kind != RouteKind.Offline, library.catalogRevision)
             }.distinctUntilChanged().collectLatest { key ->
-                if (key[1] == false) mv.stopFolderScan()
                 val user = key[0] as Long
                 val online = key[2] as Boolean
-                if (user <= 0 || !online) return@collectLatest
+                // 身份未确认期间保留进行中的保存和扫描。切换服务器或登录凭据另由 reset 清理。
+                if (user > 0) {
+                    if (key[1] == false || lastUser != 0L && lastUser != user) mv.stopFolderScan()
+                    else if (pending || online && !wasOnline) mv.retryFolderScan()
+                    lastUser = user
+                }
+                pending = user == 0L
+                wasOnline = online
+                if (pending || !online) return@collectLatest
                 delay(MV_SETTLE_MS) // 同步时曲库会连着变几次，等它停下来
                 mv.refresh()
             }

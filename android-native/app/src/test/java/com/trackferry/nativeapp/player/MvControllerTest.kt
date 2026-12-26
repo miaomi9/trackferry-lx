@@ -781,6 +781,58 @@ class MvControllerTest {
         assertNull(mv.folderScanError.value)
     }
 
+    @Test fun scanGetsANewRetryBudgetOnForegroundAfterThreeFailures() = runTest {
+        host.canAdmin = true
+        val mv = controller()
+        var polls = 0
+        mv.trackFolderScan(folders("start", true), waitsMs = longArrayOf(10L)) {
+            if (++polls <= 4) throw java.io.IOException("offline")
+            folders("done")
+        }
+        advanceTimeBy(1000)
+        assertEquals(3, polls)
+        mv.setVisible(false)
+        mv.setVisible(true)
+        runCurrent()
+        assertEquals(4, polls)
+        advanceTimeBy(11)
+        assertEquals("done", mv.folderScanPayload.value)
+        assertNull(mv.folderScanError.value)
+        assertEquals(1, host.etags.size)
+    }
+
+    @Test fun accountResetCancelsPendingSaveAndForgetsPausedScan() = runTest {
+        host.canAdmin = true
+        val mv = controller()
+        var polls = 0
+        mv.trackFolderScan(folders("old", true), waitsMs = longArrayOf(1)) {
+            polls++
+            error("offline")
+        }
+        advanceTimeBy(10)
+        assertEquals(3, polls)
+        val put = CompletableDeferred<Unit>()
+        val saving = launch { mv.saveFolders({ put.await(); folders("late") }) { folders("done") } }
+        runCurrent()
+        mv.reset()
+        put.complete(Unit)
+        mv.setVisible(false)
+        mv.setVisible(true)
+        advanceTimeBy(10)
+        assertTrue(saving.isCancelled)
+        assertNull(mv.folderScanPayload.value)
+        assertNull(mv.folderScanError.value)
+        assertEquals(3, polls)
+    }
+
+    @Test fun failedSaveDoesNotCancelControllerScope() = runTest {
+        host.canAdmin = true
+        val mv = MvController(host, this)
+        val result = runCatching { mv.saveFolders({ error("rejected") }) { folders("unused") } }
+        assertEquals("rejected", result.exceptionOrNull()?.message)
+        assertTrue(mv.readFolders { folders("retry") })
+    }
+
     @Test fun scanStopsAfterRepeatedFailureOrLossOfPermission() = runTest {
         host.canAdmin = true
         val mv = controller()

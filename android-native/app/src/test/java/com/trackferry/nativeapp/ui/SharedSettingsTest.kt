@@ -1,6 +1,15 @@
 package com.trackferry.nativeapp.ui
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -17,7 +26,13 @@ import com.trackferry.nativeapp.design.LocalHazeState
 import com.trackferry.nativeapp.design.ThemePreset
 import com.trackferry.nativeapp.design.TrackFerryTheme
 import com.trackferry.nativeapp.model.*
+import com.trackferry.nativeapp.player.MvController.MvFolderSnapshot
 import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import org.junit.Assert.assertEquals
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
@@ -31,9 +46,17 @@ class SharedSettingsTest {
     private val app get() = ApplicationProvider.getApplicationContext<TrackFerryApp>()
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
 
-    private val folderRead = java.util.concurrent.CountDownLatch(1)
+    private val folderRead = CountDownLatch(1)
     private val trackRequests = java.util.concurrent.atomic.AtomicInteger()
     private val submitted = java.util.concurrent.atomic.AtomicReference<String>()
+
+    private val viewSaved = java.util.concurrent.atomic.AtomicBoolean()
+    private val reply = CountDownLatch(1)
+    @Volatile private var putStatus = 200
+    @Volatile private var readStatus = 200
+    @Volatile private var folders = """{"folders":[{"dir":"/old"},{"dir":"/new"}]}"""
+    @Volatile private var identify = true
+    @Volatile private var online = false
 
     private fun login(admin: Boolean) {
         val role = if (admin) "admin" else "member"
@@ -50,14 +73,30 @@ class SharedSettingsTest {
                     """{"message":"scan failed"}"""
                 }
                 "/api/cast" -> """{"error":"poll ok","devices":[]}"""
-                "/api/client/v1/me" -> """{"user":{"id":2,"name":"test","role":"$role"},"can":{"settings":$admin}}"""
+                "/api/client/v1/ping" -> if (online) """{"server_id":"fake"}""" else "{}"
+                "/api/client/v1/me" -> if (!identify) {
+                    code = 503
+                    "{}"
+                } else """{"user":{"id":2,"name":"test","role":"$role"},"can":{"settings":$admin}}"""
                 "/api/lists/mirror" -> """{"can_manage":false,"items":[]}"""
+                "/api/library/folder/browse" -> """{"dir":"/extra"}"""
+                "/api/library/folders/setting" -> {
+                    viewSaved.set(true)
+                    "{}"
+                }
+                "/api/sources/quality" -> {
+                    if (exchange.requestMethod == "PUT") reply.await(15, TimeUnit.SECONDS)
+                    "{}"
+                }
                 "/api/client/v1/mv/folders" -> if (exchange.requestMethod == "PUT") {
                     submitted.set(exchange.requestBody.bufferedReader().readText())
-                    """{"folders":[{"dir":"/new"}]}"""
+                    if (putStatus != 200) reply.await(15, TimeUnit.SECONDS)
+                    code = putStatus
+                    if (code == 200) """{"folders":[{"dir":"/new"}]}""" else """{"message":"put failed"}"""
                 } else {
-                    folderRead.await(10, java.util.concurrent.TimeUnit.SECONDS)
-                    """{"folders":[{"dir":"/old"},{"dir":"/new"}]}"""
+                    folderRead.await(10, TimeUnit.SECONDS)
+                    code = readStatus
+                    if (code == 200) folders else """{"message":"read failed"}"""
                 }
                 "/api/devices" -> """{"devices":[{"device_id":"speaker","name":"测试音箱"}]}"""
                 else -> "{}"
@@ -76,7 +115,164 @@ class SharedSettingsTest {
 
     @After fun close() {
         folderRead.countDown()
+        reply.countDown()
         server.stop(0)
+    }
+
+    private fun showFolders() {
+        login(true)
+        folderRead.countDown()
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                CompositionLocalProvider(LocalHazeState provides null, LocalGlassBlurEnabled provides false) {
+                    val scope = rememberCoroutineScope()
+                    val view = remember { FolderViewState() }
+                    val mv = remember { MvFoldersState() }
+                    Column {
+                        FoldersViewCard(app, view, Unit, false, {}, {}, scope)
+                        MvFoldersCard(app, mv, true, {}, scope)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun awaitText(text: String) {
+        rule.waitUntil(10_000) { rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun addFolder() {
+        awaitText("添加文件夹")
+        rule.onNodeWithText("添加文件夹").performClick()
+        awaitText("添加这个文件夹")
+        rule.onNodeWithText("添加这个文件夹").performClick()
+        rule.waitUntil(10_000) { submitted.get() != null }
+    }
+
+    @Test fun rejectedAdditionShowsReasonAndLeavesSettingsScopeUsable() {
+        putStatus = 400
+        showFolders()
+        reply.countDown()
+        addFolder()
+        awaitText("put failed")
+        rule.onNode(hasText("put failed") and hasAnyAncestor(isDialog())).assertExists()
+        rule.onNodeWithText("添加这个文件夹").assertIsEnabled()
+        rule.onNodeWithContentDescription("关闭").performClick()
+        rule.onNodeWithText("添加文件夹").assertIsEnabled()
+        rule.onNode(isToggleable()).performClick()
+        rule.waitUntil(10_000) { viewSaved.get() }
+    }
+
+    @Test fun closedPickerReportsFailureAndRequiresFreshListAfterUncertainPut() {
+        putStatus = 503
+        showFolders()
+        addFolder()
+        rule.onNodeWithContentDescription("关闭").performClick()
+        rule.waitForIdle()
+        reply.countDown()
+        awaitText("put failed")
+        rule.onNodeWithText("添加文件夹").assertIsNotEnabled()
+        rule.onAllNodesWithText("移除")[0].assertIsNotEnabled()
+        folders = """{"folders":[{"dir":"/old"},{"dir":"/extra"}]}"""
+        putStatus = 200
+        submitted.set(null)
+        rule.onNodeWithText("put failed", substring = true).performClick()
+        awaitText("/extra")
+        rule.onAllNodesWithText("移除")[0].performClick()
+        rule.waitUntil(10_000) { submitted.get() != null }
+        assertEquals("/extra", org.json.JSONObject(submitted.get()).getJSONArray("folders").getString(0))
+    }
+
+    @Test fun uncertainAdditionBlocksPickerAndFailedRetryKeepsCardLocked() {
+        putStatus = 503
+        showFolders()
+        reply.countDown()
+        addFolder()
+        awaitText("put failed")
+        rule.onNodeWithText("添加这个文件夹").assertIsNotEnabled()
+        rule.onNodeWithContentDescription("关闭").performClick()
+        readStatus = 503
+        rule.onNodeWithText("put failed", substring = true).performClick()
+        awaitText("read failed")
+        rule.onNodeWithText("添加文件夹").assertIsNotEnabled()
+        rule.onAllNodesWithText("移除")[0].assertIsNotEnabled()
+    }
+
+    @Test fun failedRemovalRequiresReadBeforeEditingAgain() {
+        putStatus = 503
+        showFolders()
+        reply.countDown()
+        awaitText("移除")
+        rule.onAllNodesWithText("移除")[0].performClick()
+        awaitText("put failed")
+        rule.onNodeWithText("添加文件夹").assertIsNotEnabled()
+        rule.onAllNodesWithText("移除")[0].assertIsNotEnabled()
+    }
+
+    @Test fun failedFirstReadCanBeRetriedInPlace() {
+        readStatus = 503
+        showFolders()
+        awaitText("read failed")
+        rule.onNodeWithText("添加文件夹").assertIsNotEnabled()
+        readStatus = 200
+        rule.onNodeWithText("read failed", substring = true).performClick()
+        awaitText("移除")
+        rule.onNodeWithText("添加文件夹").assertIsEnabled()
+    }
+
+    @Test fun pendingIdentityPreservesInFlightSaveAndScanUntilConfirmed() {
+        login(true)
+        val put = CompletableDeferred<Unit>()
+        val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch {
+            app.mv.saveFolders({ put.await(); MvFolderSnapshot(true, 0, "saved") }) { MvFolderSnapshot(false, 1, "done") }
+        }
+        rule.waitForIdle()
+        identify = false
+        app.refreshCurrentMe()
+        rule.waitUntil(10_000) { rule.waitForIdle(); app.currentMe.value.userId == 0L }
+        put.complete(Unit)
+        rule.waitForIdle()
+        org.junit.Assert.assertFalse(job.isCancelled)
+        assertEquals("saved", app.mv.folderScanPayload.value)
+        identify = true
+        app.refreshCurrentMe()
+        rule.waitUntil(10_000) { rule.waitForIdle(); app.mv.folderScanPayload.value == "done" }
+    }
+
+    @Test fun routeRecoveryRestartsExhaustedFolderScan() {
+        login(true)
+        var polls = 0
+        app.mv.trackFolderScan(MvFolderSnapshot(true, 0, "start"), waitsMs = longArrayOf(1)) {
+            if (++polls <= 3) error("offline")
+            MvFolderSnapshot(false, 1, "done")
+        }
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        assertEquals(3, polls)
+        online = true
+        kotlinx.coroutines.runBlocking { app.probeRoute(true) }
+        rule.waitForIdle()
+        assertEquals(RouteKind.Lan, app.routeStatus.value.kind)
+        assertEquals("done", app.mv.folderScanPayload.value)
+    }
+
+    @Test fun sharedQualityDisablesOnlyTheSavingSetting() {
+        login(true)
+        val config = app.serverConfig.value
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                CompositionLocalProvider(LocalHazeState provides null, LocalGlassBlurEnabled provides false) {
+                    SettingsSubPage(PerformanceTier.Low, config, RouteStatus(), emptyList(),
+                        SandboxSimulationState(), 0, {}, {}, {}, {}, {}, {}, {}, startGroup = "play", onBack = {})
+                }
+            }
+        }
+        rule.onNodeWithText("音质").performClick()
+        rule.onNodeWithText("省流量").performClick()
+        rule.onNodeWithText("要最高").assertIsNotEnabled()
+        rule.onNodeWithText("省流量").assertIsNotEnabled()
+        rule.onNodeWithText("320k").assertIsEnabled()
+        reply.countDown()
+        rule.waitUntil(10_000) { rule.onAllNodes(isEnabled() and hasText("要最高")).fetchSemanticsNodes().isNotEmpty() }
     }
 
     @Test fun reopeningFoldersRequiresCurrentGetBeforeReplacingList() {

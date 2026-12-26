@@ -244,14 +244,14 @@ internal fun MusicServerSheet(app: TrackFerryApp?, server: SubsonicServerItem?, 
 }
 
 @Composable
-private fun ServerSteps(report: JSONObject?, busy: Boolean) {
+internal fun ServerSteps(report: JSONObject?, busy: Boolean, library: Boolean = false) {
     val p = LocalPalette.current
     val steps = report?.optJSONArray("steps")
     if (busy) PlaybackSpinner()
     val order = listOf("address" to "地址", "connect" to "连接", "signin" to "登录", "library" to "曲库", "search" to "搜歌")
     var shown by remember(report) { mutableIntStateOf(0) }
     LaunchedEffect(report) { repeat(steps?.length() ?: 0) { delay(120); shown++ } }
-    for ((key, label) in order) {
+    for ((key, label) in if (library) order.take(4) else order) {
         val step = (0 until shown).mapNotNull { steps?.optJSONObject(it) }.find { it.optString("name") == key }
         Text(listOfNotNull(label, step?.optString("detail"), step?.let { "${it.optInt("ms")} ms" }).joinToString(" · "),
             color = if (step == null) p.ink3 else if (step.optBoolean("ok")) p.ok else p.bad, fontSize = T.caption)
@@ -259,6 +259,7 @@ private fun ServerSteps(report: JSONObject?, busy: Boolean) {
             "address" -> "地址要像 http://192.168.1.10:4533，或者服务器的域名。"
             "connect" -> "容器里的 localhost 指的是容器自己。请填局域网地址、端口和反向代理子路径。"
             "signin" -> "请用服务器网页的用户名和密码，只有单点登录的账号接不进来。"
+            "library" -> "登录成功了，但读不到歌：等服务器扫完曲库，或者看看这个账号有没有音乐库的权限。"
             else -> "等它扫完曲库再试。"
         }, color = p.ink2, fontSize = T.caption)
     }

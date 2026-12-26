@@ -38,7 +38,7 @@ internal fun librarySourcesReport(sources: List<Pair<String, SettingLight?>>): S
 }
 
 /** `/api/library` 里几张卡共用的几项。 */
-internal class LibraryFacts(root: JSONObject) {
+internal class LibraryFacts(val root: JSONObject) {
     private val lib = root.optJSONObject("library")
     private val last = lib?.optJSONObject("last")
     private val many = (root.optJSONObject("use")?.optJSONArray("order")?.length() ?: 0) > 1

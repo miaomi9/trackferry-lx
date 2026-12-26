@@ -3539,6 +3539,7 @@ private class SettingsExtraUiState {
     var push by mutableStateOf<SettingReport?>(null)
     var members by mutableStateOf<Int?>(null)
     var storage by mutableStateOf<JSONObject?>(null)
+    val mediaReports = mutableStateMapOf<String, JSONObject>()
     var linkedLibraries by mutableStateOf<JSONObject?>(null)
     var storageUsed by mutableStateOf<Long?>(null)
     var storageFallback by mutableStateOf(false)
@@ -4804,6 +4805,7 @@ fun SettingsSubPage(
             return
         }
         extraUi.mediaConnectingKind = kind
+        extraUi.mediaReports.remove(kind)
         scope.launch {
             val body = JSONObject().put("url", url.trim())
             if (byKey) {
@@ -4815,6 +4817,8 @@ fun SettingsSubPage(
             AdminApiHelper.requestJson(app, "POST", "/api/library/servers/$kind", body)
                 .onSuccess { res ->
                     val rep = res.optJSONObject("report")
+                    if (rep != null) extraUi.mediaReports[kind] = rep
+                    if (res.has("libraries")) extraUi.linkedLibraries = res
                     val ok = rep?.optBoolean("ok", true) ?: true
                     if (ok) {
                         SettingsSnapshotCache.update(libraryScope) { old ->
@@ -5758,19 +5762,10 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                             canExpand = feiniuServing || wantsForm || feiniuLinked,
                             onToggleExpand = { if (feiniuServing || wantsForm || feiniuLinked) toggleCard("feiniu") },
                         ) {
-                            if (feiniuLinked && !feiniuEditing) {
+                            if (extraUi.feiniuExpired) Text("飞牛音乐登录已失效，请重新登录", color = palette.bad)
+                            if (feiniuLinked && !feiniuEditing && !extraUi.feiniuExpired) {
                                 if (feiniuServing) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.controlSecondaryIconDp),
-                                    ) {
-                                        SettingTallyItem(value = com.trackferry.nativeapp.core.grouped(songsOf("feiniu") ?: feiniuTracks), label = "首歌")
-                                        SettingTallyItem(value = com.trackferry.nativeapp.core.grouped(if (serverArtistCount > 0) serverArtistCount else defaultArtistCount), label = "位歌手")
-                                        SettingTallyItem(
-                                            value = feiniuLastScan.substringBefore(' ').ifBlank { if (AdminApiHelper.isLive(app)) "已同步" else "演示" },
-                                            label = if (feiniuLastScan.isBlank()) "最近同步" else "${feiniuLastScan.substringAfter(' ')}同步",
-                                        )
-                                    }
+                                    LibraryScanInfo(facts?.root, "feiniu")
                                     Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
                                 }
                                 @OptIn(ExperimentalLayoutApi::class)
@@ -5857,7 +5852,7 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
                                     ) {
-                                        SubActionPill(if (feiniuDiscovering) "正在发现…" else "自动发现局域网飞牛") {
+                                        fun discover() {
                                             if (!feiniuDiscovering) {
                                                 feiniuDiscovering = true
                                                 scope.launch {
@@ -5892,12 +5887,14 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                                                 }
                                             }
                                         }
+                                        LaunchedEffect(libraryScope) { discover() }
+                                        SubActionPill(if (feiniuDiscovering) "正在查找…" else "重新查找", enabled = !feiniuDiscovering) { discover() }
                                     }
                                     if (feiniuDiscovered.isNotEmpty()) {
                                         Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
                                         Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp)) {
                                             feiniuDiscovered.forEach { (base, lbl, gate) ->
-                                                SubActionPill("填入：$lbl") {
+                                                SubActionPill("$lbl · $base") {
                                                     feiniuDraftUrl = base
                                                     if (gate) feiniuShowCode = true
                                                     feiniuNotice = "已填入 $base"
@@ -6007,6 +6004,20 @@ LibraryServerSettingCard(
                         name = "Navidrome",
                         report = navidromeReport,
                         view = extraUi.servers["navidrome"],
+                        facts = facts, details = extraUi.linkedLibraries, probe = extraUi.mediaReports["navidrome"],
+                        interval = feiniuSyncInterval, changeInterval = { next ->
+                            val previous = feiniuSyncInterval
+                            pushLibraryEvery(parseEveryMinutes(next)) { err ->
+                                if (feiniuSyncInterval == next) {
+                                    feiniuSyncInterval = previous
+                                    folderScanInterval = previous
+                                }
+                                navidromeNotice = err
+                                extraUi.navidromeNoticeIsError = true
+                            }
+                            feiniuSyncInterval = next
+                            folderScanInterval = next
+                        },
                         defaultPort = 4533,
                         supportsApiKey = false,
                         tokenHint = "密码只用来算出一个令牌，不保存；改了密码，令牌就跟着失效。",
@@ -6095,6 +6106,20 @@ LibraryServerSettingCard(
                         name = "Jellyfin",
                         report = jellyfinReport,
                         view = extraUi.servers["jellyfin"],
+                        facts = facts, details = extraUi.linkedLibraries, probe = extraUi.mediaReports["jellyfin"],
+                        interval = feiniuSyncInterval, changeInterval = { next ->
+                            val previous = feiniuSyncInterval
+                            pushLibraryEvery(parseEveryMinutes(next)) { err ->
+                                if (feiniuSyncInterval == next) {
+                                    feiniuSyncInterval = previous
+                                    folderScanInterval = previous
+                                }
+                                jellyfinNotice = err
+                                extraUi.jellyfinNoticeIsError = true
+                            }
+                            feiniuSyncInterval = next
+                            folderScanInterval = next
+                        },
                         defaultPort = 8096,
                         supportsApiKey = true,
                         tokenHint = "密码只用来换 Jellyfin 发的访问令牌，不保存；在 Jellyfin 控制台的「设备」里能看到并随时撤销。",
@@ -6183,6 +6208,20 @@ LibraryServerSettingCard(
                         name = "Emby",
                         report = embyReport,
                         view = extraUi.servers["emby"],
+                        facts = facts, details = extraUi.linkedLibraries, probe = extraUi.mediaReports["emby"],
+                        interval = feiniuSyncInterval, changeInterval = { next ->
+                            val previous = feiniuSyncInterval
+                            pushLibraryEvery(parseEveryMinutes(next)) { err ->
+                                if (feiniuSyncInterval == next) {
+                                    feiniuSyncInterval = previous
+                                    folderScanInterval = previous
+                                }
+                                embyNotice = err
+                                extraUi.embyNoticeIsError = true
+                            }
+                            feiniuSyncInterval = next
+                            folderScanInterval = next
+                        },
                         defaultPort = 8096,
                         supportsApiKey = true,
                         tokenHint = "密码只用来换 Emby 发的访问令牌，不保存；在 Emby 控制台的「设备」里能看到并随时撤销。",
@@ -11298,6 +11337,11 @@ private fun LibraryServerSettingCard(
     name: String,
     report: SettingReport,
     view: LibraryServerView?,
+    facts: LibraryFacts?,
+    details: JSONObject?,
+    probe: JSONObject?,
+    interval: String,
+    changeInterval: (String) -> Unit,
     defaultPort: Int,
     supportsApiKey: Boolean,
     tokenHint: String,
@@ -11367,7 +11411,13 @@ private fun LibraryServerSettingCard(
         onToggleExpand = onToggleExpand,
     ) {
         if (formOpen) {
-            SubAddressField(label = "地址", value = url, onValueChange = onUrlChange)
+            val app = LocalContext.current.applicationContext as? TrackFerryApp
+            val host = runCatching { java.net.URI(app?.activeBaseUrl().orEmpty()).host }.getOrNull()
+            SubAddressField(label = "地址", value = url, onValueChange = { if (!connecting) onUrlChange(it) })
+            if (host != null && url != "http://$host:$defaultPort") {
+                Text("也装在这台 NAS 上？", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                PwaButton("$name :$defaultPort", small = true, enabled = !connecting, onClick = { onUrlChange("http://$host:$defaultPort") })
+            }
             Text("$name 网页的地址，带端口（默认 $defaultPort）；反向代理有子路径的，子路径也写上", color = palette.ink3, fontSize = 11.5.sp)
             if (supportsApiKey) {
                 Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
@@ -11380,13 +11430,18 @@ private fun LibraryServerSettingCard(
             Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
             SubAddressField(label = if (byKey) "用户名（可不填）" else "用户名", value = user, onValueChange = onUserChange)
             Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-            SubPasswordField(label = if (byKey) "API 密钥" else "密码", value = secret, onValueChange = onSecretChange)
+            var reveal by remember(byKey) { mutableStateOf(false) }
+            val secretLabel = if (byKey) "API 密钥" else "密码"
+            if (reveal) SubAddressField(secretLabel, secret) { if (!connecting) onSecretChange(it) }
+            else SubPasswordField(secretLabel, secret, !connecting, onSecretChange)
+            PwaButton((if (reveal) "隐藏" else "显示") + secretLabel, small = true, onClick = { reveal = !reveal })
+            if (connecting || probe != null) ServerSteps(probe, connecting, library = true)
             Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
             Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
                 SubActionPill(
                     label = if (connecting) "正在连接…" else "连接",
                     accent = true,
-                    enabled = canConnect && !connecting,
+                    enabled = canConnect && !connecting && url.isNotBlank() && (byKey || user.isNotBlank()) && secret.isNotBlank(),
                     onClick = onConnect,
                 )
                 SubActionPill("取消", enabled = !connecting, onClick = onCancelForm)
@@ -11399,6 +11454,20 @@ private fun LibraryServerSettingCard(
                 lineHeight = 16.sp,
             )
         } else if (linked) {
+            if (serving) {
+                if (!view?.error.isNullOrBlank()) Text("$name 刚才没有应答。${view?.error}。服务器恢复后自动接上，不用重新登录。", color = palette.bad)
+                LibraryScanInfo(facts?.root, name.lowercase())
+                SettingChoiceRow("自动同步", "$name 里新加的歌、收藏和歌单隔多久读一次",
+                    listOf("每 5 分钟", "每 15 分钟", "每 30 分钟", "每 1 小时", "每 3 小时", "每 6 小时", "每 12 小时", "每 24 小时", "关"), interval, onSelect = changeInterval)
+                details?.optJSONArray("libraries")?.let { list ->
+                    for (i in 0 until list.length()) {
+                        val item = list.optJSONObject(i) ?: continue
+                        if (item.optString("kind") != name.lowercase()) continue
+                        item.optString("server_version").takeIf { it.isNotEmpty() }?.let { SettingKeyValueRow("版本", it) }
+                        item.optLong("linked_ms").takeIf { it > 0 }?.let { SettingKeyValueRow("连接", com.trackferry.nativeapp.core.agoText(it)) }
+                    }
+                }
+            }
             @OptIn(ExperimentalLayoutApi::class)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),

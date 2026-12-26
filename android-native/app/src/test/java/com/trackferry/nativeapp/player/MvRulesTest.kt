@@ -111,11 +111,15 @@ class MvRulesTest {
         assertTrue(MvPipPolicy.showFailureHint(inPictureInPicture = true, phase = MvPhase.FAILED))
         assertTrue(MvPipPolicy.showFailureHint(inPictureInPicture = true, phase = MvPhase.BLOCKED))
         assertTrue(MvPipPolicy.showFailureHint(inPictureInPicture = true, phase = MvPhase.HUSHING))
+        assertTrue(MvPipPolicy.showFailureHint(inPictureInPicture = true, phase = MvPhase.HELD))
         assertTrue(MvPipPolicy.showFailureHint(inPictureInPicture = true, phase = MvPhase.ASKING))
         assertFalse(MvPipPolicy.showFailureHint(inPictureInPicture = true, phase = MvPhase.ON))
         assertFalse(MvPipPolicy.showFailureHint(inPictureInPicture = false, phase = MvPhase.FAILED))
+        assertFalse(MvPipPolicy.showFailureHint(inPictureInPicture = false, phase = MvPhase.HELD))
         assertEquals("放不了，点开看看", MvPipPolicy.hintText(MvPhase.FAILED))
         assertEquals("等客厅音箱停下，点开看看", MvPipPolicy.hintText(MvPhase.HUSHING, "客厅音箱"))
+        assertEquals("客厅音箱没停下，点开看看", MvPipPolicy.hintText(MvPhase.HELD, "客厅音箱"))
+        assertEquals("音箱没停下，点开看看", MvPipPolicy.hintText(MvPhase.HELD))
         assertEquals("用流量看 MV？点开看看", MvPipPolicy.hintText(MvPhase.ASKING))
     }
 

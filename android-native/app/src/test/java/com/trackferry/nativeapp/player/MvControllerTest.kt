@@ -670,4 +670,60 @@ class MvControllerTest {
         assertEquals("", host.etags.last())
         assertTrue(host.listRechecks.last())
     }
+
+    @Test
+    fun folderScanRefreshesMvListAfterCompletionWithoutUiAndCancelsOnAccountReset() = runTest {
+        val mv = controller()
+        host.lists += Result.success(MvList("\"r1\"", emptySet(), rev = "r1"))
+        host.lists += Result.success(MvList("\"r2\"", setOf(11L), rev = "r2"))
+        host.lists += Result.success(MvList("\"r3\"", setOf(11L, 12L), rev = "r3"))
+
+        var polls = 0
+        mv.trackFolderScan(
+            initial = MvController.MvFolderSnapshot(scanning = true, videos = 0, payload = "s0"),
+            saved = true,
+            waitsMs = longArrayOf(100L),
+        ) {
+            polls += 1
+            if (polls == 1) MvController.MvFolderSnapshot(scanning = true, videos = 1, payload = "s1")
+            else MvController.MvFolderSnapshot(scanning = false, videos = 2, payload = "s2")
+        }
+        // 保存时先刷新一次
+        runCurrent()
+        assertEquals(1, host.etags.size)
+
+        // 第一次轮询视频数增长：刷新一次
+        advanceTimeBy(100L)
+        runCurrent()
+        assertEquals(1, polls)
+        assertEquals(setOf(11L), mv.owned.value)
+        assertEquals("s1", mv.folderScanPayload.value)
+
+        // 第二次轮询扫完：再刷新一次并停止轮询
+        advanceTimeBy(100L)
+        runCurrent()
+        assertEquals(2, polls)
+        assertEquals(setOf(11L, 12L), mv.owned.value)
+        assertEquals("s2", mv.folderScanPayload.value)
+
+        advanceTimeBy(500L)
+        runCurrent()
+        assertEquals(2, polls)
+
+        // 换账号（reset）后必须取消进行中的扫描跟踪，不再发请求
+        var afterResetPolls = 0
+        mv.trackFolderScan(
+            initial = MvController.MvFolderSnapshot(scanning = true, videos = 0, payload = "a0"),
+            saved = false,
+            waitsMs = longArrayOf(100L),
+        ) {
+            afterResetPolls += 1
+            MvController.MvFolderSnapshot(scanning = false, videos = 3, payload = "a1")
+        }
+        mv.reset()
+        advanceTimeBy(500L)
+        runCurrent()
+        assertEquals(0, afterResetPolls)
+        assertEquals(null, mv.folderScanPayload.value)
+    }
 }

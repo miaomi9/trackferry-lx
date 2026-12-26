@@ -8,7 +8,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -25,8 +24,9 @@ import com.trackferry.nativeapp.design.LocalPalette
 import com.trackferry.nativeapp.design.SvgPathIcon
 import com.trackferry.nativeapp.network.AdminApiException
 import com.trackferry.nativeapp.network.AdminApiHelper
+import com.trackferry.nativeapp.player.MvController
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -59,9 +59,15 @@ internal class FolderViewState {
 
 /** 要不要在曲库里显示按目录浏览的入口。同网页 `FoldersSettingCard.tsx`。 */
 @Composable
-internal fun FoldersViewCard(app: TrackFerryApp?, state: FolderViewState, sourcesKey: Any?, expanded: Boolean, onToggleExpand: () -> Unit) = with(state) {
+internal fun FoldersViewCard(
+    app: TrackFerryApp?,
+    state: FolderViewState,
+    sourcesKey: Any?,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    actionScope: CoroutineScope = rememberCoroutineScope(),
+) = with(state) {
     val palette = LocalPalette.current
-    val scope = rememberCoroutineScope()
     val live = AdminApiHelper.rememberIsLive(app)
 
     LaunchedEffect(app, live, sourcesKey) {
@@ -109,20 +115,23 @@ internal fun FoldersViewCard(app: TrackFerryApp?, state: FolderViewState, source
             error = ""
             if (!live) return@change
             busy = true
-            scope.launch {
-                AdminApiHelper.requestJson(app, "PUT", "/api/library/folders/setting", JSONObject().put("enabled", next))
-                    .onSuccess {
-                        enabled = it.optBoolean("folders_enabled", next)
-                        available = it.optBoolean("folders_available", available)
-                        readFailed = false
-                        folderViewChanges.update { n -> n + 1 }
-                    }
-                    .onFailure {
-                        enabled = before
-                        error = it.message ?: "没有保存，请重试"
-                        if (!expanded) onToggleExpand() // 收着时也要看得到原因
-                    }
-                busy = false
+            actionScope.launch {
+                try {
+                    AdminApiHelper.requestJson(app, "PUT", "/api/library/folders/setting", JSONObject().put("enabled", next))
+                        .onSuccess {
+                            enabled = it.optBoolean("folders_enabled", next)
+                            available = it.optBoolean("folders_available", available)
+                            readFailed = false
+                            folderViewChanges.update { n -> n + 1 }
+                        }
+                        .onFailure {
+                            enabled = before
+                            error = it.message ?: "没有保存，请重试"
+                            if (!expanded) onToggleExpand() // 收着时也要看得到原因
+                        }
+                } finally {
+                    busy = false
+                }
             }
         },
         expanded = (on || error.isNotEmpty()) && expanded,
@@ -214,7 +223,6 @@ internal object MvFolderWords {
 }
 
 private const val MV_FOLDERS = "/api/client/v1/mv/folders"
-private val mvWaits = longArrayOf(1_000, 1_000, 1_500, 2_000, 3_000, 5_000)
 
 internal class MvFoldersState {
     var data by mutableStateOf<MvFolders?>(null)
@@ -222,46 +230,65 @@ internal class MvFoldersState {
     var busy by mutableStateOf("")
     var error by mutableStateOf("")
     var note by mutableStateOf("")
-    var round by mutableIntStateOf(0) // 读过或存过一次就加一，从头等扫描
 }
 
 /** 单独存放的 MV 在哪。旧服务端没有这个接口时整块不出现。 */
 @Composable
-internal fun MvFoldersCard(app: TrackFerryApp?, state: MvFoldersState, expanded: Boolean, onToggle: () -> Unit) = with(state) {
+internal fun MvFoldersCard(
+    app: TrackFerryApp?,
+    state: MvFoldersState,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    actionScope: CoroutineScope = rememberCoroutineScope(),
+) = with(state) {
     val palette = LocalPalette.current
-    val scope = rememberCoroutineScope()
     val live = AdminApiHelper.rememberIsLive(app)
     var adding by remember { mutableStateOf(false) }
 
     suspend fun request(method: String, path: String, body: JSONObject?) = AdminApiHelper.requestJson(app, method, path, body).getOrThrow()
 
+    fun trackScan(now: MvFolders, saved: Boolean) {
+        val targetApp = app ?: return
+        targetApp.mv.trackFolderScan(
+            initial = MvController.MvFolderSnapshot(now.scanning, now.videos, now),
+            saved = saved,
+        ) {
+            val next = mvFolders(AdminApiHelper.requestJson(targetApp, "GET", MV_FOLDERS).getOrThrow())
+            MvController.MvFolderSnapshot(next.scanning, next.videos, next)
+        }
+    }
+
+    // 扫描跟踪在 MvController 应用级作用域里跑，离开设置页不断；卡片在场时同步最新进度
+    LaunchedEffect(app) {
+        val targetApp = app ?: return@LaunchedEffect
+        launch {
+            targetApp.mv.folderScanPayload.collect { payload ->
+                val folders = payload as? MvFolders ?: return@collect
+                data = folders
+                error = ""
+            }
+        }
+        launch {
+            targetApp.mv.folderScanError.collect { err ->
+                if (!err.isNullOrEmpty()) {
+                    data = data?.copy(scanning = false)
+                    error = err
+                }
+            }
+        }
+    }
+
     LaunchedEffect(app, live) {
         if (!live) return@LaunchedEffect
         AdminApiHelper.requestJson(app, "GET", MV_FOLDERS).onSuccess {
-            data = mvFolders(it)
+            val now = mvFolders(it)
+            data = now
             error = ""
-            round++
+            trackScan(now, saved = false)
         }.onFailure {
             if ((it as? AdminApiException)?.statusCode != 404) error = it.message ?: "暂时读不到 MV 文件夹。"
         }
         AdminApiHelper.requestJson(app, "GET", "/api/library").onSuccess { packaged = it.optBoolean("packaged") }
-    }
-    // 扫描中越等越久地再读，扫完或读不到就停；视频数变了，歌名旁的“MV”跟着刷新
-    LaunchedEffect(round) {
-        var step = 0
-        while (data?.scanning == true) {
-            delay(mvWaits[minOf(step++, mvWaits.lastIndex)])
-            val before = data ?: break
-            AdminApiHelper.requestJson(app, "GET", MV_FOLDERS).onSuccess {
-                val now = mvFolders(it)
-                data = now
-                error = ""
-                if (!now.scanning || now.videos != before.videos) app?.mv?.refresh()
-            }.onFailure {
-                data = before.copy(scanning = false)
-                error = it.message ?: "暂时读不到 MV 文件夹。"
-            }
-        }
     }
     // 演示模式没有真的文件夹可管
     if (!live || data == null && error.isEmpty()) return@with
@@ -272,8 +299,7 @@ internal fun MvFoldersCard(app: TrackFerryApp?, state: MvFoldersState, expanded:
         data = now
         error = ""
         note = MvFolderWords.saved(before, now, added)
-        app?.mv?.refresh()
-        round++
+        trackScan(now, saved = true)
     }
 
     val folders = data?.folders.orEmpty()
@@ -313,7 +339,7 @@ internal fun MvFoldersCard(app: TrackFerryApp?, state: MvFoldersState, expanded:
                         ) {
                             busy = folder.dir
                             note = ""
-                            scope.launch {
+                            actionScope.launch {
                                 try {
                                     save(data?.custom.orEmpty() - folder.dir)
                                 } catch (cancelled: CancellationException) {

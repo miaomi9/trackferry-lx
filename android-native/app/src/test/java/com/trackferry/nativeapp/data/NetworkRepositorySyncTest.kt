@@ -340,6 +340,43 @@ class NetworkRepositorySyncTest {
         }
     }
 
+    @Test
+    fun memberCannotFollowOrSyncNeteasePlaylist() = runBlocking {
+        val hits = java.util.concurrent.atomic.AtomicInteger(0)
+        server.createContext("/api/lists") { ex ->
+            hits.incrementAndGet()
+            respond(ex, 403, """{"error":"forbidden"}""")
+        }
+        val baseUrl = "http://127.0.0.1:${server.address.port}"
+        val cfg = ServerConfig(
+            serverId = "member-perm",
+            lanUrl = baseUrl,
+            deviceToken = "tok-member",
+            isSandboxMode = false,
+        )
+        val route = RouteStatus(kind = RouteKind.Lan, activeUrl = baseUrl, serverId = cfg.serverId)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val api = ClientApiService()
+        val repo = NetworkRepository(
+            filesDir = Files.createTempDirectory("tf-member-perm").toFile(),
+            apiService = api,
+            routeSelector = RouteSelector(api),
+            serverConfigProvider = { cfg },
+            routeStatusProvider = { route },
+            scope = scope,
+            canSettingsProvider = { false },
+        )
+        try {
+            val follow = repo.followNeteasePlaylist("123456", liked = false)
+            assertTrue("普通成员添加网易云歌单应直接失败", follow.isFailure)
+            val sync = repo.syncNeteasePlaylist("netease:123456")
+            assertTrue("普通成员刷新网易云歌单应直接失败", sync.isFailure)
+            assertEquals("普通成员被前端拦截，不应向服务端发出管理请求", 0, hits.get())
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private fun parseQuery(raw: String): Map<String, String> {
         if (raw.isBlank()) return emptyMap()
         return raw.split('&').mapNotNull { pair ->

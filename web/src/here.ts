@@ -118,7 +118,7 @@ let sleepUntil = 0;
 let sleepTimeout = 0;
 let lastHistoryLoad = -1;
 let autoAdvance = false;
-let previousVersion: { song: HereSong; load: number } | undefined;
+let previousVersion: { song: HereSong; at: number; load: number } | undefined;
 const playerUpdates = new Set<() => void>();
 const changed = () => playerUpdates.forEach((notify) => notify());
 const watchPlayer = (notify: () => void) => { playerUpdates.add(notify); return () => { playerUpdates.delete(notify); }; };
@@ -654,11 +654,10 @@ async function broken() {
   if (!x || loaded !== x.key) return;
   if (previousVersion?.load === loadID) {
     // 换版失败直接回退。缓冲时可能已暂停、继续或拖动到新位置。
-    const at = s.seeking ?? wanted?.ms ?? lastMediaTime;
-    const before = previousVersion.song;
+    const before = previousVersion;
     previousVersion = undefined;
-    line?.swap(before);
-    start(s.i, at, s.on);
+    line?.swap(before.song);
+    start(s.i, before.at, s.on);
     say('这个版本暂时放不了，已回到原来的版本');
     return;
   }
@@ -863,6 +862,8 @@ export const here = {
       report();
       return;
     }
+    // 回原版时用用户选的位置，不能被新版本较短的可播区间截掉。
+    if (previousVersion?.load === loadID) previousVersion.at = target;
     const ranges = mediaRanges(audio.seekable);
     if (hasSeekableRange(ranges) && reaches(audio, target, ranges)) {
       newIntent();
@@ -956,7 +957,7 @@ export const here = {
     if (!cur) return;
     newIntent();
     const at = Math.round(where());
-    previousVersion = { song: cur, load: loadID + 1 };
+    previousVersion = { song: cur, at, load: loadID + 1 };
     line?.swap({ ...x, key: `${x.key}@v${Date.now()}` });
     start(s.i, at, s.on);
   },

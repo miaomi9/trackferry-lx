@@ -674,6 +674,7 @@ for (const listen of [false, true]) {
     for (const [action, initial, playing, seconds] of [
       ['播放中', true, true, 17], ['已暂停', false, false, 17],
       ['暂停后拖动', true, false, 42], ['继续后拖动', false, true, 42],
+      ['新版较短', true, true, 42],
       ['打开 MV', true, false, 17], ['睡眠到点', true, false, 17],
       ['暂停时已就绪', true, false, 17],
     ]) {
@@ -685,6 +686,7 @@ for (const listen of [false, true]) {
           leave(2, { ...here, song: () => ({ ...hereSong(hereNow()), on: hereNow().on }) }, null, () => {});
         } else if (action === '睡眠到点') sleepAfter(1 / 60000);
         else if (action === '暂停时已就绪') { here.toggle(); ready(); done(); }
+        else if (action === '新版较短') { here.seek(42000); a.duration = 30; range([[0, 30]]); done(); }
         else if (action.endsWith('拖动')) { here.toggle(); here.seek(42000); }
       }, { initial, action });
       await t.waitForFunction((on) => hereNow().on === on && JSON.parse(sessionStorage.getItem('trackferry.play'))?.line.ops.length === 0, playing);

@@ -164,7 +164,10 @@ internal fun BatchActionBar(selection: TrackSelection) {
     var pending by remember(selection) { mutableStateOf<List<Track>?>(null) }
     BatchBar(selection.count, selection.full, selection.paged, onAll = {
         if (!selection.toggleAll()) Toast.makeText(context, "一次最多选 2,000 首，先加入这些，再选剩下的", Toast.LENGTH_LONG).show()
-    }, onCancel = selection::exit, onAdd = { pending = selection.ordered() })
+    }, onCancel = selection::exit, onAdd = {
+        val songs = selection.ordered()
+        if (songs.isEmpty()) selection.exit() else pending = songs
+    })
     pending?.takeIf { it.isNotEmpty() }?.let { songs ->
         BatchAddSheet(songs, onClose = { pending = null }, onDone = selection::exit)
     }

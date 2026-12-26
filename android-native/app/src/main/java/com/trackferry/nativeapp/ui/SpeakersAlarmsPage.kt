@@ -1404,10 +1404,14 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                                         AdminApiHelper.requestJson(app, "PUT", "/api/alarms/${saved.id}", alarmPayload(saved))
                                     }
                                     res.onSuccess {
-                                        AdminApiHelper.requestJson(app, "GET", "/api/alarms").onSuccess { applyAlarmsJson(it) }
                                         say(if (isNew) "已创建音乐闹钟" else "已保存闹钟修改", "ok")
                                         creatingAlarm = false
                                         editingAlarm = null
+                                        alarmEditorError = null
+                                        alarmSaving = false
+                                        scope.launch {
+                                            AdminApiHelper.requestJson(app, "GET", "/api/alarms").onSuccess { applyAlarmsJson(it) }
+                                        }
                                     }.onFailure { err ->
                                         alarmEditorError = err.message?.takeIf { it.isNotBlank() } ?: "保存闹钟失败"
                                     }
@@ -1432,9 +1436,14 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                                     AdminApiHelper.requestJson(app, "DELETE", "/api/alarms/$id")
                                         .onSuccess {
                                             alarms.removeAll { it.id == id }
+                                            say("已删除闹钟", "ok")
                                             creatingAlarm = false
                                             editingAlarm = null
-                                            say("已删除闹钟", "ok")
+                                            alarmEditorError = null
+                                            alarmSaving = false
+                                            scope.launch {
+                                                AdminApiHelper.requestJson(app, "GET", "/api/alarms").onSuccess { applyAlarmsJson(it) }
+                                            }
                                         }
                                         .onFailure { err ->
                                             alarmEditorError = err.message?.takeIf { it.isNotBlank() } ?: "删除闹钟失败"

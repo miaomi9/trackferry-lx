@@ -41,6 +41,9 @@ func (s *Server) registerMedia(ctx context.Context, m *media.Representation, lab
 func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request, it *item) {
 	f, err := it.media.Open(r.Context())
 	if err != nil {
+		w.Header().Del("Content-Disposition")
+		w.Header().Del("ETag")
+		w.Header().Del("Content-Type")
 		http.Error(w, "这首歌暂时放不了，无法取得完整的单曲", http.StatusBadGateway)
 		return
 	}

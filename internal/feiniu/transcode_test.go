@@ -42,6 +42,9 @@ type converter struct {
 
 	startError  bool
 	interrupted bool
+	stallBody   bool
+	pause       chan struct{}
+	resume      chan struct{}
 	raw         []byte
 	mu          sync.Mutex
 	starts      int
@@ -107,6 +110,24 @@ func (f *converter) serve(t *testing.T) *Manager {
 		}
 		var i int
 		fmt.Sscanf(name, "%05d.m4s", &i)
+		if f.pause != nil && i == 0 {
+			select {
+			case f.pause <- struct{}{}:
+			case <-r.Context().Done():
+				return
+			}
+			select {
+			case <-f.resume:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		if f.stallBody && i == 1 {
+			w.Write([]byte("partial body"))
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
 		if f.interrupted && i == 1 {
 			w.Header().Set("Content-Length", "8000")
 			w.Write([]byte("short"))

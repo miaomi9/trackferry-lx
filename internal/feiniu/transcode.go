@@ -36,7 +36,11 @@ func (m *Manager) MP3(ctx context.Context, guid string, kbps, rate int, w io.Wri
 	if m.isCue(guid) {
 		return 0, ErrCue
 	}
-	return m.transcode(ctx, guid, kbps, rate, w, nil)
+	c, err := m.client()
+	if err != nil {
+		return 0, err
+	}
+	return m.transcode(ctx, c, guid, kbps, rate, w, nil)
 }
 
 // CueResult describes only audio that passed all three length checks.
@@ -47,43 +51,12 @@ type CueResult struct {
 	SampleRate  int
 }
 
-// CueMP3 is the only audio source for an indexed CUE song. A single slot
-// keeps background imports from flooding the NAS, and quit is per GUID.
-func (m *Manager) CueMP3(ctx context.Context, guid string, rate int, declared time.Duration, w io.Writer) (CueResult, error) {
-	if declared <= 0 {
-		return CueResult{}, ErrCueLength
-	}
-	m.mu.Lock()
-	if m.cueSlot == nil {
-		m.cueSlot = make(chan struct{}, 1)
-	}
-	slot := m.cueSlot
-	m.mu.Unlock()
-	select {
-	case slot <- struct{}{}:
-		defer func() { <-slot }()
-	case <-ctx.Done():
-		return CueResult{}, ctx.Err()
-	}
-	result := CueResult{Declared: declared}
-	short, err := m.transcode(ctx, guid, 320, rate, w, &result)
-	if err != nil {
-		return CueResult{}, err
-	}
-	result.MissingTail = short
-	return result, nil
-}
-
 var (
 	ErrCueLength = errors.New("飞牛分轨时长与曲库不符")
 	ErrCueStart  = errors.New("飞牛无法从这首歌的起点转码")
 )
 
-func (m *Manager) transcode(ctx context.Context, guid string, kbps, rate int, w io.Writer, cue *CueResult) (short time.Duration, err error) {
-	c, err := m.client()
-	if err != nil {
-		return 0, err
-	}
+func (m *Manager) transcode(ctx context.Context, c *client, guid string, kbps, rate int, w io.Writer, cue *CueResult) (short time.Duration, err error) {
 	defer func() {
 		// Only what says something about the link itself: a song that does not convert is not.
 		if err == nil || errors.Is(err, ErrAuth) || errors.Is(err, ErrCert) || errors.Is(err, ErrGate) || errors.Is(err, ErrGateCode) {
@@ -172,6 +145,9 @@ func (m *Manager) transcode(ctx context.Context, guid string, kbps, rate int, w 
 			if cue != nil && rate == 48000 {
 				wait = min(wait, 2*time.Second)
 			}
+		}
+		if cue != nil && (dir+p.name == "/track/stream" || strings.ContainsAny(p.name, "%#")) {
+			return 0, ErrCue
 		}
 		b, err := c.fetch(ctx, dir+p.name, wait, 16<<20)
 		if err != nil {
@@ -359,7 +335,7 @@ func (f *frames) duration() time.Duration {
 // container, login failure or cancelled request is never a missing tail.
 func missingPiece(err error) bool {
 	var status *HTTPError
-	var timeout interface{ Timeout() bool }
+	var timeout *transportError // only before headers, never a stalled partial body
 	return errors.As(err, &status) && (status.Status == 404 || status.Status == 504) || errors.As(err, &timeout) && timeout.Timeout()
 }
 

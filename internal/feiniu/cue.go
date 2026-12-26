@@ -22,7 +22,6 @@ type CueCache struct {
 	Manager *Manager
 	MP3     *stream.MP3
 	stale   sync.Map // cache generation -> definite mismatch on rebuild
-
 }
 
 func (c *CueCache) Scope() string {
@@ -62,7 +61,7 @@ func (c *CueCache) write(ctx context.Context, tmp, guid string, src media.CueSou
 		return CueResult{}, 0, "", err
 	}
 	hash := sha256.New()
-	result, err := c.Manager.CueMP3(ctx, guid, src.Rate, time.Duration(src.DeclaredMS)*time.Millisecond, io.MultiWriter(f, hash))
+	result, err := c.convert(ctx, guid, src, io.MultiWriter(f, hash))
 	size, seekErr := f.Seek(0, io.SeekCurrent)
 	if closeErr := f.Close(); err == nil {
 		err = errors.Join(seekErr, closeErr)
@@ -101,6 +100,9 @@ func (c *CueCache) Open(ctx context.Context, guid string, cue *media.Cue, size i
 	if err != nil {
 		return nil, err
 	}
+	if cue.Source.Scope != c.Scope() || !c.Manager.Ready() {
+		return nil, ErrNotLinked
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -115,4 +117,38 @@ func (c *CueCache) Open(ctx context.Context, guid string, cue *media.Cue, size i
 		return nil, io.ErrUnexpectedEOF
 	}
 	return f, nil
+}
+
+// convert is the only audio source for an indexed CUE song. A single slot
+// keeps background imports from flooding the NAS, and quit is per GUID.
+func (cache *CueCache) convert(ctx context.Context, guid string, src media.CueSource, w io.Writer) (CueResult, error) {
+	m := cache.Manager
+	declared := time.Duration(src.DeclaredMS) * time.Millisecond
+	if declared <= 0 {
+		return CueResult{}, ErrCueLength
+	}
+	m.mu.Lock()
+	if m.cueSlot == nil {
+		m.cueSlot = make(chan struct{}, 1)
+	}
+	slot := m.cueSlot
+	m.mu.Unlock()
+	select {
+	case slot <- struct{}{}:
+		defer func() { <-slot }()
+	case <-ctx.Done():
+		return CueResult{}, ctx.Err()
+	}
+	// The account may have changed while this conversion was waiting.
+	c, err := m.client()
+	if err != nil || src.Scope != cache.Scope() || !m.Ready() {
+		return CueResult{}, ErrNotLinked
+	}
+	result := CueResult{Declared: declared}
+	short, err := m.transcode(ctx, c, guid, 320, src.Rate, w, &result)
+	if err != nil {
+		return CueResult{}, err
+	}
+	result.MissingTail = short
+	return result, nil
 }

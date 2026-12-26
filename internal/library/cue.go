@@ -221,7 +221,7 @@ func (l *Library) Media(rel string) *media.Representation {
 		return nil
 	}
 	m := &media.Representation{Format: t.Format, Size: t.Size, Duration: time.Duration(t.DurationMS) * time.Millisecond, Version: t.Cue.Version}
-	if l.CueCache == nil || l.CueCache.NeedsCheck(t.Cue) || l.CueCache.Scope() != t.Cue.Source.Scope {
+	if srv := l.ServerOf(rel); srv == nil || !srv.Ready() || l.CueCache == nil || l.CueCache.NeedsCheck(t.Cue) || l.CueCache.Scope() != t.Cue.Source.Scope {
 		m.Size = 0
 	}
 	m.Open = func(ctx context.Context) (media.Reader, error) {

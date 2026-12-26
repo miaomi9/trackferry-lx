@@ -2,6 +2,7 @@ package feiniu
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -126,5 +127,70 @@ func TestCue48KLastSegment(t *testing.T) {
 		if err != nil || r.Duration != want || cue.MissingMS != 4800-want.Milliseconds() || n != int64(f.audio.Len()) || !f.quit {
 			t.Fatal(cue, n, r, err)
 		}
+	}
+}
+
+func TestCue48KTimeoutBeforeAndAfterHeaders(t *testing.T) {
+	old := lastWait
+	lastWait = 250 * time.Millisecond
+	defer func() { lastWait = old }()
+	for _, body := range []bool{false, true} {
+		f := &converter{rate: 48000, pieces: []int{80, 40}, hang: map[int]bool{1: true}, stallBody: body}
+		c, src := testCueCache(t, f, 2880)
+		cue, _, _, err := c.Verify(t.Context(), "g1", src)
+		if body && err == nil {
+			t.Fatal("kept a timed-out partial body")
+		}
+		if !body && (err != nil || cue.MissingMS != 960) {
+			t.Fatal(cue, err)
+		}
+	}
+}
+
+func TestCueCancelledListenerAndAccountChange(t *testing.T) {
+	f := &converter{rate: 44100, pieces: []int{77, 76, 20}}
+	c, src := testCueCache(t, f, 4520)
+	cue, n, _, err := c.Verify(t.Context(), "g1", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := cueKey("g1", cue)
+	path, _ := c.MP3.Cached(key)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	f.pause, f.resume = make(chan struct{}, 1), make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first := make(chan error, 1)
+	go func() { _, err := c.Open(ctx, "g1", cue, n); first <- err }()
+	select {
+	case <-f.pause:
+	case err := <-first:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no conversion")
+	}
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, ok := c.MP3.Cached(key); ok {
+		t.Fatal("partial file visible")
+	}
+	close(f.resume)
+	h, err := c.Open(t.Context(), "g1", cue, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	if f.starts != 2 {
+		t.Fatal(f.starts)
+	}
+	c.Manager.mu.Lock()
+	c.Manager.ses.User = "another"
+	c.Manager.mu.Unlock()
+	if _, err := c.Open(t.Context(), "g1", cue, n); !errors.Is(err, ErrNotLinked) {
+		t.Fatal("reused a different account's audio", err)
 	}
 }

@@ -179,7 +179,7 @@ func TestFeiniuCuePlayback(t *testing.T) {
 	broken.Store(true)
 	s.Stream.MP3.SetDir(t.TempDir())
 	w = clientCall(h, "GET", clientAPI+"/download/"+id+"?quality=128&codec=aac", token, "", nil, "")
-	if w.Code != 502 || bytes.Contains(w.Body.Bytes(), audio) {
+	if w.Code != 502 || bytes.Contains(w.Body.Bytes(), audio) || w.Header().Get("Content-Disposition") != "" || w.Header().Get("ETag") != "" {
 		t.Fatal(w.Code)
 	}
 	if _, ok, err := d.TrackOf("fake", route, nil); ok || err == nil {

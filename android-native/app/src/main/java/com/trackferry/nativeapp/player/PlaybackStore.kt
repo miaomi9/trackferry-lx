@@ -192,6 +192,11 @@ class PlaybackStore(
     /** 已经从远端接回本机在放：不再放回旧的本机列表。 */
     fun dropLocalSession() = synchronized(queueLock) { savedLocal = null }
 
+    /** 和本机清空列表一样，仍沿用本机的播放方式。 */
+    internal fun clearSavedLocalQueue() = synchronized(queueLock) {
+        savedLocal = savedLocal?.let { LocalSession(PlaybackSnapshot(playMode = it.state.playMode), null, 0L) }
+    }
+
     /** 查看的音箱/电视没在放：歌、进度、列表都清掉，显示「没在放」，不留上一台的残影。 */
     fun showRemoteIdle() = synchronized(queueLock) {
         resetNativeQueue(emptyList(), -1)

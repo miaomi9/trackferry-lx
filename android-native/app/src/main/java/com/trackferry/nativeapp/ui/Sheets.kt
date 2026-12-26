@@ -790,7 +790,7 @@ internal fun TrackMenuSheetContent(
     val glassHiBg = if (palette.isDark) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.80f)
     val glassHiRim = if (palette.isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.95f)
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
         // 输出选择行：点击压入二级 Output 弹窗
         if (!LocalListening.current) SheetOptionRow(
             selected = false,
@@ -1095,7 +1095,7 @@ internal fun ThemeSheetContent(
         ThemeModeOption.Dark -> "固定深色 · 当前「${currentPreset.label}」"
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
         // 分段控制：「跟随系统 / 浅色 / 深色」
         Row(
             modifier = Modifier
@@ -2572,7 +2572,7 @@ internal fun RecordDetailSheetContent(
     val momentText = remember(entry.playedAtMs) { formatHistoryMoment(entry.playedAtMs) }
     val canReplay = !entry.isNative && (entry.trackId.isNotBlank() || entry.onlineKey.isNotBlank())
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
         // 顶部曲目行（对齐 .rc-song）
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -3648,7 +3648,10 @@ internal fun QualitySheetContent(
     }
     val selectedRateLabel = rateOptions.firstOrNull { it.first == currentTier }?.second ?: "原文件"
 
-    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp)) {
+    Column(
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
+    ) {
         // 1:1 复刻 web/src/components/Quality.tsx:165-180 .rate-pick
         Column(
             modifier = Modifier
@@ -3866,7 +3869,10 @@ internal fun OutputSheetContent(
     val visibleTargets = remember(targets) {
         targets.filter { it.kind == OutputKind.Local || it.isOnline }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp / 2)) {
+    Column(
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp / 2),
+    ) {
         visibleTargets.forEach { target ->
             val selected = target.id == activeTargetId
             val flow = if (target.kind == OutputKind.XiaoAi) liveSnapshot.onDeck(target.id) else null
@@ -4014,7 +4020,10 @@ internal fun SwitchOutputSheetContent(
     var doneTargetId by remember { mutableStateOf("") }
     var inlineError by remember { mutableStateOf<String?>(null) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xsDp)) {
+    Column(
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xsDp),
+    ) {
         if (choices.isEmpty()) {
             Text(
                 text = "当前没有其他在线的音箱或电视可切换。",

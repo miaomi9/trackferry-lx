@@ -192,6 +192,39 @@ class NetworkRepositorySyncTest {
     }
 
     @Test
+    fun favoriteRemovalChoosesLocationsAndUsesConfirmedHeart() = runBlocking {
+        val base = "http://127.0.0.1:${server.address.port}"
+        val api = ClientApiService()
+        val sent = AtomicReference("")
+        server.createContext("/api/library/tracks/7/favorite") { ex ->
+            respond(ex, 200, """{"favorite":true,"locations":[{"id":"local"},{"id":"remote"}]}""")
+        }
+        server.createContext("/api/library/online/favorite") { ex ->
+            respond(ex, 200, """{"favorite":true,"locations":[{"id":"local"}]}""")
+        }
+        server.createContext("/api/client/v1/favorites") { ex ->
+            sent.set(ex.requestBody.bufferedReader().readText())
+            respond(ex, 200, """{"favorite":true,"targets":[{"id":"local","status":"changed"}]}""")
+        }
+        assertTrue(api.favoriteState(base, validToken, "7").needsChoice)
+        assertTrue(!api.favoriteState(base, validToken, "online:demo:2").needsChoice)
+        val reply = api.removeFavorite(base, validToken, trackId = 7, targets = listOf("local")).getOrThrow()
+        assertTrue(reply.favorite && !reply.results.incomplete)
+        assertEquals("local", org.json.JSONObject(sent.get()).getJSONArray("targets").getString(0))
+    }
+
+    @Test
+    fun retryReplacesOnlyFailedTargetsAndKeepsSkippedVisible() {
+        fun parse(json: String) = com.trackferry.nativeapp.network.WriteResults.parse(org.json.JSONObject(json))
+        val report = parse("""{"targets":[{"id":"a","status":"changed"},{"id":"b","status":"skipped"},{"id":"c","status":"failed"}]}""")
+        assertEquals(listOf("c"), report.failedIds)
+        val after = report.withRetry(parse("""{"targets":[{"id":"c","status":"queued"}]}"""))
+        assertTrue(after.incomplete && after.failedIds.isEmpty())
+        assertEquals(listOf("changed", "skipped", "queued"), after.targets.map { it.status })
+        assertTrue(runCatching { report.withRetry(parse("""{"targets":[{"id":"b","status":"changed"}]}""")) }.isFailure)
+    }
+
+    @Test
     fun batchWritesPreserveOrderAndReportPartialFailure() = runBlocking {
         val base = "http://127.0.0.1:${server.address.port}"
         val cfg = ServerConfig(lanUrl = base, deviceToken = validToken, serverId = serverId, isSandboxMode = false)
@@ -217,7 +250,9 @@ class NetworkRepositorySyncTest {
             val added = repo.addTracksToPlaylists(listOf("local:1"), listOf("3", "2", "3").map { sample.copy(id = it) })
             val songs = org.json.JSONObject(sent.get()).getJSONArray("songs")
             assertEquals(listOf(3L, 2L), List(songs.length()) { songs.getJSONObject(it).getLong("track_id") })
-            assertTrue(added.exceptionOrNull()?.message?.contains("新增 1 首，1 首未加入") == true)
+            assertTrue(added.incomplete)
+            assertEquals(listOf("local:1"), added.failedIds)
+            assertEquals("新增 1 首，1 首未加入", added.targets.single().detail)
             val result = repo.acquireTracks(List(51) { sample.copy(id = "demo:$it", sourceKey = "demo") })
             assertEquals(listOf(50, 1), lengths.toList())
             assertTrue(result.exceptionOrNull()?.message?.contains("已确认 50 首") == true)

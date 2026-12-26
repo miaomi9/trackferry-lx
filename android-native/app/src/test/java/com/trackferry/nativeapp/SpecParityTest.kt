@@ -134,6 +134,27 @@ class SpecParityTest {
     }
 
     @Test
+    fun listWriteResultsShowOnlyFailedRetryTargets() {
+        val report = com.trackferry.nativeapp.network.WriteResults(listOf(
+            com.trackferry.nativeapp.network.WriteTarget("a", "甲", "queued"),
+            com.trackferry.nativeapp.network.WriteTarget("b", "乙", "failed", "未连接"),
+            com.trackferry.nativeapp.network.WriteTarget("c", "丙", "skipped"),
+        ))
+        var retried = emptyList<String>()
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                Box(Modifier.width(360.dp)) {
+                    com.trackferry.nativeapp.ui.WriteResultsPanel(report, false, null) { retried = it }
+                }
+            }
+        }
+        report.targets.forEach { rule.onNodeWithText(it.name).assertIsDisplayed() }
+        rule.onNodeWithText(report.targets[1].detail).assertIsDisplayed()
+        rule.onNodeWithText("重试失败的位置").performClick()
+        rule.runOnIdle { assertTrue(retried == listOf("b")) }
+    }
+
+    @Test
     fun familyPanelUsesSharedSpacingAndRadius() {
         rule.setContent {
             TrackFerryTheme(preset = ThemePreset.Night) {

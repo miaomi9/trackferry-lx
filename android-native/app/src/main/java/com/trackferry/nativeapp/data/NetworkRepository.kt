@@ -29,6 +29,9 @@ import com.trackferry.nativeapp.model.TalkLoadStatus
 import com.trackferry.nativeapp.model.TalkUiState
 import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.network.ClientApiService
+import com.trackferry.nativeapp.network.FavoriteState
+import com.trackferry.nativeapp.network.WriteResults
+import com.trackferry.nativeapp.network.WriteTarget
 import com.trackferry.nativeapp.network.CommentsPagePayload
 import com.trackferry.nativeapp.network.LyricsPayload
 import com.trackferry.nativeapp.network.LibrarySyncPayload
@@ -767,68 +770,129 @@ class NetworkRepository(
         return searchLocalTracks(q)
     }
 
-    override fun toggleFavorite(trackId: String) {
-        val targetTrack = getTrack(trackId)
-        writeFavorite(trackId, targetTrack, targetTrack?.isFavorite != true)
-    }
+    /** 在点击时绑定账号、服务器和使用模式。重试、批量及先建后加都沿用这次身份。 */
+    internal inner class ListSession {
+        private val generation = syncGeneration.get()
+        private val mode = homeGeneration.get()
+        private val config = serverConfigProvider()
+        fun current() = generation == syncGeneration.get() && mode == homeGeneration.get() &&
+            serverConfigProvider().let { it.deviceToken == config.deviceToken && it.serverId == config.serverId &&
+                it.lanUrl == config.lanUrl && it.wanUrl == config.wanUrl && it.isSandboxMode == config.isSandboxMode }
 
-    override fun setFavorite(track: Track, enabled: Boolean) {
-        writeFavorite(track.id, getTrack(track.id) ?: track, enabled)
-    }
+        fun checkCurrent() = check(current()) { "服务端或账号已切换，请重新打开" }
 
-    private fun writeFavorite(trackId: String, targetTrack: Track?, nextFav: Boolean) {
-        val generation = syncGeneration.get()
-        scope.launch(Dispatchers.IO) {
+        fun connection(): Pair<String, String> {
+            checkCurrent()
+            val connection = resolveConnection() ?: error("未连接到 TrackFerry 服务端")
+            checkCurrent()
+            return connection
+        }
+
+        suspend fun request(method: String, path: String, body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
+            val (base, token) = connection()
+            val response = postAdminJson(base, token, method, path, body)
+            checkCurrent()
+            response.getOrThrow()
+        }
+
+        suspend fun favoriteState(track: Track): FavoriteState {
+            val (base, token) = connection()
+            val id = if (track.id.toLongOrNull() != null) track.id else resolveOnlineKeyForTrack(track)
+            return apiService.favoriteState(base, token, id).also { checkCurrent() }
+        }
+
+        suspend fun writeFavorite(track: Track, enabled: Boolean, targets: List<String>): WriteResults = withContext(Dispatchers.IO) {
             favoriteWrites.withLock {
-                if (generation != syncGeneration.get()) return@launch
-                val (baseUrl, token) = resolveConnection() ?: return@launch onWriteError("未连接服务器，收藏未修改")
+                val (baseUrl, token) = connection()
+                val trackId = track.id
                 val numericId = trackId.toLongOrNull()
-                val key = if (numericId == null) trackId.removePrefix("online:") else null
-                val result = if (nextFav) apiService.addFavorite(baseUrl, token, numericId, key, targetTrack?.title, targetTrack?.artist)
-                    else apiService.removeFavorite(baseUrl, token, numericId, key)
-                if (generation != syncGeneration.get()) return@launch
-                result.getOrElse {
-                    onWriteError(it.message ?: "收藏未确认，请刷新")
-                    _library.update { snapshot -> snapshot.copy(catalogRevision = snapshot.catalogRevision + 1) }
-                    return@launch
-                }
+                val key = if (numericId == null) resolveOnlineKeyForTrack(track) else null
+                val result = if (enabled) apiService.addFavorite(baseUrl, token, numericId, key, track.title, track.artist, targets)
+                    else apiService.removeFavorite(baseUrl, token, numericId, key, targets)
+                checkCurrent()
+                val reply = result.getOrThrow()
+                val favorite = reply.favorite
                 syncMutex.withLock {
-                    if (generation != syncGeneration.get()) return@launch
+                    checkCurrent()
                     if (sqliteMirror != 0L && numericId != null) {
                         mirrorCall(sqliteMirror, JSONObject().put("op", "set_favorite").put("id", trackId)
-                            .put("enabled", nextFav).toString())
+                            .put("enabled", favorite).toString())
                     }
-                    if (numericId == null && targetTrack != null) {
-                        if (nextFav) onlineFavorites[trackId] = targetTrack.copy(isFavorite = true)
+                    if (numericId == null) {
+                        if (favorite) onlineFavorites[trackId] = track.copy(isFavorite = true)
                         else onlineFavorites.remove(trackId)
                     }
                     _library.update { snap -> snap.copy(
-                        tracks = snap.tracks.map { if (it.id == trackId) it.copy(isFavorite = nextFav) else it },
+                        tracks = snap.tracks.map { if (it.id == trackId) it.copy(isFavorite = favorite) else it },
                         catalogRevision = snap.catalogRevision + 1,
                     ) }
-                    confirmedFavorites.emit(trackId to nextFav)
-                    onFavoriteConfirmed(trackId, nextFav)
+                    confirmedFavorites.emit(trackId to favorite)
+                    onFavoriteConfirmed(trackId, favorite)
                     persistMirrorAsync()
                 }
+                reply.results
             }
         }
     }
 
-    /** 一次选定的曲库歌曲按显示顺序写入，保留每张歌单的反馈，纯听和家庭模式共用。 */
-    suspend fun addTracksToPlaylists(ids: List<String>, tracks: List<Track>): Result<String> = runCatching {
+    override fun toggleFavorite(trackId: String) {
+        getTrack(trackId)?.let { setFavorite(it, !it.isFavorite) }
+    }
+
+    override fun setFavorite(track: Track, enabled: Boolean) {
+        val session = ListSession()
+        scope.launch {
+            runCatching {
+                check(enabled || !session.favoriteState(track).needsChoice) { "请选择要移除的收藏位置" }
+                val results = session.writeFavorite(track, enabled, emptyList())
+                check(!results.incomplete) { results.targets.joinToString("；") { it.name + " · " + it.detail } }
+            }.onFailure { if (session.current()) onWriteError(it.message ?: "收藏未确认，请刷新") }
+        }
+    }
+
+    /** 批量保留显示顺序和每张歌单的结果。纯听模式单曲要分别调用各歌单的接口。 */
+    internal suspend fun addTracksToPlaylists(
+        ids: List<String>, tracks: List<Track>, session: ListSession = ListSession(),
+        single: Boolean = false, names: Map<String, String> = emptyMap(),
+    ): WriteResults {
         require(ids.size in 1..30) { "请选择 1 到 30 张歌单" }
-        val numbers = tracks.map { it.id.toLongOrNull()?.takeIf { id -> id > 0 } ?: error("请选择曲库歌曲") }.distinct()
-        require(numbers.size in 1..2000) { "一次请选择 1 到 2,000 首" }
-        val songs = JSONArray().apply { numbers.forEach { put(JSONObject().put("track_id", it)) } }
-        val body = JSONObject().put("ids", JSONArray(ids)).put("songs", songs)
-        val targets = confirmedWrite("POST", "/api/lists/playlist-writes/batch", body).getOrThrow().getJSONArray("targets")
-        val results = List(targets.length()) { targets.getJSONObject(it) }
-        check(results.map { it.getString("id") }.toSet() == ids.toSet()) { "未收到全部歌单的写入结果，请刷新后核对" }
+        val body = JSONObject().put("ids", JSONArray(ids))
+        val results = if (single) {
+            val track = tracks.single()
+            val song = JSONObject().apply {
+                val numeric = track.id.toLongOrNull()
+                if (numeric != null) put("track_id", numeric) else {
+                    put("key", resolveOnlineKeyForTrack(track))
+                    if (homeAllowed) put("title", track.title).put("artist", track.artist).put("album", track.album)
+                }
+            }
+            if (homeAllowed) {
+                WriteResults.parse(session.request("POST", "/api/lists/playlist-writes", body.put("song", song)), ids)
+            } else WriteResults(ids.map { id ->
+                val name = names[id] ?: id
+                try {
+                    val r = session.request("POST", "/api/library/playlists/${encodePathSegment(id)}/tracks", song)
+                    WriteTarget(id, name, when {
+                        r.optBoolean("queued") -> "queued"
+                        r.getBoolean("changed") -> "changed"
+                        else -> "unchanged"
+                    })
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) {
+                    session.checkCurrent()
+                    WriteTarget(id, name, "failed", e.message ?: "加入歌单失败")
+                }
+            })
+        } else {
+            val numbers = tracks.map { it.id.toLongOrNull()?.takeIf { id -> id > 0 } ?: error("请选择曲库歌曲") }.distinct()
+            require(numbers.size in 1..2000) { "一次请选择 1 到 2,000 首" }
+            val songs = JSONArray().apply { numbers.forEach { put(JSONObject().put("track_id", it)) } }
+            WriteResults.parse(session.request("POST", "/api/lists/playlist-writes/batch", body.put("songs", songs)), ids)
+        }
+        session.checkCurrent()
         ids.forEach { playlistTracksCache.remove(it) }
-        scope.launch { refreshPlaylists() }
-        val summary = results.joinToString("；") { it.optString("name") + " · " + it.optString("message", "未确认") }
-        check(results.all { it.optString("status") in setOf("changed", "unchanged", "queued") }) { summary }
-        summary
+        scope.launch { if (session.current()) refreshPlaylists() }
+        return results
     }
 
     /** 转存任务按服务端上限分批。一次操作只能写入开始时选定的服务器。 */

@@ -179,6 +179,7 @@ fun LibraryScreen(
     onToggleDownload: (String) -> Unit,
     pendingRoute: LibraryRoute? = null,
     onConsumePendingRoute: () -> Unit = {},
+    onPageChange: (LibraryRoute) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val actions = LocalTrackFerryActions.current
@@ -187,6 +188,7 @@ fun LibraryScreen(
     val application = LocalContext.current.applicationContext as? TrackFerryApp
     val mirrorRepository = application?.networkRepository?.takeIf { library.trackCount != null }
 
+    LaunchedEffect(route) { onPageChange(route) }
     LaunchedEffect(pendingRoute) {
         if (pendingRoute != null && (application?.currentMe?.value?.isLocalPlayer != true || pendingRoute != LibraryRoute.Missing)) {
             route = pendingRoute

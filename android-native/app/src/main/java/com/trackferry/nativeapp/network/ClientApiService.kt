@@ -809,26 +809,48 @@ class ClientApiService(
         }
     }
 
-    private fun checkFavoriteWrite(text: String, enabled: Boolean): Boolean {
-        val response = JSONObject(text)
-        if (response.has("targets")) {
-            val outcome = TfCoreBridge.writeOutcome(response) ?: error("未收到有效的收藏结果")
-            check(outcome.getString("error").isBlank()) { outcome.getString("error") }
+    internal suspend fun favoriteState(baseUrl: String, token: String, trackId: String): FavoriteState =
+        withContext(Dispatchers.IO) {
+            val path = trackId.toLongOrNull()?.let { "tracks/$it/favorite" }
+                ?: "online/favorite?key=${encodeQuery(trackId.removePrefix("online:"))}"
+            val req = authorizedBuilder("${baseUrl.trimEnd('/')}/api/library/$path", token).get().build()
+            baseClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error(extractErrorMessage(text, "无法读取收藏位置，请刷新后重试"))
+                val root = JSONObject(text)
+                val locations = root.optJSONArray("locations") ?: JSONArray()
+                FavoriteState(root.getBoolean("favorite"), List(locations.length()) { i ->
+                    val location = locations.getJSONObject(i)
+                    val id = location.getString("id")
+                    check(id.isNotBlank()) { "无法确认收藏位置" }
+                    id to location.optString("name").ifBlank { id }
+                })
+            }
         }
-        check(response.opt("favorite") == enabled) { "服务器未确认收藏状态" }
-        return true
+
+    private fun checkFavoriteWrite(text: String, enabled: Boolean, targets: List<String>): FavoriteWrite {
+        val response = JSONObject(text)
+        val favorite = response.opt("favorite") as? Boolean ?: error("服务器未确认收藏状态")
+        val results = if (response.has("targets")) WriteResults.parse(response, targets) else {
+            check(targets.isEmpty() && favorite == enabled) { "服务器未确认收藏状态" }
+            WriteResults(emptyList())
+        }
+        // 只移除一个位置时，别处仍可能收藏着这首歌。
+        return FavoriteWrite(favorite, results)
     }
 
-    suspend fun addFavorite(
+    internal suspend fun addFavorite(
         baseUrl: String,
         token: String,
         trackId: Long? = null,
         onlineKey: String? = null,
         title: String? = null,
         artist: String? = null,
-    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        targets: List<String> = emptyList(),
+    ): Result<FavoriteWrite> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = JSONObject().apply {
+                if (targets.isNotEmpty()) put("targets", JSONArray(targets))
                 if (trackId != null) put("track_id", trackId)
                 if (!onlineKey.isNullOrBlank()) put("online", onlineKey)
                 if (!title.isNullOrBlank()) put("title", title)
@@ -839,17 +861,18 @@ class ClientApiService(
                 .build()
             baseClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error(extractErrorMessage(resp.body?.string().orEmpty(), "添加收藏失败：HTTP ${resp.code}"))
-                checkFavoriteWrite(resp.body?.string().orEmpty(), true)
+                checkFavoriteWrite(resp.body?.string().orEmpty(), true, targets)
             }
         }
     }
 
-    suspend fun removeFavorite(
+    internal suspend fun removeFavorite(
         baseUrl: String,
         token: String,
         trackId: Long? = null,
         onlineKey: String? = null,
-    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        targets: List<String> = emptyList(),
+    ): Result<FavoriteWrite> = withContext(Dispatchers.IO) {
         runCatching {
             val queryPart = when {
                 trackId != null -> "track_id=$trackId"
@@ -857,11 +880,12 @@ class ClientApiService(
                 else -> error("缺少 track_id 或 online 参数")
             }
             val req = authorizedBuilder("${baseUrl.trimEnd('/')}/api/client/v1/favorites?$queryPart", token)
-                .delete()
+                .delete(if (targets.isEmpty()) null else JSONObject().put("targets", JSONArray(targets))
+                    .toString().toRequestBody(jsonMediaType))
                 .build()
             baseClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error(extractErrorMessage(resp.body?.string().orEmpty(), "取消收藏失败：HTTP ${resp.code}"))
-                checkFavoriteWrite(resp.body?.string().orEmpty(), false)
+                checkFavoriteWrite(resp.body?.string().orEmpty(), false, targets)
             }
         }
     }

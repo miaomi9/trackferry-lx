@@ -151,7 +151,9 @@ sealed interface SheetRoute {
         val fromPlaylistId: String? = null,
         val fromPlaylistName: String? = null,
     ) : SheetRoute
-    data class AddToPlaylist(val track: Track) : SheetRoute
+    class AddToPlaylist(val track: Track) : SheetRoute {
+        internal val write = PlaylistWriteState()
+    }
     data class CreatePlaylist(val pendingTrack: Track? = null) : SheetRoute
     data class RecordDetail(val entry: PlayHistoryEntry) : SheetRoute
 }
@@ -4474,6 +4476,13 @@ private data class RemoteAddPlaylistItem(
     val readOnly: Boolean,
 )
 
+internal class PlaylistWriteState {
+    val busy = mutableStateOf(false)
+    val error = mutableStateOf<String?>(null)
+    var report by mutableStateOf<Pair<String, com.trackferry.nativeapp.network.WriteResults>?>(null)
+    val title get() = report?.let { "加入「${it.first}」的结果" }
+}
+
 @Composable
 internal fun AddToPlaylistSheetContent(
     playlists: List<Playlist>,
@@ -4482,19 +4491,22 @@ internal fun AddToPlaylistSheetContent(
     onPickPlaylist: (String) -> Unit,
     onOpenCreatePlaylist: (() -> Unit)? = null,
     onCompleted: ((String) -> Unit)? = null,
+    write: PlaylistWriteState = remember { PlaylistWriteState() },
+    scope: kotlinx.coroutines.CoroutineScope = rememberCoroutineScope(),
+    isOpen: () -> Boolean = { true },
 ) {
     val palette = LocalPalette.current
     val context = LocalContext.current
     val app = remember(context) { context.applicationContext as? TrackFerryApp }
     val isLive = AdminApiHelper.rememberIsLive(app)
-    val scope = rememberCoroutineScope()
+    val session = LocalListSession.current
 
     val isOnlineTrack = remember(track?.id) {
         track != null && (track.id.contains(':') || track.id.toLongOrNull() == null)
     }
     var loading by remember(track?.id, isLive) { mutableStateOf(isLive) }
-    var busy by remember(track?.id) { mutableStateOf(false) }
-    var errorMsg by remember(track?.id) { mutableStateOf<String?>(null) }
+    var busy by write.busy
+    var errorMsg by write.error
     var canRemoteAcquire by remember(track?.id) { mutableStateOf(false) }
     var selectedSource by remember(track?.id) { mutableStateOf("all") }
     var makingNew by remember(track?.id) { mutableStateOf(false) }
@@ -4505,7 +4517,7 @@ internal fun AddToPlaylistSheetContent(
     var unavailableNames by remember(track?.id) { mutableStateOf<List<String>>(emptyList()) }
 
     LaunchedEffect(track?.id, isLive) {
-        if (!isLive || app == null) {
+        if (!isLive || app == null || session == null || write.report != null) {
             loading = false
             return@LaunchedEffect
         }
@@ -4513,14 +4525,16 @@ internal fun AddToPlaylistSheetContent(
         errorMsg = null
         var remoteOk = false
         if (isOnlineTrack && !app.currentMe.value.isLocalPlayer) {
-            AdminApiHelper.requestJson(app, "GET", "/api/acquire").onSuccess { acq ->
+            playbackResult { session.request("GET", "/api/acquire") }.onSuccess { acq ->
                 val ready = acq.optJSONObject("status")?.optBoolean("ready", false) ?: false
                 val autoPl = acq.optJSONObject("settings")?.optBoolean("auto_playlist", false) ?: false
                 remoteOk = ready && autoPl
             }
         }
         canRemoteAcquire = remoteOk
-        val plRes = AdminApiHelper.requestJson(app, "GET", "/api/library/playlists?source=all")
+        val plRes = playbackResult { session.request("GET", "/api/library/playlists?source=all") }.let {
+            if (it.isFailure && isOnlineTrack) playbackResult { session.request("GET", "/api/library/playlists?source=local") } else it
+        }
         plRes.onSuccess { root ->
             val srcArr = root.optJSONArray("sources")
             val parsedSrc = buildList {
@@ -4582,76 +4596,44 @@ internal fun AddToPlaylistSheetContent(
     }
 
     fun submitWrite(name: String, ids: List<String>) {
-        if (busy || app == null || track == null) return
+        if (busy || app == null || track == null || session == null || !isOpen()) return
         busy = true
         errorMsg = null
+        val previous = write.report?.second
+        val names = remotePlaylists.associate { it.guid to it.from.ifBlank { it.name } }
         scope.launch {
-            if (batchTracks != null) {
-                // 一批可能要写一两分钟：中途收起弹层也写完，结果用提示告诉用户
-                val shown = coroutineContext[kotlinx.coroutines.Job]
-                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                    val result = app.networkRepository.addTracksToPlaylists(ids, batchTracks)
-                    val said = result.fold({ "「$name」$it" }, { it.message ?: "未能加入歌单" })
-                    when {
-                        shown?.isActive != true -> android.widget.Toast.makeText(app, said, android.widget.Toast.LENGTH_LONG).show()
-                        result.isSuccess -> onCompleted?.invoke(said)
-                        else -> errorMsg = said
-                    }
-                    busy = false
-                }
-                return@launch
-            }
-            val songObj = JSONObject().apply {
-                val tid = track.id.toLongOrNull()
-                if (tid != null && tid > 0L) {
-                    put("track_id", tid)
-                } else {
-                    val raw = track.id.removePrefix("online:")
-                    val cleanKey = if (raw.contains(':')) raw else "${track.sourceKey}:$raw"
-                    put("key", cleanKey)
-                }
-            }
-            val body = JSONObject().apply {
-                put("ids", JSONArray(ids))
-                put("song", songObj)
-            }
-            if (app.currentMe.value.isLocalPlayer) {
-                val results = ids.map { id ->
-                    val encoded = URLEncoder.encode(id, "UTF-8").replace("+", "%20")
-                    AdminApiHelper.requestJson(app, "POST", "/api/library/playlists/$encoded/tracks", songObj)
-                }
-                val failed = results.count { it.isFailure }
-                val changed = results.count { it.getOrNull()?.optBoolean("changed") == true }
-                val queued = results.count { it.getOrNull()?.optBoolean("queued") == true }
-                busy = false
-                if (failed > 0) errorMsg = "已加入 $changed 张，排队 $queued 张，失败 $failed 张"
-                else onCompleted?.invoke(if (changed + queued == 0) "「$name」里已经有这首歌" else "已加入 $changed 张，排队 $queued 张")
-                    ?: onPickPlaylist(ids.first())
-                return@launch
-            }
-            AdminApiHelper.requestJson(app, "POST", "/api/lists/playlist-writes", body)
-                .onSuccess { root ->
-                    val result = com.trackferry.nativeapp.core.TfCoreBridge.writeOutcome(root, ids)
-                    val changed = result?.optInt("changed") ?: 0
-                    val queued = result?.optInt("queued") ?: 0
-                    val failedMsg = result?.optString("error") ?: "未收到完整写入结果"
-                    if (failedMsg.isNotBlank()) {
-                        errorMsg = "已加入 $changed 张，排队 $queued 张。$failedMsg"
+            try {
+                playbackResult {
+                    val result = app.networkRepository.addTracksToPlaylists(ids, batchTracks ?: listOf(track), session,
+                        single = batchTracks == null, names = names)
+                    previous?.withRetry(result) ?: result
+                }.onSuccess { results ->
+                    if (!isOpen() || !session.current()) return@launch
+                    if (results.incomplete) {
+                        makingNew = false
+                        write.report = name to results
                     } else {
-                        val toast = when {
-                            queued > 0 && changed > 0 -> "已加入本地歌单，正在转存，入库后同步到「$name」"
-                            queued > 0 -> "正在转存《${track.title}》到曲库，入库后自动加入「$name」"
-                            changed > 0 -> "已加入${if (ids.size > 1) "${ids.size} 张" else ""}「$name」歌单"
-                            else -> "「$name」里已经有这首歌"
-                        }
-                        onCompleted?.invoke(toast) ?: onPickPlaylist(ids.first())
+                        onCompleted?.invoke(results.addSummary(name, track.title, batchTracks?.size)) ?: onPickPlaylist(ids.first())
+                    }
+                }.onFailure {
+                    if (isOpen() && session.current()) {
+                        makingNew = false
+                        errorMsg = it.message ?: "加入歌单失败"
                     }
                 }
-                .onFailure { err ->
-                    errorMsg = err.message ?: "加入歌单失败"
-                }
-            busy = false
+            } finally { busy = false }
         }
+    }
+
+    write.report?.let { (name, results) ->
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            WriteResultsPanel(results, busy, errorMsg) { submitWrite(name, it) }
+        }
+        return
+    }
+    if (app != null && track != null && !app.serverConfig.value.isSandboxMode && (!isLive || session == null)) {
+        Text("未连接到 TrackFerry 服务端", color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
+        return
     }
 
     // 离线/沙盒模式回退原有本地歌单列表
@@ -4727,7 +4709,6 @@ internal fun AddToPlaylistSheetContent(
         if (!errorMsg.isNullOrBlank()) {
             Text(text = errorMsg.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
         }
-        if (busy && batchTracks != null) Text("正在加入 ${batchTracks.size} 首…", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
         if (isOnlineTrack) {
             Text(
                 text = if (canRemoteAcquire) "选曲库服务器的歌单时，先经${rememberServersSaid(app)}转存再加入。" else "在线歌曲可加入 TrackFerry 本地歌单。",
@@ -4818,12 +4799,12 @@ internal fun AddToPlaylistSheetContent(
                         enabled = !busy && newListName.trim().isNotEmpty(),
                         onClick = {
                             val title = newListName.trim()
-                            if (title.isEmpty()) return@PwaButton
+                            if (busy || title.isEmpty() || !isOpen() || session == null) return@PwaButton
                             busy = true
                             errorMsg = null
                             scope.launch {
                                 val createBody = JSONObject().put("name", title).put("source", activeDest.id)
-                                AdminApiHelper.requestJson(app, "POST", "/api/lists", createBody)
+                                playbackResult { session.request("POST", "/api/lists", createBody) }
                                     .onSuccess { created ->
                                         val guid = created.optString("guid").ifBlank { created.optString("id") }
                                         val createdName = created.optString("name").ifBlank { title }

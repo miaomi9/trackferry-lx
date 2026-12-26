@@ -164,6 +164,7 @@ enum class RootTab(val label: String, val iconPath: String) {
 @Immutable
 data class TrackFerryActions(
     val openTrackMenu: (Track) -> Unit,
+    val toggleFavorite: (Track) -> Unit = {},
     val openPlayerPanel: (SheetRoute) -> Unit = {},
     val openPlaylistTrackMenu: (Track, String, String) -> Unit = { t, _, _ -> },
     val searchFor: (String) -> Unit = {},
@@ -282,6 +283,9 @@ fun TrackFerryRoot(
     var linkXiaomi by remember { mutableStateOf(false) }
     var hideVoiceHint by remember { mutableStateOf(app.preferences.loadHideVoiceHint()) }
     var moreVisits by remember { mutableIntStateOf(0) }
+    val listSession = remember(serverConfig.deviceToken, serverConfig.serverId, serverConfig.lanUrl, serverConfig.wanUrl,
+        serverConfig.isSandboxMode, currentMe.userId, currentMe.experienceMode) { app.networkRepository.ListSession() }
+    var libraryPage by remember { mutableStateOf<LibraryRoute>(LibraryRoute.Root) }
     val sheetStack = remember { mutableStateListOf<SheetRoute>() }
     val hasHistory = SheetRoute.History in sheetStack
     val voice = rememberVoiceStatus(
@@ -315,6 +319,14 @@ fun TrackFerryRoot(
     }
 
     val currentSheetRoute = sheetStack.lastOrNull()
+    androidx.compose.runtime.DisposableEffect(listSession, activeTab, libraryPage) {
+        onDispose {
+            if (sheetStack.firstOrNull().let { it is SheetRoute.AddToPlaylist || it is SheetRoute.CreatePlaylist || it is SheetRoute.TrackMenu }) {
+                sheetStack.clear()
+                lastRenderedRoute = null
+            }
+        }
+    }
     val historyState = remember(hasHistory) { HistoryState() }
     LaunchedEffect(openExperience) {
         if (openExperience && currentMe.userId > 0) {
@@ -446,8 +458,12 @@ fun TrackFerryRoot(
         EndTypingWithKeyboard(activeTab, sheetStack.isNotEmpty())
         var backAt by remember(activeTab, currentSheetRoute, isForeground) { mutableStateOf<Long?>(null) }
 
-        val actions = remember(currentTrack?.id, app.repository) {
+        val favorite = androidx.compose.runtime.key(listSession, activeTab, libraryPage, currentTrack?.id.takeIf { activeTab == RootTab.Home }) {
+            rememberFavoriteAction(app, listSession)
+        }
+        val actions = remember(currentTrack?.id, app.repository, favorite) {
             TrackFerryActions(
+                toggleFavorite = favorite,
                 openTrackMenu = { t -> openRootSheet(SheetRoute.TrackMenu(t)) },
                 openPlayerPanel = { openRootSheet(it) },
                 openPlaylistTrackMenu = { t, plId, plName ->
@@ -526,6 +542,7 @@ fun TrackFerryRoot(
 
         val showWater = remember { { picture: WaterPicture -> waterPicture = picture } }
         CompositionLocalProvider(
+            LocalListSession provides listSession,
             LocalBatchBar provides batchHost,
             LocalTrackFerryActions provides actions,
             LocalMv provides mvEntry,
@@ -653,11 +670,7 @@ fun TrackFerryRoot(
                                     performanceTier = performanceTier,
                                     onToggleFavorite = {
                                         app.haptics.lightTick()
-                                        currentTrack?.let {
-                                            val next = !it.isFavorite
-                                            if (serverConfig.isSandboxMode) app.playbackStore.setFavorite(it.id, next)
-                                            app.repository.setFavorite(it, next)
-                                        }
+                                        currentTrack?.let(favorite)
                                     },
                                     onOpenAddToPlaylist = {
                                         currentTrack?.let { openRootSheet(SheetRoute.AddToPlaylist(it)) }
@@ -776,7 +789,8 @@ fun TrackFerryRoot(
                                         app.haptics.mediumClick()
                                         app.playbackController.playQueue(tracks, idx)
                                     },
-                                    onToggleFavorite = { app.repository.toggleFavorite(it) },
+                                    onToggleFavorite = { app.repository.getTrack(it)?.let(favorite) },
+                                    onPageChange = { libraryPage = it },
                                     onToggleDownload = { app.repository.toggleDownload(it) },
                                     pendingRoute = pendingLibraryRoute,
                                     onConsumePendingRoute = { pendingLibraryRoute = null },
@@ -1040,7 +1054,7 @@ fun TrackFerryRoot(
                     is SheetRoute.HideVoiceHint -> "关闭语音提示"
                     is SheetRoute.History -> if (listen) "最近播放" else "点歌记录"
                     is SheetRoute.TrackMenu -> displayRoute.track.title
-                    is SheetRoute.AddToPlaylist -> "把《${displayRoute.track.title}》加入"
+                    is SheetRoute.AddToPlaylist -> displayRoute.write.title ?: "把《${displayRoute.track.title}》加入"
                     is SheetRoute.CreatePlaylist -> "新建本地歌单"
                     is SheetRoute.RecordDetail -> "这条点歌"
                     null -> ""
@@ -1184,7 +1198,7 @@ fun TrackFerryRoot(
                                     },
                                     onToggleFavorite = { track ->
                                         app.haptics.lightTick()
-                                        app.repository.setFavorite(track, !track.isFavorite)
+                                        favorite(track)
                                     },
                                     onOpenVersions = {
                                         app.haptics.lightTick()
@@ -1421,6 +1435,8 @@ fun TrackFerryRoot(
                                 }
 
                                 is SheetRoute.AddToPlaylist -> AddToPlaylistSheetContent(
+                                    write = route.write,
+                                    isOpen = { sheetStack.lastOrNull() === route },
                                     playlists = library.playlists,
                                     track = route.track,
                                     onPickPlaylist = { plId ->

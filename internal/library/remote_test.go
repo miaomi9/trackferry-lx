@@ -380,6 +380,65 @@ func TestFeiniuChangingTotal(t *testing.T) {
 	}
 }
 
+func TestFeiniuMidPageTimeout(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                   string
+		count, cap, firstSmall int
+		desc                   bool
+		err                    error
+	}{
+		{"forward", 1301, 0, 6, false, fakeTimeoutError{}},
+		{"clamped", 701, 300, 2, false, fmt.Errorf("read: %w", context.DeadlineExceeded)},
+		{"reverse", 3201, 0, 6, true, fakeTimeoutError{}},
+		{"gateway", 1301, 0, 6, false, &feiniu.HTTPError{Status: http.StatusGatewayTimeout}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, _ := newLib(t, nil)
+			f := &pagedFeiniuRemote{songs: makeSongs(tc.count), maxSize: tc.cap, enableDesc: true}
+			l.Servers = []Server{Feiniu{f}}
+			firstSmall := 0
+			f.beforePage = func(desc bool, page, size int) error {
+				if tc.desc && !desc && page == 3 {
+					return &feiniu.APIError{Code: 400, Msg: "page limit"}
+				}
+				if desc == tc.desc && page == 2 && size > pageSize {
+					return tc.err
+				}
+				if size == pageSize && firstSmall == 0 {
+					firstSmall = page
+				}
+				return nil
+			}
+			scan(t, l, tc.count)
+			if firstSmall != tc.firstSmall || l.Status().Last.Added != tc.count {
+				t.Fatalf("resumed on page %d, added %d", firstSmall, l.Status().Last.Added)
+			}
+		})
+	}
+	for _, fail := range []error{feiniu.ErrAuth, context.Canceled, &feiniu.HTTPError{Status: http.StatusInternalServerError}, fakeTimeoutError{}} {
+		t.Run(fail.Error(), func(t *testing.T) {
+			l, _ := newLib(t, nil)
+			f := &pagedFeiniuRemote{songs: makeSongs(1001)}
+			l.Servers = []Server{Feiniu{f}}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			f.beforePage = func(desc bool, page, size int) error {
+				if page == 1 {
+					return nil
+				}
+				if _, timeout := fail.(fakeTimeoutError); timeout {
+					cancel()
+				}
+				return fail
+			}
+			if err := l.Scan(ctx); err == nil || len(f.ascSizes) != 2 {
+				t.Fatalf("unexpected retry or success: %v %v", err, f.ascSizes)
+			}
+		})
+	}
+}
+
 func TestFeiniuAdaptivePaging(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

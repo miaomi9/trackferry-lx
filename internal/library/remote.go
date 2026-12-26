@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,9 +60,22 @@ func (f Feiniu) Rows(ctx context.Context, page, size int) ([]Row, int, error) {
 	return feiniuRows(songs), total, err
 }
 
-func (Feiniu) initialPageSize() int               { return feiniuPageSize }
-func (Feiniu) canFallbackPageSize(err error) bool { return feiniu.CanFallbackPageSize(err) }
-func (Feiniu) isPageLimitError(err error) bool    { return feiniu.IsParamError(err) }
+func (Feiniu) initialPageSize() int            { return feiniuPageSize }
+func (Feiniu) isPageLimitError(err error) bool { return feiniu.IsParamError(err) }
+
+func (Feiniu) canFallbackPageSize(page int, err error) bool {
+	if !feiniu.CanFallbackPageSize(err) {
+		return false
+	}
+	if page == 1 {
+		return true // probe for servers that reject large pages
+	}
+	// Later pages may have hit a page limit. Only retry timeouts with smaller pages.
+	var timeout interface{ Timeout() bool }
+	var status *feiniu.HTTPError
+	return errors.As(err, &timeout) && timeout.Timeout() ||
+		errors.As(err, &status) && (status.Status == http.StatusRequestTimeout || status.Status == http.StatusGatewayTimeout)
+}
 
 func (f Feiniu) rowsDesc(ctx context.Context, page, size int) ([]Row, int, bool, error) {
 	dc, ok := f.FeiniuAPI.(interface {
@@ -166,7 +180,7 @@ func feiniuSongs(songs []feiniu.Song) []RemoteSong {
 // continue reading when a middle page is shorter than requested.
 type adaptivePager interface {
 	initialPageSize() int
-	canFallbackPageSize(err error) bool
+	canFallbackPageSize(page int, err error) bool
 	isPageLimitError(err error) bool
 }
 
@@ -327,9 +341,13 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 	for page := 1; ; page++ {
 		songs, n, err := srv.Rows(ctx, page, reqSize)
 		if err != nil {
-			if adaptive && page == 1 && reqSize > pageSize && ctx.Err() == nil && pager.canFallbackPageSize(err) {
+			if adaptive && reqSize > pageSize && ctx.Err() == nil && pager.canFallbackPageSize(page, err) {
+				// Resume at the last full small page. If the server clamped to e.g. 300,
+				// re-read the overlap without counting those rows twice toward total.
+				page = raw / pageSize
+				raw = page * pageSize
 				reqSize = pageSize
-				page = 0
+				prev = ""
 				continue
 			}
 			if adaptive && page > 1 && !unknown && raw > 0 && raw < total && pager.isPageLimitError(err) {
@@ -391,16 +409,17 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 		if tp, ok := srv.(tailPager); ok {
 			descSize := reqSize
 			descPrev := ""
-			descZero := 0
+			descZero, descRaw := 0, 0
 			for page := 1; got < total; page++ {
 				songs, n, supported, err := tp.rowsDesc(ctx, page, descSize)
 				if !supported {
 					break
 				}
 				if err != nil {
-					if page == 1 && descSize > pageSize && ctx.Err() == nil && pager.canFallbackPageSize(err) {
+					if descSize > pageSize && ctx.Err() == nil && pager.canFallbackPageSize(page, err) {
+						page = descRaw / pageSize
 						descSize = pageSize
-						page = 0
+						descPrev = ""
 						continue
 					}
 					if pager.isPageLimitError(err) {
@@ -420,6 +439,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 					}
 					descPrev = sig
 				}
+				descRaw += len(songs)
 				pageNew, pageMaxAdded, err := applyPage(songs, n, true)
 				if err != nil {
 					return abort(err)

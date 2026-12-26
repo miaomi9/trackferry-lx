@@ -578,7 +578,7 @@ func (s *Store) SetSettings(ctx context.Context, kv map[string]string) error {
 
 // CueRejections only includes definite failures, never network errors.
 func (s *Store) CueRejections(ctx context.Context) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT fingerprint, reason FROM cue_rejections")
+	rows, err := s.rd.QueryContext(ctx, "SELECT fingerprint, reason FROM cue_rejections")
 	if err != nil {
 		return nil, err
 	}

@@ -1175,6 +1175,10 @@ func (l *Library) scanRoot(ctx context.Context, id int64, rep *Report, rr *RootR
 		}
 	}
 	cs := cueScan{l: l, ctx: ctx, scan: id, rep: rep, root: rr, top: top, covers: covers, known: known, previous: previous, reread: reread, note: note}
+	noteDenied := func(p, relDir string) {
+		cs.markDirUnreadable(relDir)
+		note(p, true)
+	}
 	err := walkMusic(top, rootReal, cs.folder, func(p string, d fs.DirEntry, werr error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -1187,7 +1191,11 @@ func (l *Library) scanRoot(ctx context.Context, id int64, rep *Report, rr *RootR
 				rr.Error = explain(werr)
 				l.mu.Unlock()
 			}
-			note(rel, true)
+			if (d != nil && d.IsDir()) || p == top {
+				noteDenied(rel, rel)
+			} else {
+				noteDenied(rel, path.Dir(rel))
+			}
 			if d != nil && d.IsDir() {
 				return fs.SkipDir
 			}
@@ -1243,7 +1251,7 @@ func (l *Library) scanRoot(ctx context.Context, id int64, rep *Report, rr *RootR
 			var err error
 			fi, err = d.Info()
 			if err != nil {
-				note(rel, true)
+				noteDenied(rel, path.Dir(rel))
 				return nil
 			}
 		}
@@ -1251,7 +1259,7 @@ func (l *Library) scanRoot(ctx context.Context, id int64, rep *Report, rr *RootR
 			// .m3u8 / .m3u 智能双模式：先判断未改动的缓存（HLS 单曲或普通歌单），避免 FUSE/CD2 重复读取。
 			if old, ok := known[rel]; ok && !reread && old.Size == fi.Size() && old.MTimeMS == fi.ModTime().UnixMilli() {
 				if !fsCache.checkUnchangedReadable(p, fi) {
-					note(rel, true)
+					noteDenied(rel, path.Dir(rel))
 					return nil
 				}
 				l.mu.Lock()
@@ -1271,7 +1279,7 @@ func (l *Library) scanRoot(ctx context.Context, id int64, rep *Report, rr *RootR
 			}
 			if oldPL, okPL := knownPL[rel]; okPL && !reread && oldPL.Size == fi.Size() && oldPL.MTimeMS == fi.ModTime().UnixMilli() {
 				if !fsCache.checkUnchangedReadable(p, fi) {
-					note(rel, true)
+					noteDenied(rel, path.Dir(rel))
 					return nil
 				}
 				seenPL = append(seenPL, rel)
@@ -1283,7 +1291,7 @@ func (l *Library) scanRoot(ctx context.Context, id int64, rep *Report, rr *RootR
 			parsed, perr := audio.ParseM3U(p)
 			if perr != nil {
 				if errors.Is(perr, fs.ErrPermission) || errors.Is(perr, fs.ErrNotExist) {
-					note(rel, true)
+					noteDenied(rel, path.Dir(rel))
 				} else {
 					note(rel, false)
 				}
@@ -1360,7 +1368,7 @@ func (l *Library) scanRoot(ctx context.Context, id int64, rep *Report, rr *RootR
 		if ok && !reread && old.Size == fi.Size() && old.MTimeMS == fi.ModTime().UnixMilli() {
 			// 本地磁盘仍核验 open 权限；FUSE/CD2/网络盘跳过 open，避免重扫引发网盘风控。
 			if !fsCache.checkUnchangedReadable(p, fi) {
-				note(rel, true)
+				noteDenied(rel, path.Dir(rel))
 				return nil
 			}
 			// A folder image may have come or gone; a song's own picture stays with it.
@@ -1377,7 +1385,7 @@ func (l *Library) scanRoot(ctx context.Context, id int64, rep *Report, rr *RootR
 			strm, serr := audio.ParseSTRM(p)
 			if serr != nil {
 				if errors.Is(serr, fs.ErrPermission) || errors.Is(serr, fs.ErrNotExist) {
-					note(rel, true)
+					noteDenied(rel, path.Dir(rel))
 				} else {
 					note(rel, false)
 				}
@@ -1417,7 +1425,7 @@ func (l *Library) scanRoot(ctx context.Context, id int64, rep *Report, rr *RootR
 		} else {
 			m, err := audio.ReadFile(p, ext)
 			if err != nil && (errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist)) {
-				note(rel, true)
+				noteDenied(rel, path.Dir(rel))
 				return nil
 			}
 			if err != nil {
@@ -1476,7 +1484,7 @@ func (l *Library) scanRoot(ctx context.Context, id int64, rep *Report, rr *RootR
 	if err := flush(); err != nil {
 		return err
 	}
-	if rr.Unreadable == 0 && rr.Error == "" {
+	if rr.Error == "" {
 		if err := cs.finish(); err != nil {
 			return err
 		}

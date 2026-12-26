@@ -724,3 +724,181 @@ func TestLocalCueAssetCleanupAndSwitchRoot(t *testing.T) {
 		t.Fatalf("SwitchDir should clear old scope cue frames, got len=%d err=%v", len(frames), err)
 	}
 }
+
+// 11. CUE 增删曲目且微调起点后，歌单里旧单曲应映射到新切法中包含旧起点的那一首，不全部指到第一首去重丢歌。
+func TestLocalCueEditTrackCountKeepsPlaylistTracks(t *testing.T) {
+	ctx := t.Context()
+	sheet4 := "TITLE 辑\nFILE disc.wav WAVE\nTRACK 01 AUDIO\nTITLE 一\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE 二\nINDEX 01 00:01:00\nTRACK 03 AUDIO\nTITLE 三\nINDEX 01 00:02:00\nTRACK 04 AUDIO\nTITLE 四\nINDEX 01 00:03:00\n"
+	l, d := newLib(t, map[string][]byte{"A/disc.wav": wave(5), "A/disc.cue": []byte(sheet4)})
+	scan(t, l, 4)
+
+	rows := l.index().rows
+	pl, err := l.st.CreateList(ctx, "增删曲目清单")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 歌单里放入第 1、3、4 首。
+	if _, err := l.st.AddListItems(ctx, pl.ID, []store.ListItem{
+		{Ref: "lib:" + rows[0].ListPath(), Title: rows[0].Title},
+		{Ref: "lib:" + rows[2].ListPath(), Title: rows[2].Title},
+		{Ref: "lib:" + rows[3].ListPath(), Title: rows[3].Title},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 删除第 2 首，并微调第 3、4 首起点：新 3 轨区间分别为 [0, 00:01:60), [00:01:60, 00:02:60), [00:02:60, 00:05:00)。
+	// 旧第 3 首起点 00:02:00 落在新第 2 首，旧第 4 首起点 00:03:00 落在新第 3 首。
+	sheet3 := "TITLE 辑\nFILE disc.wav WAVE\nTRACK 01 AUDIO\nTITLE 一\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE 三改\nINDEX 01 00:01:60\nTRACK 03 AUDIO\nTITLE 四改\nINDEX 01 00:02:60\n"
+	put(t, d, "A/disc.cue", []byte(sheet3))
+	scan(t, l, 3)
+
+	rows3 := l.index().rows
+	items, err := l.st.ListItems(ctx, pl.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 3 || items[0].Ref != "lib:"+rows3[0].ListPath() || items[1].Ref != "lib:"+rows3[1].ListPath() || items[2].Ref != "lib:"+rows3[2].ListPath() {
+		t.Fatalf("expected playlist tracks [一 三改 四改] after track deletion, got %+v", items)
+	}
+
+	// 再增加一首并微调起点（3 -> 4 轨）：旧第 2 首（00:01:60）落在新第 2 首，旧第 3 首（00:02:60）落在新第 4 首。
+	sheet4b := "TITLE 辑\nFILE disc.wav WAVE\nTRACK 01 AUDIO\nTITLE 一\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE 二新\nINDEX 01 00:01:40\nTRACK 03 AUDIO\nTITLE 间奏\nINDEX 01 00:02:10\nTRACK 04 AUDIO\nTITLE 四新\nINDEX 01 00:02:50\n"
+	put(t, d, "A/disc.cue", []byte(sheet4b))
+	scan(t, l, 4)
+
+	rows4 := l.index().rows
+	items, err = l.st.ListItems(ctx, pl.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 3 || items[0].Ref != "lib:"+rows4[0].ListPath() || items[1].Ref != "lib:"+rows4[1].ListPath() || items[2].Ref != "lib:"+rows4[3].ListPath() {
+		t.Fatalf("expected playlist tracks [一 二新 四新] after track insertion, got %+v", items)
+	}
+}
+
+// 12. 文件夹歌单用绝对路径、大小写不同、或全局唯一文件名引用整轨时，应宽松匹配并展开为单曲。
+func TestLocalCueFolderPlaylistLooseMatch(t *testing.T) {
+	l, _ := newLib(t, map[string][]byte{
+		"A/disc.wav": wave(3),
+		"A/disc.cue": []byte(sheet),
+		"abs.m3u":    []byte("/vol1/1000/Music/A/disc.wav\n"),
+		"case.m3u":   []byte("a/DISC.WAV\n"),
+		"P/base.m3u": []byte("disc.wav\n"),
+	})
+	scan(t, l, 2)
+
+	pls := l.FilePlaylists()
+	if len(pls) != 3 {
+		t.Fatalf("expected 3 file playlists, got %d: %+v", len(pls), pls)
+	}
+	for _, pl := range pls {
+		if len(pl.Tracks) != 2 || pl.Tracks[0].Title != "日出" || pl.Tracks[1].Title != "月落" {
+			t.Fatalf("playlist %s did not expand whole cue track: %+v", pl.Path, pl.Tracks)
+		}
+	}
+}
+
+// 13. 整轨旁边已有部分实体单曲时，未变动重扫应走快路径不重写也不虚报新增；删掉实体单曲后应重新补回虚拟单曲。
+func TestLocalCueWithPartialPhysicalSinglesFastPath(t *testing.T) {
+	l, d := newLib(t, map[string][]byte{
+		"A/disc.wav":    wave(3),
+		"A/disc.cue":    []byte(sheet),
+		"A/01 - 日出.wav": wave(1),
+	})
+	scan(t, l, 2)
+
+	// 无变化重扫：不得重写，也不得虚报新增。
+	scan(t, l, 2)
+	if l.Status().Last.Added != 0 {
+		t.Fatalf("unchanged album with partial physical single rewritten: added=%d", l.Status().Last.Added)
+	}
+
+	// 删掉实体单曲后重扫：必须识别变化，补回第 1 首虚拟单曲。
+	if err := os.Remove(filepath.Join(d, "A/01 - 日出.wav")); err != nil {
+		t.Fatal(err)
+	}
+	scan(t, l, 2)
+	for _, r := range l.index().rows {
+		if r.Cue == nil {
+			t.Fatalf("expected both tracks to be virtual after removing physical single: %+v", r)
+		}
+	}
+}
+
+// 14. 删掉 CUE 后，只要专辑所在目录这次读全了即可恢复整轨，不受同根其他不可读目录拖累；
+// 但专辑自己目录有不可读 CUE 时仍不恢复。
+func TestLocalCueDeleteCueRestoresDespiteUnrelatedUnreadableDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores chmod 000")
+	}
+	ctx := t.Context()
+	l, d := newLib(t, map[string][]byte{
+		"A/Album/disc.wav": wave(3),
+		"A/Album/disc.cue": []byte(sheet),
+		"A/Keep/disc.wav":  wave(3),
+		"A/Keep/disc.cue":  []byte(sheet),
+		"A/Other/song.wav": wave(1),
+	})
+	scan(t, l, 5)
+	albumFirst, _ := l.Find("日出", 10)[0], true
+	for _, r := range l.index().rows {
+		if r.Cue != nil && r.Cue.Local != nil && r.Cue.Local.Path == "A/Album/disc.wav" && r.TrackNo == 1 {
+			albumFirst = Match{TrackRow: r}
+		}
+	}
+
+	// 删掉 A/Album/disc.cue；让 A/Keep/disc.cue 不可读；同时在同根制造无关不可读子目录 A/Other/locked。
+	if err := os.Remove(filepath.Join(d, "A/Album/disc.cue")); err != nil {
+		t.Fatal(err)
+	}
+	keepCue := filepath.Join(d, "A/Keep/disc.cue")
+	if err := os.Chmod(keepCue, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(keepCue, 0o644) })
+	locked := filepath.Join(d, "A/Other/locked")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+
+	if err := l.Scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// A/Album 已读全，应退回整轨（保留首轨 ID）；A/Keep 因自身 CUE 不可读，仍保持 2 首虚拟单曲。
+	restored, ok := l.Track(albumFirst.ID)
+	if !ok || restored.Path != "A/Album/disc.wav" || restored.Cue != nil {
+		t.Fatalf("expected A/Album/disc.wav restored to whole track, got ok=%v row=%+v", ok, restored)
+	}
+	keepVirtual := 0
+	for _, r := range l.index().rows {
+		if r.Cue != nil && r.Cue.Local != nil && r.Cue.Local.Path == "A/Keep/disc.wav" {
+			keepVirtual++
+		}
+	}
+	if keepVirtual != 2 {
+		t.Fatalf("expected A/Keep to remain 2 virtual tracks when its cue is unreadable, got %d", keepVirtual)
+	}
+}
+
+// 15. 三份指向同一音频的 CUE（A != B，B == C）不得让 C 覆盖冲突标记。
+func TestLocalCueThreeSheetConflict(t *testing.T) {
+	sheetB := strings.ReplaceAll(sheet, "日出", "暮色")
+	l, _ := newLib(t, map[string][]byte{
+		"A/disc.wav": wave(3),
+		"A/a.cue":    []byte(sheet),
+		"A/b.cue":    []byte(sheetB),
+		"A/c.cue":    []byte(sheetB),
+	})
+	scan(t, l, 1)
+	row, ok := l.ByPath("A/disc.wav")
+	if !ok || row.Cue != nil {
+		t.Fatalf("expected conflicting 3 cues to keep whole track, got ok=%v row=%+v", ok, row)
+	}
+	if !strings.Contains(fmt.Sprint(l.Status().Last.SkippedBy), "多份 CUE 内容冲突") {
+		t.Fatalf("expected conflict warning, got %+v", l.Status().Last.SkippedBy)
+	}
+}

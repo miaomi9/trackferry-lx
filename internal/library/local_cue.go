@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -124,19 +125,20 @@ func (l *Library) scopeLocal(t *store.TrackRow) {
 }
 
 type cueScan struct {
-	l        *Library
-	ctx      context.Context
-	scan     int64
-	rep      *Report
-	root     *RootReport
-	top      string
-	covers   *folderCovers
-	known    map[string]store.TrackRow
-	previous map[string][]store.TrackRow
-	reread   bool
-	note     func(rel string, unreadable bool)
-	skip     map[string]bool
-	restore  []store.TrackRow
+	l              *Library
+	ctx            context.Context
+	scan           int64
+	rep            *Report
+	root           *RootReport
+	top            string
+	covers         *folderCovers
+	known          map[string]store.TrackRow
+	previous       map[string][]store.TrackRow
+	reread         bool
+	note           func(rel string, unreadable bool)
+	skip           map[string]bool
+	restore        []store.TrackRow
+	unreadableDirs map[string]bool
 }
 
 func (s *cueScan) warn(name, reason string) {
@@ -144,7 +146,14 @@ func (s *cueScan) warn(name, reason string) {
 	defer s.l.mu.Unlock()
 	s.rep.skip("CUE 未分轨 · "+reason+"，已保留整轨", name)
 }
-func (s *cueScan) markUnreadable(rel string) {
+func (s *cueScan) markDirUnreadable(relDir string) {
+	if s.unreadableDirs == nil {
+		s.unreadableDirs = map[string]bool{}
+	}
+	s.unreadableDirs[relDir] = true
+}
+func (s *cueScan) markUnreadable(relDir, rel string) {
+	s.markDirUnreadable(relDir)
 	if s.note != nil {
 		s.note(rel, true)
 	}
@@ -165,6 +174,42 @@ func (s *cueScan) keepUnchangedOthers(root *os.Root, relDir string, names []stri
 		}
 	}
 	return true
+}
+
+// unchangedMembers 核对整轨已有部分实体单曲时的快路径条件：
+// 上一轮匹配的实体单曲必须仍在当前目录中且未变更，虚拟单曲集合也必须完全一致。
+func (s *cueScan) unchangedMembers(rel, relDir string, names []string, files map[string]cue.File, prev []store.TrackRow, wantTracks int) bool {
+	if len(prev) == wantTracks {
+		return true
+	}
+	whole := store.TrackRow{Path: rel, Root: s.root.Name}
+	s.l.scopeLocal(&whole)
+	a, err := s.l.st.CueAsset(s.ctx, whole.ListRoot, rel, "")
+	if err != nil || a.ID == "" || len(a.Members) != wantTracks {
+		return false
+	}
+	others := make(map[string]bool, len(names))
+	for _, other := range names {
+		if _, inCue := files[other]; !inCue {
+			others[path.Join(relDir, other)] = true
+		}
+	}
+	prevPaths := make(map[string]bool, len(prev))
+	for _, t := range prev {
+		prevPaths[t.Path] = true
+	}
+	virtualCount := 0
+	for _, m := range a.Members {
+		if virtual(m) {
+			if !prevPaths[m] {
+				return false
+			}
+			virtualCount++
+		} else if !others[m] {
+			return false
+		}
+	}
+	return virtualCount == len(prev)
 }
 func (s *cueScan) folder(dir string, entries []fs.DirEntry) error {
 	if err := s.ctx.Err(); err != nil {
@@ -193,7 +238,7 @@ func (s *cueScan) folder(dir string, entries []fs.DirEntry) error {
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		s.markUnreadable(relDir)
+		s.markUnreadable(relDir, relDir)
 		return nil
 	}
 	defer root.Close()
@@ -204,13 +249,13 @@ func (s *cueScan) folder(dir string, entries []fs.DirEntry) error {
 		}
 		f, err := root.Open(name)
 		if err != nil {
-			s.markUnreadable(path.Join(relDir, name))
+			s.markUnreadable(relDir, path.Join(relDir, name))
 			continue
 		}
 		info, err := f.Stat()
 		if err != nil {
 			f.Close()
-			s.markUnreadable(path.Join(relDir, name))
+			s.markUnreadable(relDir, path.Join(relDir, name))
 			continue
 		}
 		if !info.Mode().IsRegular() {
@@ -221,7 +266,7 @@ func (s *cueScan) folder(dir string, entries []fs.DirEntry) error {
 		b, err := io.ReadAll(io.LimitReader(f, 4<<20))
 		f.Close()
 		if err != nil {
-			s.markUnreadable(path.Join(relDir, name))
+			s.markUnreadable(relDir, path.Join(relDir, name))
 			continue
 		}
 		if info.Size() > 4<<20 {
@@ -229,7 +274,7 @@ func (s *cueScan) folder(dir string, entries []fs.DirEntry) error {
 			continue
 		}
 		if int64(len(b)) != info.Size() {
-			s.markUnreadable(path.Join(relDir, name))
+			s.markUnreadable(relDir, path.Join(relDir, name))
 			continue
 		}
 		groups := cue.Parse(b, names)
@@ -274,11 +319,11 @@ func (s *cueScan) folder(dir string, entries []fs.DirEntry) error {
 		rel := path.Join(relDir, name)
 		raw, _ := json.Marshal(g)
 		signature := fmt.Sprintf("%x", sha256.Sum256(raw))
-		if prev := s.previous[rel]; !s.reread && len(prev) == len(g.Tracks) && len(prev) > 0 && s.keepUnchangedOthers(root, relDir, names, files) {
+		if prev := s.previous[rel]; !s.reread && len(prev) > 0 && len(prev) <= len(g.Tracks) && s.keepUnchangedOthers(root, relDir, names, files) && s.unchangedMembers(rel, relDir, names, files, prev, len(g.Tracks)) {
 			loc := prev[0].Cue.Local
 			fi, err := root.Stat(name)
 			if err != nil {
-				s.markUnreadable(rel)
+				s.markUnreadable(relDir, rel)
 				s.skipFile(rel)
 				continue
 			}
@@ -298,7 +343,7 @@ func (s *cueScan) folder(dir string, entries []fs.DirEntry) error {
 		}
 		f, err := root.Open(name)
 		if err != nil {
-			s.markUnreadable(rel)
+			s.markUnreadable(relDir, rel)
 			if len(s.previous[rel]) > 0 {
 				s.skipFile(rel)
 			}
@@ -308,7 +353,7 @@ func (s *cueScan) folder(dir string, entries []fs.DirEntry) error {
 		if err != nil || !fi.Mode().IsRegular() {
 			f.Close()
 			if err != nil {
-				s.markUnreadable(rel)
+				s.markUnreadable(relDir, rel)
 				if len(s.previous[rel]) > 0 {
 					s.skipFile(rel)
 				}
@@ -326,7 +371,7 @@ func (s *cueScan) folder(dir string, entries []fs.DirEntry) error {
 			}
 			var ioErr readAlbumErr
 			if errors.As(err, &ioErr) {
-				s.markUnreadable(rel)
+				s.markUnreadable(relDir, rel)
 				if len(s.previous[rel]) > 0 {
 					s.skipFile(rel)
 				}
@@ -343,7 +388,7 @@ func (s *cueScan) folder(dir string, entries []fs.DirEntry) error {
 			}
 		}
 		if changedMidScan {
-			s.markUnreadable(rel)
+			s.markUnreadable(relDir, rel)
 			if len(s.previous[rel]) > 0 {
 				s.skipFile(rel)
 			}
@@ -603,11 +648,14 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 	for _, t := range old {
 		if !used[t.Path] {
 			c.Drop = append(c.Drop, t.ID)
-			target := members[:1]
+			var target []store.TrackRow
 			if len(a.Members) == len(members) {
 				if idx := slices.Index(a.Members, t.Path); idx >= 0 {
 					target = members[idx : idx+1]
 				}
+			}
+			if target == nil {
+				target = cueTrackAt(starts, members, cueOldStart(t))
 			}
 			c.Replace[t.ListPath()] = target
 		}
@@ -656,8 +704,36 @@ func (s *cueScan) single(t store.TrackRow, rel string, candidates []string, grou
 	}
 	return match, match.Path != ""
 }
+func cueOldStart(t store.TrackRow) int64 {
+	if t.Cue != nil && t.Cue.Local != nil {
+		return t.Cue.Local.Start
+	}
+	base := strings.TrimSuffix(path.Base(t.Path), path.Ext(t.Path))
+	n, _ := strconv.ParseInt(base, 10, 64)
+	return n
+}
+
+// cueTrackAt 返回新切法中包含旧起点的那一首；越界时就近指到首首或末首。
+func cueTrackAt(starts []int64, members []store.TrackRow, start int64) []store.TrackRow {
+	if len(members) == 0 {
+		return nil
+	}
+	for i := range members {
+		if starts[i] <= start && start < starts[i+1] {
+			return members[i : i+1]
+		}
+	}
+	if start >= starts[len(members)] {
+		return members[len(members)-1:]
+	}
+	return members[:1]
+}
+
 func (s *cueScan) finish() error {
 	for _, t := range s.restore {
+		if s.unreadableDirs[path.Dir(t.Path)] {
+			continue
+		}
 		rows := s.previous[t.Path]
 		slices.SortFunc(rows, func(a, b store.TrackRow) int { return cmp.Compare(a.Cue.Local.Start, b.Cue.Local.Start) })
 		s.l.scopeLocal(&t)

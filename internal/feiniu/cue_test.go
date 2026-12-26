@@ -8,6 +8,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"trackferry/internal/media"
@@ -193,4 +194,31 @@ func TestCueCancelledListenerAndAccountChange(t *testing.T) {
 	if _, err := c.Open(t.Context(), "g1", cue, n); !errors.Is(err, ErrNotLinked) {
 		t.Fatal("reused a different account's audio", err)
 	}
+}
+
+func TestCuePlaybackPassesWaitingScan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var slot cueSlot
+		if err := slot.take(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		turns := make(chan string)
+		start := func(name string, background bool) {
+			go func() {
+				if err := slot.take(t.Context(), background); err != nil {
+					t.Error(err)
+					return
+				}
+				defer slot.release()
+				turns <- name
+			}()
+			synctest.Wait()
+		}
+		start("scan", true)
+		start("play", false)
+		slot.release()
+		if first, second := <-turns, <-turns; first != "play" || second != "scan" {
+			t.Fatal(first, second)
+		}
+	})
 }

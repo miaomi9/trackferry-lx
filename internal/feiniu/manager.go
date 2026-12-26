@@ -49,7 +49,7 @@ type Manager struct {
 
 	lyrics     map[string]string
 	cue        map[string]bool // also guards callers holding a pre-scan opener
-	cueSlot    chan struct{}
+	cueSlot    cueSlot
 	IndexedCue func(guid string) bool // persisted songs before the first listing
 }
 

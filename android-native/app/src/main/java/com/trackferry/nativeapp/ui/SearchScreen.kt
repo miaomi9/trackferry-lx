@@ -162,9 +162,11 @@ fun SearchScreen(
             addAll(app?.preferences?.loadSearchHistory(owner).orEmpty())
         }
     }
-    val recentSent = remember(app) {
+    // 歌曲编号只在自己的服务器和账号里有意义。身份未确认时不读写历史。
+    val sentOwner = app?.playbackController?.listening?.partition.orEmpty()
+    val recentSent = remember(app, session, sentOwner, listen) {
         mutableStateListOf<Track>().apply {
-            if (!listen) addAll(app?.preferences?.loadRecentSentTracks().orEmpty())
+            if (!listen) addAll(app?.preferences?.loadRecentSentTracks(sentOwner).orEmpty())
         }
     }
 
@@ -525,7 +527,7 @@ fun SearchScreen(
         recentSent.removeAll { it.id == track.id }
         recentSent.add(0, track)
         if (recentSent.size > 12) recentSent.removeAt(recentSent.lastIndex)
-        app?.preferences?.saveRecentSentTracks(recentSent.toList())
+        app?.preferences?.saveRecentSentTracks(sentOwner, recentSent.toList())
     }
     fun ask(word: String = trimmed) {
         if (word.isBlank()) return
@@ -883,7 +885,7 @@ fun SearchScreen(
                             Column {
                                 SearchSectionHead("最近送过", sectionTitleStyle) {
                                     recentSent.clear()
-                                    app?.preferences?.saveRecentSentTracks(emptyList())
+                                    app?.preferences?.saveRecentSentTracks(sentOwner, emptyList())
                                 }
                                 recentSent.forEachIndexed { idx, track ->
                                     SearchHit(track, track.sourceKey != "library", track.id == currentTrackId, idx < recentSent.lastIndex,

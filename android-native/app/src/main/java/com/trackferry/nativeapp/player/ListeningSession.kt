@@ -328,7 +328,7 @@ internal class ListeningSession(private val root: File, private val controller: 
         }
     }
 
-    fun save(periodic: Boolean = false) {
+    fun save(periodic: Boolean = false, afterSave: ((ListeningArchive) -> Unit)? = null) {
         val file = archive ?: return
         val state = store.state.value
         if (state.outputTargetId != "local" || state.isScrubbing) return
@@ -338,7 +338,10 @@ internal class ListeningSession(private val root: File, private val controller: 
         val position = store.currentPositionMs()
         val playlist = controller.playlist
         val history = _recent.value
-        pending.trySend(Write(file) { it.save(state, position, playlist, history) })
+        pending.trySend(Write(file) {
+            it.save(state, position, playlist, history)
+            afterSave?.invoke(it)
+        })
     }
 
     /** 看着音箱或电视时清掉本机存档里的播放列表；排在已有写盘之后，免得被旧写入盖回来。 */
@@ -365,7 +368,12 @@ internal class ListeningSession(private val root: File, private val controller: 
     fun shelve(old: PlaybackSnapshot?, playlist: String?, name: String, room: Int, next: List<Track>? = null, without: String? = null): String? {
         if (archive == null) return null
         val id = UUID.randomUUID().toString()
-        changeKept { it.shelve(id, old, playlist, name, room, next, without) }
+        val change: (ListeningArchive) -> Unit = { it.shelve(id, old, playlist, name, room, next, without) }
+        // 放回时在同一次写盘中先存好当前列表。失败就保留原目录和文件。
+        if (without == null) changeKept(change) else save { file ->
+            change(file)
+            showKept(file)
+        }
         return id.takeIf { old?.currentTrack != null }
     }
 
@@ -425,6 +433,7 @@ internal class ListeningSession(private val root: File, private val controller: 
     fun checkDeadline(): Boolean {
         if (_until.value <= 0L || System.currentTimeMillis() < _until.value) return false
         _until.value = 0L
+        controller.cancelPendingRecovery()
         if (active && store.state.value.let { it.outputTargetId == "local" && it.isPlaying }) controller.pauseFromSession()
         return true
     }

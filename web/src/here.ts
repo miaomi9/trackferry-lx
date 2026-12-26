@@ -1108,6 +1108,15 @@ export function cancelPendingList() { pendingList++; }
 // ---- the lock screen and the keys of a keyboard
 const ms = 'mediaSession' in navigator ? navigator.mediaSession : null;
 let bound = false;
+let mvHasKeys = false;
+/** MV 交还媒体键时，歌可能已经换了，按此刻的曲目和进度恢复锁屏。 */
+export function setMVMediaKeys(held: boolean) {
+  mvHasKeys = held;
+  if (!held) {
+    tell(hereSong(s));
+    position();
+  }
+}
 // The Android app is a WebView, which hands nothing of mediaSession to the phone: its lock screen
 // and notification come from the app, told through this bridge, and send their taps back here.
 type AppBridge = { media(json: string): void };
@@ -1161,7 +1170,7 @@ async function standIn(x: HereSong): Promise<MediaImage | null> {
 }
 function tell(x: HereSong | null) {
   toApp(x);
-  if (!ms) return;
+  if (!ms || mvHasKeys) return;
   if (!x) { ms.metadata = null; ms.playbackState = 'none'; return; }
   const art = coverURL(x.cover, 600);
   const meta = (artwork: MediaImage[]) => new MediaMetadata({ title: x.title, artist: x.artist, album: x.album ?? '', artwork });
@@ -1171,7 +1180,7 @@ function tell(x: HereSong | null) {
     // finds for the same song, else the drawn picture made into a PNG (lock screens take no
     // SVG). Until one is ready, and if neither can be had, the app's icon.
     ms.metadata = meta([{ src: new URL('/icons/512.png', location.href).href, sizes: '512x512', type: 'image/png' }]);
-    standIn(x).then((pic) => { if (pic && hereSong(s)?.key === x.key) ms.metadata = meta([pic]); });
+    standIn(x).then((pic) => { if (pic && !mvHasKeys && hereSong(s)?.key === x.key) ms.metadata = meta([pic]); });
   }
   if (bound) return;
   bound = true;
@@ -1190,7 +1199,7 @@ function tell(x: HereSong | null) {
 function position() {
   if (!hereSong(s)) return;
   toApp(hereSong(s));
-  if (!ms) return;
+  if (!ms || mvHasKeys) return;
   ms.playbackState = s.on && !s.waiting && s.seeking === null ? 'playing' : 'paused';
   if (!s.total) return;
   try { ms.setPositionState({ duration: s.total / 1000, position: Math.max(0, Math.min(where(), s.total)) / 1000, playbackRate: audio?.playbackRate || 1 }); } catch { /* older browsers */ }

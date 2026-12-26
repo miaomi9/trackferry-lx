@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { api, ApiError, type Device, type MVFolders, type MVItem } from '../api';
 import { deviceTitle, length, singer } from '../copy';
 import { connected, HERE } from '../ear';
-import { here, hereNow, hereSong, useHere, useSleepUntil } from '../here';
+import { here, hereNow, hereSong, setMVMediaKeys, useHere, useSleepUntil } from '../here';
 import { onDeck, songOf, useLive, type Flow, type Sounding } from '../live';
 import { mediaRanges, type MediaRange } from '../media-clock';
 import { autoCropMV, choose, leave, sharpness, verdict, watchMVScan, whyNot, type Can, type Far, type Leave } from '../mv';
@@ -458,8 +458,10 @@ function useKeys(song: MVSong, video: HTMLVideoElement, playing: boolean, mine: 
     const ms = navigator.mediaSession;
     if (!ms || !mine) return;
     const set = setKey;
-    const was = ms.metadata, art = coverURL(song.cover, 600);
-    const meta = ms.metadata = new MediaMetadata({ title: song.title, artist: singer(song.artist), album: 'MV', artwork: art ? [{ src: new URL(art, location.href).href, sizes: '600x600' }] : [] });
+    const art = coverURL(song.cover, 600);
+    ms.metadata = new MediaMetadata({ title: song.title, artist: singer(song.artist), album: 'MV', artwork: art ? [{ src: new URL(art, location.href).href, sizes: '600x600' }] : [] });
+    setMVMediaKeys(true);
+    try { ms.setPositionState(); } catch { /* 旧浏览器不支持清除歌曲进度 */ }
     set('play', () => { show?.leave?.want(true); void video.play().catch(() => {}); });
     const pause = () => { show?.leave?.want(false); video.pause(); };
     set('pause', pause);
@@ -473,17 +475,16 @@ function useKeys(song: MVSong, video: HTMLVideoElement, playing: boolean, mine: 
       if (p && (p.track !== song.id || p.count > 1)) here.next();
     });
     return () => {
-      if (ms.metadata === meta) ms.metadata = was;
+      setMVMediaKeys(false);
       if (alive.current) {
         songKeys();
         set('seekto', (d) => { if (d.seekTime !== undefined) here.seek(d.seekTime * 1000); });
         set('previoustrack', here.previous);
         set('nexttrack', here.next);
       } else hereKeys();
-      ms.playbackState = hereNow().on ? 'playing' : hereSong(hereNow()) ? 'paused' : 'none';
     };
   }, [song, video, mine]);
-  useEffect(() => { if (mine && navigator.mediaSession) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused'; }, [playing, mine]);
+  useEffect(() => { if (mine && navigator.mediaSession) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused'; }, [playing, mine, song, video]);
 }
 
 function Screen({ s }: { s: Showing }) {

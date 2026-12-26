@@ -161,6 +161,7 @@ import com.trackferry.nativeapp.design.TfIcon
 import com.trackferry.nativeapp.design.TfSlider
 import com.trackferry.nativeapp.design.TfSwitch
 import com.trackferry.nativeapp.design.TfVectorIcon
+import com.trackferry.nativeapp.design.floatingFill
 import com.trackferry.nativeapp.design.rememberIosFlingBehavior
 import com.trackferry.nativeapp.model.ArtworkPalette
 import com.trackferry.nativeapp.model.DiscoveredServer
@@ -518,7 +519,7 @@ fun TVSubPage(onBack: () -> Unit) {
                 bottom = subPageBottomClearance + navBarBottom(),
             ),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.gutterDp),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().fadeUnderTopBar(),
         ) {
             // ── 电视区块 ──
         item {
@@ -1486,7 +1487,7 @@ fun SaySubPage(
                 bottom = subPageBottomClearance + navBarBottom(),
             ),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space5xlDp),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().fadeUnderTopBar(),
         ) {
             // ── 1. 首屏舞台 (say-scene, 1:1 复刻 Say.tsx:332-349 + app.css:598-602, 898-915) ──
         item {
@@ -3080,7 +3081,7 @@ fun FlowSubPage(onBack: () -> Unit, pick: String? = null, pickKey: Int = 0) {
                 bottom = subPageBottomClearance + navBarBottom(),
             ),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space3xlDp),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().fadeUnderTopBar(),
         ) {
             // 横向音箱筛选胶囊条（1:1 对齐 step_30_shot_1.png）
         // 只有一台时没得选，不显示，同网页 Ears.tsx
@@ -3467,7 +3468,7 @@ internal class QualityWrites {
     }
 }
 
-private class SettingsExtraUiState {
+private class SettingsExtraUiState(val session: com.trackferry.nativeapp.data.NetworkRepository.ListSession?) {
     var confirmRotateHookId by mutableStateOf<String?>(null)
     var hookSecretBannerIsError by mutableStateOf(false)
     var feiniuNoticeIsError by mutableStateOf(false)
@@ -3731,7 +3732,7 @@ internal fun ListeningAbout(back: () -> Unit) {
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().fadeUnderTopBar(),
             contentPadding = PaddingValues(
                 start = layout.gutterDp,
                 end = layout.gutterDp,
@@ -4000,7 +4001,9 @@ fun SettingsSubPage(
     var feiniuDiscovering by remember(libraryScope) { mutableStateOf(false) }
     var feiniuTracks by remember(libraryScope, liveMode) { mutableIntStateOf(cached?.feiniuTracks ?: defaultTrackCount) }
     var folderWhy by remember(libraryScope, liveMode) { mutableStateOf(cached?.folderWhy.orEmpty()) }
-    val extraUi = remember(libraryScope) { SettingsExtraUiState() }
+    val extraUi = remember(libraryScope, serverConfig.deviceToken, serverConfig.isSandboxMode) {
+        SettingsExtraUiState(app?.networkRepository?.ListSession())
+    }
     val qualityWrites = remember(libraryScope, currentMe.userId, canSettings) { QualityWrites() }
     var xiaomiLinkedAt by remember(libraryScope, liveMode) { mutableStateOf(cached?.xiaomiLinkedAt.orEmpty()) }
     var xiaomiTokenNote by remember(libraryScope, liveMode) { mutableStateOf(cached?.xiaomiTokenNote.orEmpty()) }
@@ -4366,10 +4369,10 @@ fun SettingsSubPage(
         listenSleepTo = v.sleepTo
     }
 
-    // 排队中的整份设置只能发给当初那台服务器
+    // 整轮写入沿用这组设置的登录会话，每笔发送前都核对。
     suspend fun putSettings(path: String, body: JSONObject): Result<JSONObject> =
         if (app?.serverConfig?.value?.let(::settingsScopeOf) != libraryScope) Result.failure(IllegalStateException("服务器已切换"))
-        else AdminApiHelper.requestJson(app, "PUT", path, body)
+        else AdminApiHelper.requestJson(app, "PUT", path, body, session = extraUi.session)
 
     suspend fun readListening() = extraUi.listeningWrites.load({ AdminApiHelper.requestJson(app, "GET", "/api/listening") }) { obj ->
         extraUi.clock = obj.optJSONObject("clock")
@@ -5500,7 +5503,7 @@ fun SettingsSubPage(
     LaunchedEffect(activeBaseUrl, serverConfig.isSandboxMode, serverConfig.deviceToken) {
         if (app != null) fundingData = FundingCache.prefetch(app)
     }
-    BackHandler(enabled = showPartnersPage) {
+    BackHandler(enabled = tabActive && showPartnersPage) {
         showPartnersPage = false
     }
 
@@ -5659,7 +5662,7 @@ fun SettingsSubPage(
             bottom = subPageBottomClearance + navBarBottom(),
         ),
         verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp),
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().fadeUnderTopBar(),
     ) {
         item(key = "settings_title") {
             Text(
@@ -5835,9 +5838,7 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                                 if (feiniuVersion.isNotBlank()) {
                                     SettingKeyValueRow("版本", feiniuVersion)
                                 }
-                                if (feiniuLinkedAt.isNotBlank()) {
-                                    SettingKeyValueRow("连接", feiniuLinkedAt)
-                                }
+                                agoOf(feiniuLinkedAt).takeIf(String::isNotBlank)?.let { SettingKeyValueRow("连接", it) }
                             } else {
                                 if (AdminApiHelper.isLive(app)) {
                                     Row(
@@ -7056,15 +7057,9 @@ FolderSettingCard(
             ) {
                 if (xiaomiLinked) {
                     SettingKeyValueRow("小米 ID", xiaomiUserId.ifBlank { "已绑定" })
-                    if (xiaomiLinkedAt.isNotBlank()) {
-                        SettingKeyValueRow("关联", agoOf(xiaomiLinkedAt))
-                    }
-                    if (xiaomiTokenNote.isNotBlank()) {
-                        SettingKeyValueRow("访问令牌", "${agoOf(xiaomiTokenNote)}更新，到期前自动续期")
-                    }
-                    if (xiaomiLastPoll.isNotBlank()) {
-                        SettingKeyValueRow("读取音箱", agoOf(xiaomiLastPoll))
-                    }
+                    agoOf(xiaomiLinkedAt).takeIf(String::isNotBlank)?.let { SettingKeyValueRow("关联", it) }
+                    agoOf(xiaomiTokenNote).takeIf(String::isNotBlank)?.let { SettingKeyValueRow("访问令牌", "${it}更新，到期前自动续期") }
+                    agoOf(xiaomiLastPoll).takeIf(String::isNotBlank)?.let { SettingKeyValueRow("读取音箱", it) }
                     Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
@@ -10034,17 +10029,16 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
         }
     }
 
-    if (topBarScrolled) Box(Modifier.fillMaxWidth().height(with(density) { groupBarOffsetY.toDp() }).background(palette.bg))
     // 吸顶悬浮液态玻璃分组胶囊坞（紧贴 < 更多 顶栏下方 52dp，下方卡片在背后自然流过）
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .offset { IntOffset(0, groupBarOffsetY) }
-            .background(palette.bg)
             .padding(horizontal = DesignTokens.Layout.gutterDp),
     ) {
         SettingsGroupFilterBar(
             tabs = groupTabs,
+            overContent = topBarScrolled,
             selectedKey = selectedGroup,
             onSelect = { key ->
                 val next = if (selectedGroup == key && key != "all") "all" else key
@@ -10056,13 +10050,13 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
         )
     }
 
-    // 顶部固定悬浮 `< 更多` 玻璃返回栏 + 滚动后渐显柔雾护底与居中「设置」标题（点击回顶）
+    // 顶部固定悬浮 `< 更多` 玻璃返回栏 + 滚动后渐显居中「设置」标题（点击回顶）
     SubPageFloatingTopBar(
         title = "设置",
         scrolled = topBarScrolled,
         onBack = onBack,
         onScrollTop = { scope.launch { listState.animateScrollToItem(0) } },
-        modifier = Modifier.align(Alignment.TopCenter).background(palette.bg),
+        modifier = Modifier.align(Alignment.TopCenter),
     )
 
     FloatingBackToTopButton(
@@ -10424,6 +10418,7 @@ private data class SettingDeckTabSpec(
 @Composable
 private fun SettingsGroupFilterBar(
     tabs: List<SettingGroupTabSpec>,
+    overContent: Boolean,
     selectedKey: String,
     onSelect: (String) -> Unit,
 ) {
@@ -10457,9 +10452,12 @@ private fun SettingsGroupFilterBar(
     val pillShape = RoundedCornerShape(DesignTokens.Layout.folderPanelRadiusDp)
     val dockShape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp)
 
+    // 页面里没有实时模糊：卡片滚到背后时换成实底，字才不会叠在一起；没滚动时仍是通透的玻璃
+    val fill by animateColorAsState(if (overContent) floatingFill() else palette.glassFill, tween(200), label = "GroupBarFill")
     LiquidGlassSurface(
         shape = dockShape,
         elevation = DesignTokens.Layout.spaceXsDp,
+        fillOverride = fill,
         blurRadius = DesignTokens.Layout.spaceXlDp,
         modifier = Modifier
             .fillMaxWidth()

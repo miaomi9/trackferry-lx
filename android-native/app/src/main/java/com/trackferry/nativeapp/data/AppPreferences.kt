@@ -247,8 +247,9 @@ class AppPreferences(private val context: Context) {
         prefs.edit().putString(historyKey(owner), items.take(12).joinToString("\u001F")).apply()
     }
 
-    fun loadRecentSentTracks(): List<com.trackferry.nativeapp.model.Track> {
-        val raw = prefs.getString("search_sent_tracks", "").orEmpty()
+    fun loadRecentSentTracks(owner: String): List<com.trackferry.nativeapp.model.Track> {
+        if (owner.isBlank()) return emptyList()
+        val raw = prefs.getString("search_sent_tracks.$owner", "").orEmpty()
         if (raw.isBlank()) return emptyList()
         return runCatching {
             val arr = org.json.JSONArray(raw)
@@ -282,7 +283,8 @@ class AppPreferences(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    fun saveRecentSentTracks(tracks: List<com.trackferry.nativeapp.model.Track>) {
+    fun saveRecentSentTracks(owner: String, tracks: List<com.trackferry.nativeapp.model.Track>) {
+        if (owner.isBlank()) return
         val arr = org.json.JSONArray()
         tracks.take(12).forEach { t ->
             arr.put(
@@ -301,7 +303,7 @@ class AppPreferences(private val context: Context) {
                     .put("restricted", t.restricted).put("dead", t.dead).put("source_key", t.sourceKey),
             )
         }
-        prefs.edit().putString("search_sent_tracks", arr.toString()).apply()
+        prefs.edit().putString("search_sent_tracks.$owner", arr.toString()).apply()
     }
 
     private companion object {

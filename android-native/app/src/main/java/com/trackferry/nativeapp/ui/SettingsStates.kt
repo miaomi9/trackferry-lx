@@ -155,9 +155,9 @@ internal fun syncTitle(sync: JSONObject): String = when (sync.optString("outcome
     }
 }
 
-/** 服务端给的时间写成“3 分钟前”；认不出时原样返回。 */
+/** 服务端给的时间写成“3 分钟前”；没有或认不出时是空的，同网页 `timeAgo`，不把原文摆给用户看。 */
 internal fun agoOf(iso: String): String =
-    runCatching { agoText(java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli()) }.getOrNull()?.ifBlank { null } ?: iso
+    runCatching { agoText(java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli()) }.getOrDefault("")
 
 internal fun xiaomiReport(known: Boolean, linked: Boolean, relink: Boolean) = if (!known) SettingReport() else SettingReport(
     if (!linked) "未关联" else if (relink) "登录已失效" else "已关联",

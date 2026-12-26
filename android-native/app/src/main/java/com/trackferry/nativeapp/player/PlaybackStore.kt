@@ -304,6 +304,13 @@ class PlaybackStore(
         }
     }
 
+    fun keepCurrentOnly() = synchronized(queueLock) {
+        val track = _state.value.currentTrack ?: return@synchronized
+        val queue = listOf(track)
+        resetNativeQueue(queue, 0)
+        _state.update { it.copy(queue = queue, currentIndex = 0, originalRanks = emptyList()) }
+    }
+
     fun removeFromQueue(index: Int) = synchronized(queueLock) {
         val change = queueCommand("remove") {
             put("index", index)

@@ -220,13 +220,57 @@ class LocalHandoffTest {
         assertTrue(writes.isEmpty() && handoffs.isEmpty())
     }
 
+    @Test fun removingCurrentReloadsItsSuccessorAndPreservesPause() = runBlocking {
+        val phone = controller()
+        val exo = player()
+        phone.attachExternalPlayer(exo)
+        try {
+            val songs = (11..14).map { FakeMvHost.track(it.toString()).copy(streamUrl = "$base/song") }
+            phone.playQueue(songs, startFromMs = 23_000L)
+            waitForPlayer { exo.isPlaying }
+            phone.removeQueueItem(0)
+            assertEquals("12", exo.currentMediaItem?.mediaId)
+            waitForPlayer { exo.isPlaying }
+            phone.pauseFromSession()
+            phone.seekTo(12_000L)
+            phone.removeQueueItem(2)
+            assertEquals(12_000L, exo.currentPosition)
+            phone.removeQueueItem(0)
+            assertEquals("13", exo.currentMediaItem?.mediaId)
+            assertEquals(0L, exo.currentPosition)
+            assertEquals(0L, phone.store.currentPositionMs())
+            assertFalse(exo.playWhenReady)
+        } finally { phone.release() }
+    }
+
+    @Test fun newRouteRetriesInterruptedPlaybackUnlessPaused() = runBlocking {
+        val phone = controller()
+        val exo = player()
+        phone.attachExternalPlayer(exo)
+        try {
+            phone.playQueue(listOf(FakeMvHost.track("11").copy(streamUrl = "$base/missing")), startFromMs = 23_000L)
+            waitForPlayer { exo.playerError != null }
+            assertFalse(phone.store.state.value.isPlaying)
+            phone.resumeAfterRoute()
+            assertEquals(Player.STATE_BUFFERING, exo.playbackState)
+            assertEquals(23_000L, exo.currentPosition)
+            waitForPlayer { exo.playerError != null }
+            phone.pauseFromSession()
+            phone.resumeAfterRoute()
+            assertEquals(Player.STATE_IDLE, exo.playbackState)
+            assertFalse(exo.playWhenReady)
+        } finally { phone.release() }
+    }
+
     @Test fun pausedPhoneCanMoveToTvAndStartsThere() = runBlocking {
         repository.refreshOutputs().getOrThrow()
         val phone = controller()
         try {
             phone.store.setQueue(listOf(FakeMvHost.track("11")), autoPlay = false)
             phone.store.reconcileClock(23_000L)
-            assertTrue(phone.switchOutputTo("tv").isSuccess)
+            val move = async { phone.switchOutputTo("tv") }
+            waitForPlayer { move.isCompleted }
+            assertTrue(move.await().isSuccess)
             assertEquals("tv", phone.store.state.value.outputTargetId)
             assertTrue(phone.store.state.value.isPlaying)
             assertEquals(listOf(23_000L), handoffs.map { it.getLong("position_ms") })
@@ -600,6 +644,48 @@ class LocalHandoffTest {
             }
         }
         reopened.release()
+    }
+
+    @Test fun failedPositionWriteLeavesTheKeptListAvailable() = runBlocking {
+        val phone = controller()
+        phone.attachExternalPlayer(player())
+        try {
+            phone.listening.bind(me.copy(userId = 7), base) { true }
+            val songs = listOf(FakeMvHost.track("11"), FakeMvHost.track("12"))
+            phone.store.setQueue(songs, autoPlay = false)
+            phone.playQueue(listOf(FakeMvHost.track("21").copy(streamUrl = "$base/song")))
+            waitForPlayer { phone.listening.kept.value.size == 1 }
+            val id = phone.listening.kept.value.single().id
+            phone.listening.openKept(id) // 等之前的写入完成
+            val directory = context.filesDir.resolve("listen").listFiles()!!.single()
+            val block = directory.resolve("position.json.new")
+            assertTrue(block.mkdir())
+            phone.putBack(id)
+            waitForPlayer { phone.store.state.value.currentTrack?.id == "11" && phone.store.state.value.notice?.failed == true }
+            val read = async { phone.listening.openKept(id) }
+            waitForPlayer { read.isCompleted }
+            assertEquals(songs.map { it.id }, read.await().queue.map { it.id })
+        } finally { phone.release() }
+    }
+
+    @Test fun playingInOrderKeepsPreviousShuffleAndRanks() = runBlocking {
+        val phone = controller()
+        phone.attachExternalPlayer(player())
+        try {
+            phone.listening.bind(me.copy(userId = 7), base) { true }
+            val shuffled = listOf(FakeMvHost.track("12"), FakeMvHost.track("11"))
+            phone.store.setQueue(shuffled, autoPlay = false, originalRanks = listOf(1, 0))
+            phone.store.setPlayMode(PlayMode.Shuffle)
+            phone.playInOrder(listOf(FakeMvHost.track("21").copy(streamUrl = "$base/song")))
+            assertEquals(PlayMode.Loop, phone.store.state.value.playMode)
+            waitForPlayer { phone.listening.kept.value.size == 1 }
+            phone.putBack(phone.listening.kept.value.single().id)
+            waitForPlayer { phone.store.state.value.currentTrack?.id == "12" }
+            val restored = phone.store.state.value
+            assertEquals(PlayMode.Shuffle, restored.playMode)
+            assertEquals(listOf("12", "11"), restored.queue.map { it.id })
+            assertEquals(listOf(1, 0), restored.originalRanks)
+        } finally { phone.release() }
     }
 
     @Test fun replacedListComesBackWhereItStoppedWithoutPlaying() = runBlocking {

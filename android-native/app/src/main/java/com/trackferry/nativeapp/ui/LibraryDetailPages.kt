@@ -2132,6 +2132,10 @@ internal fun PlaylistDetailScreen(
     var detailPermission by remember(session, playlist.id) { mutableStateOf<Boolean?>(null) }
     val canManage = canManagePlaylist(detailPermission ?: playlist.canManage, listen, playlist.readOnly)
     val refs = remember(session, playlist.id) { java.util.IdentityHashMap<Track, String>() }
+    val hearts = remember(session, playlist.id) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    LaunchedEffect(session, playlist.id) {
+        app?.networkRepository?.favoriteChanges?.collect { (id, enabled) -> hearts[id] = enabled }
+    }
     val me = app?.currentMe?.collectAsState()?.value
     var managerIds by remember(session, playlist.id) { mutableStateOf<Set<Long>?>(null) }
     var managerLabel by remember(session, playlist.id, playlist.managersLabel) { mutableStateOf(playlist.managersLabel) }
@@ -2234,10 +2238,11 @@ internal fun PlaylistDetailScreen(
 
     val loadingTracks = remoteTracks == null && tracks == null
     val effectiveTracks = (remoteTracks ?: tracks).orEmpty()
-    val sortedTracks = remember(effectiveTracks, sortByTitle, remoteByTitle) {
+    // 同一份内容从缓存切到详情后也要重取行实例，才能带上对应的 ref。
+    val sortedTracks = remember(effectiveTracks, sortByTitle, remoteByTitle, remoteTracks != null) {
         if (!sortByTitle || remoteTracks != null && remoteByTitle) effectiveTracks else TitleOrder.sorted(effectiveTracks) { it.title }
     }
-    val filteredTracks = remember(sortedTracks, query) {
+    val filteredTracks = remember(sortedTracks, query, remoteTracks != null) {
         val k = query.trim().lowercase()
         if (k.isEmpty()) sortedTracks
         else sortedTracks.filter {
@@ -2523,6 +2528,7 @@ internal fun PlaylistDetailScreen(
                     contentType = { _, _ -> "detail_track" },
                 ) { idx, track ->
                     val isMissing = track.sourceKey == "missing"
+                    val shownTrack = hearts[track.id]?.let { track.copy(isFavorite = it) } ?: track
                     val start: () -> Unit = {
                         if (!isMissing) {
                             val playable = filteredTracks.filterNot { it.sourceKey == "missing" }
@@ -2537,18 +2543,20 @@ internal fun PlaylistDetailScreen(
                     }
                     Box(modifier = Modifier.alpha(if (isMissing) 0.48f else 1f)) {
                         DetailTrackRow(
-                            track = track,
+                            track = shownTrack,
                             indexNumber = null,
                             showAlbum = true,
                             isCurrent = track.id == currentTrackId,
                             showDivider = idx < filteredTracks.lastIndex,
                             onClick = start,
-                            onToggleFavorite = { if (!isMissing) onToggleFavorite(track.id) },
+                            onToggleFavorite = {
+                                if (!isMissing) actions?.toggleFavorite(shownTrack) ?: onToggleFavorite(track.id)
+                            },
                             onOpenMenu = {
                                 val ref = refs[track].orEmpty()
                                 val removable = canManage && !removing && (ref.isNotBlank() || app?.serverConfig?.value?.isSandboxMode == true)
                                 if (actions == null) onOpenTrackMenu(track)
-                                else actions.openEntryMenu(track, start, displayName,
+                                else actions.openEntryMenu(shownTrack, start, displayName,
                                     if (removable) ({ remove(track, ref) }) else null)
                             },
                         )
@@ -2605,6 +2613,7 @@ internal fun FavoritesDetailScreen(
     onToggleFavorite: (String) -> Unit,
     onOpenTrackMenu: (Track) -> Unit,
 ) {
+    val favoriteAction = LocalTrackFerryActions.current?.toggleFavorite
     val palette = LocalPalette.current
     val tracks = page.tracks
     val sources = remember(page.sources) { listOf("" to "全部收藏") + page.sources }
@@ -2740,7 +2749,7 @@ internal fun FavoritesDetailScreen(
                     isCurrent = track.id == currentTrackId,
                     showDivider = idx < tracks.lastIndex,
                     onClick = play,
-                    onToggleFavorite = { onToggleFavorite(track.id) },
+                    onToggleFavorite = { favoriteAction?.invoke(track) ?: onToggleFavorite(track.id) },
                     onOpenMenu = { onOpenTrackMenu(track) },
                 )
             }

@@ -284,7 +284,7 @@ fun TrackFerryRoot(
     var hideVoiceHint by remember { mutableStateOf(app.preferences.loadHideVoiceHint()) }
     var moreVisits by remember { mutableIntStateOf(0) }
     val listSession = remember(serverConfig.deviceToken, serverConfig.serverId, serverConfig.lanUrl, serverConfig.wanUrl,
-        serverConfig.isSandboxMode, currentMe.userId, currentMe.experienceMode) { app.networkRepository.ListSession() }
+        serverConfig.isSandboxMode, currentMe.userId, currentMe.experienceMode, writingMode) { app.networkRepository.ListSession() }
     var libraryPage by remember { mutableStateOf<LibraryRoute>(LibraryRoute.Root) }
     val sheetStack = remember { mutableStateListOf<SheetRoute>() }
     val hasHistory = SheetRoute.History in sheetStack
@@ -460,7 +460,8 @@ fun TrackFerryRoot(
 
         val entryScope = androidx.compose.runtime.key(listSession, activeTab, libraryPage) { rememberCoroutineScope() }
         var acquiringEntry by remember(listSession, activeTab, libraryPage) { mutableStateOf(false) }
-        val favorite = androidx.compose.runtime.key(listSession, activeTab, libraryPage, currentTrack?.id.takeIf { activeTab == RootTab.Home }) {
+        val entryMenu = (currentSheetRoute as? SheetRoute.TrackMenu)?.takeIf { it.entryStart != null }
+        val favorite = androidx.compose.runtime.key(listSession, activeTab, libraryPage, entryMenu, currentTrack?.id.takeIf { activeTab == RootTab.Home }) {
             rememberFavoriteAction(app, listSession)
         }
         val actions = remember(currentTrack?.id, app.repository, favorite) {
@@ -1200,8 +1201,10 @@ fun TrackFerryRoot(
                                         mvEntry.watch(track)
                                     },
                                     onToggleFavorite = { track ->
-                                        app.haptics.lightTick()
-                                        favorite(track)
+                                        if (sheetStack.lastOrNull() === route) {
+                                            app.haptics.lightTick()
+                                            favorite(track)
+                                        }
                                     },
                                     onOpenVersions = {
                                         app.haptics.lightTick()

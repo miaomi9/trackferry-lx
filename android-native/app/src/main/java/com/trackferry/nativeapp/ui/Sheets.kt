@@ -866,7 +866,8 @@ internal fun TrackMenuSheetContent(
     var acquireNote by remember(track.id) { mutableStateOf<String?>(null) }
     var acquireBusy by remember(track.id) { mutableStateOf(false) }
     val missing = track.sourceKey == "missing"
-    val isOnlineTrack = !missing && track.sourceKey != "library" && track.sourceKey.isNotBlank()
+    val isOnlineTrack = !missing && if (entryMenu) track.id.toLongOrNull() == null && track.sourceKey != "library"
+        else track.sourceKey != "library" && track.sourceKey.isNotBlank()
     val localSong = !missing && !isOnlineTrack
     val canAcquire = isOnlineTrack || (entryMenu && missing)
     val session = LocalListSession.current
@@ -893,10 +894,16 @@ internal fun TrackMenuSheetContent(
     Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
         if (entryMenu) {
             var favorite by remember(track, session) { mutableStateOf(track.isFavorite) }
-            LaunchedEffect(session, track) {
+            var checking by remember(track, session) { mutableStateOf(!missing && isLive) }
+            LaunchedEffect(session, track, isLive) {
                 if (!missing && session != null && isLive) {
+                    checking = true
                     playbackResult { session.favoriteState(track) }.onSuccess { favorite = it.favorite }
-                }
+                    checking = false
+                    app?.networkRepository?.favoriteChanges?.collect { (id, enabled) ->
+                        if (id == track.id) favorite = enabled
+                    }
+                } else checking = false
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp)) {
@@ -912,7 +919,10 @@ internal fun TrackMenuSheetContent(
                 if (!missing && onToggleFavorite != null) Box(
                     Modifier.size(DesignTokens.Layout.nowBarCoverSizeDp).clip(CircleShape)
                         .semantics { contentDescription = (if (favorite) "取消收藏" else "收藏") + track.title }
-                        .clickable { onToggleFavorite(track.copy(isFavorite = favorite)); onDismiss() },
+                        .clickable(enabled = !checking, role = Role.Button) {
+                            onToggleFavorite(track.copy(isFavorite = favorite))
+                            if (!isLive) favorite = !favorite
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     TfVectorIcon(if (favorite) TfIcon.HeartFilled else TfIcon.HeartOutline,
@@ -4541,7 +4551,6 @@ internal fun AddToPlaylistSheetContent(
             return@LaunchedEffect
         }
         loading = true
-        errorMsg = null
         var remoteOk = false
         if (isOnlineTrack && !app.currentMe.value.isLocalPlayer) {
             playbackResult { session.request("GET", "/api/acquire") }.onSuccess { acq ->
@@ -4634,7 +4643,8 @@ internal fun AddToPlaylistSheetContent(
         }
         return
     }
-    if (app != null && track != null && !app.serverConfig.value.isSandboxMode && (!isLive || session == null)) {
+    val sandbox = app?.serverConfig?.collectAsState()?.value?.isSandboxMode == true
+    if (app != null && track != null && !sandbox && (!isLive || session == null)) {
         Text("未连接到 TrackFerry 服务端", color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
         return
     }
@@ -4738,6 +4748,9 @@ internal fun AddToPlaylistSheetContent(
                 fontSize = DesignTokens.TypeSize.caption,
                 modifier = Modifier.padding(vertical = DesignTokens.Layout.gutterDp),
             )
+        } else if (remoteSources.isEmpty() && errorMsg != null) {
+            // 读取失败时没有可确认的来源，不向猜测的目标写入。
+            return@Column
         } else if (makingNew) {
             NewPlaylistForm(locations, initial = selectedSource, adding = true, write = write, scope = scope,
                 isOpen = isOpen, onCancel = { makingNew = false; errorMsg = null },

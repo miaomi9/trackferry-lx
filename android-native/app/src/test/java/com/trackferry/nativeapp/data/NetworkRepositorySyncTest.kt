@@ -307,6 +307,14 @@ class NetworkRepositorySyncTest {
             sent.set(ex.requestBody.bufferedReader().readText())
             respond(ex, 200, """{"targets":[{"id":"local:1","name":"测试歌单","status":"failed","message":"新增 1 首，1 首未加入"}]}""")
         }
+        val requested = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
+        server.createContext("/api/lists/playlist-writes") { ex ->
+            val ids = org.json.JSONObject(ex.requestBody.bufferedReader().readText()).getJSONArray("ids")
+            requested.add(List(ids.length()) { ids.getString(it) })
+            respond(ex, 200, if (requested.size == 1)
+                """{"targets":[{"id":"a","status":"changed"},{"id":"b","status":"failed"}]}"""
+            else """{"targets":[{"id":"b","status":"changed"}]}""")
+        }
         val lengths = java.util.concurrent.CopyOnWriteArrayList<Int>()
         server.createContext("/api/acquire/tasks") { ex ->
             val songs = org.json.JSONObject(ex.requestBody.bufferedReader().readText()).getJSONArray("songs")
@@ -323,6 +331,11 @@ class NetworkRepositorySyncTest {
             assertTrue(added.incomplete)
             assertEquals(listOf("local:1"), added.failedIds)
             assertEquals("新增 1 首，1 首未加入", added.targets.single().detail)
+            val single = listOf(sample.copy(id = "3"))
+            val report = repo.addTracksToPlaylists(listOf("a", "b"), single, single = true)
+            val retried = report.withRetry(repo.addTracksToPlaylists(report.failedIds, single, single = true))
+            assertEquals(listOf(listOf("a", "b"), listOf("b")), requested.toList())
+            assertTrue(!retried.incomplete && retried.targets.size == 2)
             val result = repo.acquireTracks(List(51) { sample.copy(id = "demo:$it", sourceKey = "demo") })
             assertEquals(listOf(50, 1), lengths.toList())
             assertTrue(result.exceptionOrNull()?.message?.contains("已确认 50 首") == true)

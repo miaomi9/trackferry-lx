@@ -135,6 +135,28 @@ class SpecParityTest {
     }
 
     @Test
+    fun missingEntryOffersSearchAndRemovalWithoutPlayback() {
+        val song = SandboxRepository().library.value.tracks.first().copy(sourceKey = "missing", streamUrl = null)
+        var removed = false
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                com.trackferry.nativeapp.ui.TrackMenuSheetContent(
+                    song, targets = emptyList(), playback = PlaybackSnapshot(), entryMenu = true,
+                    onDismiss = {}, onSelectTarget = {}, onPlayNow = {}, onPlayNext = {}, onAddToTail = {},
+                    onAddToPlaylist = {}, onToggleFavorite = {}, onViewAlbum = {}, onViewArtist = {}, onSearchTrack = {},
+                    fromPlaylistName = "甲", onRemoveFromPlaylist = { removed = true },
+                )
+            }
+        }
+        for (action in listOf("从这首开始", "下一首放", "放到队尾", "加入歌单", "看歌手", "看专辑")) {
+            rule.onNodeWithText(action).assertDoesNotExist()
+        }
+        rule.onNodeWithText("去搜一下").assertIsDisplayed()
+        rule.onNodeWithText("从这个歌单移除").performClick()
+        rule.runOnIdle { assertTrue(removed) }
+    }
+
+    @Test
     fun renameKeepsErrorInSheetAndBlocksDuplicateSubmission() = checkPlaylistFailure(com.trackferry.nativeapp.ui.PlaylistEdit.Rename)
 
     @Test

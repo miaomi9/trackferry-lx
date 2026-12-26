@@ -465,6 +465,8 @@ class NetworkRepository(
     private val commentsStore = CommentsCacheStore()
     private val chartsCache = ConcurrentHashMap<String, List<ChartBoard>>()
     private val searchCache = ConcurrentHashMap<String, List<Track>>()
+    // 写入前发出的目录请求不能在创建、改名或删除成功后把旧清单盖回来。
+    private val playlistRevision = AtomicLong()
     private val playlistTracksCache = ConcurrentHashMap<String, List<Track>>()
     private val playlistEntryRefMap = ConcurrentHashMap<String, String>()
     private val inflightLyrics = ConcurrentHashMap<String, Any>()
@@ -781,7 +783,7 @@ class NetworkRepository(
 
         fun checkCurrent() = check(current()) { "服务端或账号已切换，请重新打开" }
 
-        fun connection(): Pair<String, String> {
+        private fun connection(): Pair<String, String> {
             checkCurrent()
             val connection = resolveConnection() ?: error("未连接到 TrackFerry 服务端")
             checkCurrent()
@@ -809,6 +811,7 @@ class NetworkRepository(
                 }
                 val body = response.body ?: error("没有收到歌单备份")
                 check(body.contentType()?.subtype == "zip") { "未收到 ZIP 歌单备份，请检查服务端版本" }
+                ensureActive()
                 body.byteStream().use { input ->
                     file.outputStream().use { output ->
                         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -997,6 +1000,7 @@ class NetworkRepository(
     }
 
     private fun updatePlaylist(id: String, change: (Playlist) -> Playlist) {
+        playlistRevision.incrementAndGet()
         _library.update { snapshot ->
             snapshot.copy(playlists = snapshot.playlists.map { if (it.id == id || it.guid == id) change(it) else it })
         }
@@ -1036,6 +1040,7 @@ class NetworkRepository(
         if (!response.has("local")) response.put("local", source == "local")
         if (!response.has("name")) response.put("name", trimmed)
         val playlist = ClientApiService.parsePlaylistObject(response).copy(updatedLabel = "刚刚创建")
+        playlistRevision.incrementAndGet()
         _library.update { snap ->
             snap.copy(playlists = listOf(playlist) + snap.playlists.filterNot { it.id == playlist.id || it.guid == guid })
         }
@@ -1053,6 +1058,7 @@ class NetworkRepository(
 
     override suspend fun deletePlaylist(playlistId: String) {
         ListSession().request("DELETE", "/api/lists/${encodePathSegment(playlistId)}")
+        playlistRevision.incrementAndGet()
         playlistTracksCache.remove(playlistId)
         playlistEntryRefMap.keys.removeAll { it.startsWith("$playlistId|") }
         _library.update { snap ->
@@ -1382,12 +1388,13 @@ class NetworkRepository(
     /** 独立拉取全部来源歌单（飞牛音乐、Navidrome、Jellyfin、Emby、本地），不等待曲库全量分页同步。 */
     suspend fun refreshPlaylists(): Result<List<Playlist>> = withContext(Dispatchers.IO) {
         val gen = syncGeneration.get()
+        val revision = playlistRevision.get()
         val (baseUrl, token) = resolveConnection()
             ?: return@withContext Result.failure(IllegalStateException("未连接到 TrackFerry 服务端"))
         postAdminJson(baseUrl, token, "GET", "/api/library/playlists?source=all", null).map { res ->
             val allPlaylists = ClientApiService.parsePlaylistsJson(res.toString(), baseUrl)
             android.util.Log.i("TfCore", "歌单已刷新：count=${allPlaylists.size}，rawKeys=${res.names()}")
-            if (gen == syncGeneration.get() && res.optJSONArray("playlists") != null &&
+            if (gen == syncGeneration.get() && revision == playlistRevision.get() && res.optJSONArray("playlists") != null &&
                 (allPlaylists.isNotEmpty() || res.optJSONArray("unavailable").let { it == null || it.length() == 0 })) {
                 val prevById = _library.value.playlists.associateBy { it.id }
                 val mergedPls = allPlaylists.map { pl ->
@@ -1396,7 +1403,11 @@ class NetworkRepository(
                         pl.copy(trackIds = prev.trackIds)
                     } else pl
                 }
-                _library.update { cur -> cur.copy(playlists = mergedPls, playlistSources = ClientApiService.playlistSources(res)) }
+                val sources = ClientApiService.playlistSources(res)
+                _library.update { cur ->
+                    if (gen != syncGeneration.get() || revision != playlistRevision.get()) cur
+                    else cur.copy(playlists = mergedPls, playlistSources = sources)
+                }
                 val handle = ensureRustLibraryHandle()
                 val plArr = res.optJSONArray("playlists")
                 if (handle != 0L && plArr != null) {

@@ -655,6 +655,7 @@ private fun LibraryHomeContent(
     val head = rememberLibraryHead(app, isLive, library.catalogRevision, listen)
     var favorites by remember(mirrorRepository) { mutableStateOf(library.tracks.filter { it.isFavorite }) }
     var favoriteTotal by remember(mirrorRepository) { mutableStateOf<Int?>(null) }
+    val favoriteAction = LocalTrackFerryActions.current?.toggleFavorite
     val favoriteScope = rememberCoroutineScope()
     LaunchedEffect(mirrorRepository, library.tracks, library.catalogRevision, isLive) {
         if (mirrorRepository == null) {
@@ -1019,7 +1020,7 @@ private fun LibraryHomeContent(
                                     isPlayingCurrent = track.id == currentTrackId,
                                     showDivider = localIdx < pageTracks.lastIndex,
                                     onClick = { playFavorites(globalIdx) },
-                                    onToggleFavorite = { onToggleFavorite(track.id) },
+                                    onToggleFavorite = { favoriteAction?.invoke(track) ?: onToggleFavorite(track.id) },
                                     onOpenMenu = { onOpenTrackMenu(track) },
                                 )
                             }

@@ -244,9 +244,11 @@ internal fun FolderAddAll(folderId: String, count: Int) {
     val context = LocalContext.current
     val app = context.applicationContext as? TrackFerryApp ?: return
     if (!AdminApiHelper.rememberIsLive(app) || count <= 0) return
-    val scope = rememberCoroutineScope()
-    var pending by remember(folderId, LocalListSession.current) { mutableStateOf<List<Track>?>(null) }
-    var loading by remember(folderId) { mutableStateOf(false) }
+    val active = LocalTabActive.current
+    val session = LocalListSession.current
+    val scope = key(folderId, session, active) { rememberCoroutineScope() }
+    var pending by remember(folderId, session, active) { mutableStateOf<List<Track>?>(null) }
+    var loading by remember(folderId, session, active) { mutableStateOf(false) }
     fun notify(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
     val limitMessage = "一次最多加入 2,000 首，请进入子目录操作"
     PwaButton(if (loading) "正在读取…" else "加入歌单", small = true, enabled = !loading, onClick = {
@@ -266,7 +268,7 @@ internal fun FolderAddAll(folderId: String, count: Int) {
             }
         }
     })
-    if (LocalTabActive.current) pending?.let { songs ->
+    if (active) pending?.let { songs ->
         key(folderId, LocalListSession.current) { BatchAddSheet(songs, onClose = { pending = null }, onDone = { pending = null }) }
     }
 }

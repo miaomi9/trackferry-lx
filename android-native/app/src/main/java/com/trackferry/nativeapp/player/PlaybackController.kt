@@ -1122,18 +1122,16 @@ class PlaybackController(
             val track = netRepo.ensurePlayableTrack(sourceTracks[sourceIndex], s.qualityTier.key)
             if (stale()) return expired()
             val position = sourcePosition + if (sourceSnap != null) (android.os.SystemClock.elapsedRealtime() - asked) / 2 else 0L
-            store.setOutputTarget("local")
-            store.setVolume(1f)
-            store.setQueue(sourceTracks.toMutableList().apply { this[sourceIndex] = track }, sourceIndex)
-            store.commitScrub(position)
+            // 等播放器确认起播再发布本机队列。期间监听、定时和退后台保存仍只看到远端。
+            val newTrack = activeTrackId != track.id
             ensureServiceStarted()
-            prepareAndPlay(track, position)
+            prepareAndPlay(track, position, takingOverFrom = prevTargetId)
             val loading = loadJob
             var started = false
             try {
                 started = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
                     loading?.join()
-                    while (loadJob === loading && store.state.value.outputTargetId == "local") {
+                    while (!stale() && loadJob === loading && store.state.value.outputTargetId == prevTargetId) {
                         val local = player ?: break
                         if (local.currentMediaItem?.mediaId != track.id || local.playerError != null || !local.playWhenReady) break
                         if (local.isPlaying) return@withTimeoutOrNull true
@@ -1142,20 +1140,25 @@ class PlaybackController(
                     false
                 } == true
             } finally {
-                if (!stale() && !started && loadJob === loading && store.state.value.outputTargetId == "local") {
+                if (!started && loadJob === loading) {
                     loading?.cancel()
                     player?.pause()
-                    store.setOutputTarget(prevTargetId)
-                    store.setQueue(sourceTracks, sourceIndex, s.isPlaying)
-                    store.reconcileClock(sourcePosition, isPlaying = s.isPlaying)
-                    store.setBuffering(false)
+                    player?.clearMediaItems()
+                    activeTrackId = null
                 }
             }
             if (stale()) return expired()
             if (!started) return Result.failure(IllegalStateException("本机未能起播，保留原设备播放"))
             store.dropLocalSession()
-            activePlaylistId = sourcePlaylist
-            activePlaylistSessionMs = System.currentTimeMillis()
+            restorePlaylist(sourcePlaylist)
+            activeTrackId = track.id
+            store.setQueue(sourceTracks.toMutableList().apply { this[sourceIndex] = track }, sourceIndex)
+            PlayMode.entries.find { it.wire == (sourceSnap?.mode ?: sourceTv?.mode) }?.let(store::setPlayMode)
+            store.reconcileClock(currentScaledPositionMs(), isPlaying = true)
+            store.setVolume(1f)
+            store.setBuffering(false)
+            store.setOutputTarget("local")
+            if (newTrack && !listening.active) repository.recordPlayHistory(track, "本机")
             if (!pauseSource()) store.setErrorMessage("本机已接上，原设备未确认暂停")
             pushWidgetState(force = true)
             return Result.success(target.name)
@@ -1231,7 +1234,10 @@ class PlaybackController(
         player?.volume = effectiveTargetVolume()
     }
 
-    private fun prepareAndPlay(track: Track, startFromMs: Long, autoPlay: Boolean = true, keepQualityKey: String? = null) {
+    private fun prepareAndPlay(
+        track: Track, startFromMs: Long, autoPlay: Boolean = true, keepQualityKey: String? = null,
+        takingOverFrom: String? = null,
+    ) {
         interrupted = null
         loadJob?.cancel()
         if (autoPlay && store.state.value.outputTargetId == "local") {
@@ -1302,8 +1308,9 @@ class PlaybackController(
                 .build()
 
             val isNewTrack = activeTrackId != track.id
-            activeTrackId = track.id
-            if (isNewTrack && !listening.active) {
+            if (takingOverFrom != null && store.state.value.outputTargetId != takingOverFrom) return@launch
+            activeTrackId = if (takingOverFrom == null) track.id else null
+            if (takingOverFrom == null && isNewTrack && !listening.active) {
                 val targetId = store.state.value.outputTargetId
                 val outputName = repository.outputTargets.value
                     .firstOrNull { it.id == targetId }?.name ?: "本机"
@@ -1316,7 +1323,8 @@ class PlaybackController(
             if (startFromMs > 0L) {
                 exo.seekTo(if (synthMode) startFromMs % 12_000L else startFromMs)
             }
-            if (autoPlay && store.state.value.isPlaying && store.state.value.outputTargetId == "local") {
+            val state = store.state.value
+            if (autoPlay && (takingOverFrom != null || state.isPlaying && state.outputTargetId == "local")) {
                 applyEffectiveVolume()
                 exo.play()
                 // 网络流等待 ExoPlayer 真实进入 STATE_READY / onIsPlayingChanged(true) 再关闭取流光弧；本地合成音或已就绪缓存直接结束等待

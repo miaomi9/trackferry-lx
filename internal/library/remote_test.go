@@ -462,17 +462,18 @@ func TestFeiniuAdaptivePaging(t *testing.T) {
 	t.Run("cross-page duplicate still completes when raw reaches total", func(t *testing.T) {
 		l, _ := newLib(t, nil)
 		songs := makeSongs(450)
-		// Seed with the 449 unique tracks that will appear plus one deleted track that must be cleaned up.
-		seed := append(append(slices.Clone(songs[:200]), songs[201:]...), song(9999, "已删", "甲", "/vol1/1000/音乐/gone.flac"))
+		// The displaced song and a genuinely deleted song are both in the old index.
+		seed := append(slices.Clone(songs), song(9999, "已删", "甲", "/vol1/1000/音乐/gone.flac"))
 		f := &pagedFeiniuRemote{songs: seed, enableDesc: false}
 		l.Servers = []Server{Feiniu{f}}
-		if err := l.Scan(ctx); err != nil || l.Size() != 450 {
+		if err := l.Scan(ctx); err != nil || l.Size() != 451 {
 			t.Fatalf("seed: err=%v size=%d", err, l.Size())
 		}
+		before, _ := l.ByPath("fn:g200")
 
 		// Server clamps to 200 and repeats one boundary song on page 2: raw rows = 450 == total,
 		// unique songs = 449. No page limit was hit, so sync must succeed without tail backfill
-		// and clean up the deleted track.
+		// and keep both missing tracks until the next scan.
 		f.songs = songs
 		f.maxSize = 200
 		f.dupOnPage2 = true
@@ -484,13 +485,91 @@ func TestFeiniuAdaptivePaging(t *testing.T) {
 		if f.descCalls != 0 {
 			t.Fatalf("should not enter tail backfill when raw reached total, got descCalls=%d", f.descCalls)
 		}
+		if st := l.Status().Last; st.Removed != 0 || l.Size() != 451 {
+			t.Fatalf("one ambiguous scan removed %d tracks", st.Removed)
+		}
+		// The next tie displaces a different song. Only the actual deletion is still missing.
+		songs[200], songs[201] = songs[201], songs[200]
+		scan(t, l, 450)
 		if st := l.Status().Last; st.Removed != 1 {
 			t.Fatalf("expected removed track to be cleaned up, got removed=%d", st.Removed)
 		}
-		if l.Size() != 449 {
-			t.Fatalf("expected 449 unique tracks, got %d", l.Size())
+		if _, ok := l.ByPath("fn:g9999"); ok {
+			t.Fatal("deleted song still present")
+		}
+		if after, ok := l.ByPath("fn:g200"); !ok || after.ID != before.ID {
+			t.Fatal("displaced song lost its original ID")
+		}
+		songs[200], songs[201] = songs[201], songs[200]
+		scan(t, l, 450) // seeing g200 again reset its absence
+		f.dupOnPage2 = false
+		f.songs = songs[:449]
+		scan(t, l, 449) // an unambiguous deletion is immediate
+		if _, ok := l.ByPath("fn:g449"); ok || f.descCalls != 0 {
+			t.Fatal("clean scan did not remove the right song or used reverse pages")
 		}
 	})
+}
+
+// Navidrome omits the total. Jellyfin and Emby provide it. All three request 200 rows.
+type fixedPages struct {
+	fakeServer
+	kind, prefix string
+	pages        *pagedFeiniuRemote
+}
+
+func (s *fixedPages) Kind() string   { return s.kind }
+func (s *fixedPages) Prefix() string { return s.prefix }
+func (s *fixedPages) Rows(ctx context.Context, page, size int) ([]Row, int, error) {
+	if size != pageSize {
+		return nil, 0, fmt.Errorf("unexpected size %d", size)
+	}
+	songs, total, err := s.pages.Songs(ctx, page, size)
+	rows := feiniuRows(songs)
+	for i := range rows {
+		rows[i].Track.Path = s.prefix + rows[i].GUID
+	}
+	if s.kind == KindNavidrome {
+		total = -1
+	}
+	return rows, total, err
+}
+
+func TestFixedPagesDisplacedSongs(t *testing.T) {
+	t.Parallel()
+	for kind, prefix := range map[string]string{KindNavidrome: "nd:", KindJellyfin: "jf:", KindEmby: "em:"} {
+		t.Run(kind, func(t *testing.T) {
+			l, _ := newLib(t, nil)
+			f := &pagedFeiniuRemote{songs: makeSongs(203)}
+			l.Servers = []Server{&fixedPages{fakeServer: fakeServer{linked: true}, kind: kind, prefix: prefix, pages: f}}
+			if err := l.Linked(t.Context(), kind); err != nil {
+				t.Fatal(err)
+			}
+			scan(t, l, 203)
+			f.songs, f.dupOnPage2 = f.songs[:202], true
+			scan(t, l, 203)
+			f.songs[200], f.songs[201] = f.songs[201], f.songs[200]
+			scan(t, l, 202)
+			if _, ok := l.ByPath(prefix + "g202"); ok {
+				t.Fatal("deleted song still present")
+			}
+		})
+	}
+}
+
+func TestFeiniuEmptyPageNeedsConfirmation(t *testing.T) {
+	t.Parallel()
+	l, _ := newLib(t, nil)
+	f := &pagedFeiniuRemote{songs: makeSongs(3)}
+	l.Servers = []Server{Feiniu{f}}
+	scan(t, l, 3)
+	f.songs = nil
+	scan(t, l, 3)
+	f.songs = makeSongs(3)
+	scan(t, l, 3)
+	f.songs = nil
+	scan(t, l, 3)
+	scan(t, l, 0)
 }
 
 func TestFeiniuTailBackfillAndPartialRead(t *testing.T) {

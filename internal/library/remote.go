@@ -198,7 +198,10 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 	l.mu.Lock()
 	rep.Source = srv.Kind()
 	l.mu.Unlock()
-	known, err := l.st.ServerTracks(ctx, srv.Prefix())
+	prefix := srv.Prefix()
+	previous := l.missing[prefix]
+	delete(l.missing, prefix) // an interrupted scan breaks the sequence
+	known, err := l.st.ServerTracks(ctx, prefix)
 	if err != nil {
 		return err
 	}
@@ -213,6 +216,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 
 	roots := map[string]int{}
 	raw, got, total, unknown := 0, 0, 0, false
+	totalChanged := false
 	seen := make(map[string]bool, len(known))
 	var seenSkipped map[string]bool
 	var boundaryAdded int64
@@ -234,6 +238,9 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 		// A song removed mid-scan can still be in got. Never lower the target, even on
 		// reverse pages. A nonempty page reporting zero gives no total at all.
 		if n > 0 {
+			if total > 0 && n != total {
+				totalChanged = true
+			}
 			total = max(total, n)
 			unknown = false
 			rep.Total = total
@@ -256,16 +263,14 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 				t.FilePath = strings.TrimSpace(s.FilePath)
 			}
 			if why != "" {
-				if adaptive {
-					if key := skippedKey(s); key != "" {
-						if seenSkipped[key] {
-							continue
-						}
-						if seenSkipped == nil {
-							seenSkipped = map[string]bool{}
-						}
-						seenSkipped[key] = true
+				if key := skippedKey(s); key != "" {
+					if seenSkipped[key] {
+						continue
 					}
+					if seenSkipped == nil {
+						seenSkipped = map[string]bool{}
+					}
+					seenSkipped[key] = true
 				}
 				got++
 				pageNew++
@@ -280,7 +285,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 				}
 				continue
 			}
-			if adaptive && seen[t.Path] {
+			if seen[t.Path] {
 				continue
 			}
 			got++
@@ -460,14 +465,23 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 		l.log.Info("曲库　"+srv.Name()+"里这些歌没收进来", "原因", skipReasons[why], "首数", n, "例如", strings.Join(rep.SkippedSome[why], "；"))
 	}
 	l.mu.Unlock()
-	var n int64
+	// A completed scan may have displaced a song at a page boundary. Wait for a
+	// second absence in that case. Reverse pages naturally overlap forward ones.
+	uncertain := totalChanged || got == 0 || (!hitLimit && got != raw) || (!unknown && got != total)
+	missing := make(map[int64]bool)
 	var gone []int64
 	for p, t := range known {
-		if !seen[p] {
-			gone = append(gone, t.ID)
+		if seen[p] {
+			continue
 		}
+		if uncertain && !previous[t.ID] {
+			missing[t.ID] = true
+			continue
+		}
+		gone = append(gone, t.ID)
 	}
 	known, seen, seenSkipped = nil, nil, nil
+	var n int64
 	for part := range slices.Chunk(gone, 500) {
 		if err := l.st.DropTracks(ctx, part); err != nil {
 			return err
@@ -475,6 +489,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 		n += int64(len(part))
 	}
 	gone = nil
+	l.missing[prefix] = missing
 	l.mu.Lock()
 	rep.Removed = n
 	same := rep.Added == 0 && n == 0

@@ -118,6 +118,7 @@ type Library struct {
 
 	mu                    sync.RWMutex
 	scanMu                sync.Mutex
+	missing               map[string]map[int64]bool // scanMu: server prefix → IDs missing from one uncertain scan
 	loadMu                sync.Mutex
 	idx                   *index
 	formatPrefs           FormatPrefs
@@ -161,7 +162,7 @@ type Library struct {
 // New returns a Library over dir. Call Run to load the index and keep it fresh.
 func New(dir string, st *store.Store, log *slog.Logger) *Library {
 	return &Library{dir: dir, st: st, log: log, idx: newIndex(nil), trigger: make(chan struct{}, 1), retimed: make(chan struct{}, 1),
-		mvs: mvState{wake: make(chan struct{}, 1)}}
+		missing: make(map[string]map[int64]bool), mvs: mvState{wake: make(chan struct{}, 1)}}
 }
 
 // Dir 返回当前生效的音乐文件夹路径。
@@ -725,6 +726,7 @@ func (l *Library) scan(ctx context.Context) (err error) {
 	src := l.Sources(ctx)
 	for _, srv := range l.Servers {
 		if !srv.Linked() { // logged out: its tracks go; only switched off, they stay hidden
+			delete(l.missing, srv.Prefix())
 			if err := l.st.DropServer(ctx, srv.Prefix()); err != nil {
 				return err
 			}

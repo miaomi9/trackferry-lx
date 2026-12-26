@@ -55,7 +55,7 @@ type Server interface {
 	Linked() bool   // an account is linked
 	Ready() bool    // linked and answering
 	// Rows reads one page of the server's songs (page counts from 1). total < 0: the server
-	// does not say how many it has; reading stops at the first short page.
+	// does not say how many it has; reading stops at the first empty page.
 	Rows(ctx context.Context, page, size int) (rows []Row, total int, err error)
 	// Open fetches a song as it is stored; rng is an HTTP Range value or "".
 	Open(ctx context.Context, guid, rng string) (*http.Response, error)

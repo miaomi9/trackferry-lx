@@ -456,6 +456,15 @@ const checks = {
     await tag(t.page, 1).click();
     await t.page.locator('.mv[data-phase=on]').waitFor();
     await t.video('!v.paused && v.currentTime > .1');
+    // 歌停下后仍会报进度，主动触发迟到的事件，不靠碰巧赶上浏览器的回调。
+    const late = await t.page.evaluate(() => {
+      const ms = navigator.mediaSession, write = ms.setPositionState.bind(ms);
+      window.positions = [];
+      ms.setPositionState = (p) => { window.positions.push(p); write(p); };
+      document.querySelector('audio').dispatchEvent(new Event('loadedmetadata'));
+      return { state: ms.playbackState, writes: window.positions.length };
+    });
+    assert.deepEqual(late, { state: 'playing', writes: 0 });
     assert.deepEqual(await lock(t.page), { title: '虚构歌曲1', album: 'MV', state: 'playing' });
     await press(t.page, 'pause');
     await t.video('v.paused');
@@ -464,9 +473,11 @@ const checks = {
     const during = await t.page.evaluate(async () => {
       document.querySelector('[aria-label="关闭 MV"]').click();
       await new Promise((r) => setTimeout(r, 60));
-      return { open: !!document.querySelector('.mv-closing'), album: navigator.mediaSession.metadata?.album };
+      const position = window.positions.at(-1)?.position;
+      return { open: !!document.querySelector('.mv-closing'), album: navigator.mediaSession.metadata?.album,
+        restored: Math.abs(position - document.querySelector('audio').currentTime) < 1 };
     });
-    assert.deepEqual(during, { open: true, album: '' });
+    assert.deepEqual(during, { open: true, album: '', restored: true });
     await closed(t.page);
     await t.page.waitForFunction(() => navigator.mediaSession.playbackState === 'playing');
     await t.close();

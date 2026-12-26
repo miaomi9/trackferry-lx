@@ -146,6 +146,7 @@ class PlaybackStoreTest {
             qualityKey = "320",
             atMs = 10_000L,
             requestId = 5L,
+            wasPlaying = true,
         )
         // 原曲、原请求、仍在播放意图且 60 秒内 → 允许续播
         assertTrue(shouldResumeAfterRoute(cut, 5L, "t-1", "local", isPlayingIntent = true, nowMs = 25_000L))

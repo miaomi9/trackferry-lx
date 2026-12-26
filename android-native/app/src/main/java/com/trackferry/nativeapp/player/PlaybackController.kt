@@ -98,12 +98,14 @@ class PlaybackController(
         val qualityKey: String,
         val atMs: Long,
         val requestId: Long,
+        val wasPlaying: Boolean,
     )
     private var interrupted: Interrupted? = null
     private var recoveredTrackId: String? = null
     private var recoveries = 0
 
-    private fun cancelPendingRecovery() {
+    internal fun cancelPendingRecovery() {
+        if (interrupted != null) store.setBuffering(false)
         interrupted = null
     }
     internal var onConnectionLost: (() -> Unit)? = null
@@ -356,8 +358,19 @@ class PlaybackController(
     }
 
     fun removeQueueItem(index: Int) {
-        if (store.state.value.outputTargetId == "local" || isSandboxMode()) store.removeFromQueue(index)
-        else editTvQueue("remove", index)
+        val before = store.state.value
+        if (before.outputTargetId != "local" && !isSandboxMode()) return editTvQueue("remove", index)
+        store.removeFromQueue(index)
+        val after = store.state.value
+        if (index != before.currentIndex || after.queue.size == before.queue.size) return
+        val track = after.currentTrack ?: return
+        playRequest++
+        driftJob?.cancel()
+        loadJob?.cancel()
+        player?.stop()
+        store.selectTrackAt(after.currentIndex, autoPlay = before.isPlaying)
+        prepareAndPlay(track, startFromMs = 0L, autoPlay = before.isPlaying)
+        reportPlaylistProgressIfActive(finished = false, force = true)
     }
 
     private suspend fun applyRemoteLiveFlow(
@@ -516,6 +529,7 @@ class PlaybackController(
             qualityKey = activeQualityKey,
             atMs = android.os.SystemClock.elapsedRealtime(),
             requestId = playRequest,
+            wasPlaying = s.isPlaying,
         )
         onConnectionLost?.invoke()
     }
@@ -523,12 +537,13 @@ class PlaybackController(
     /** 线路重新选好后，在主线程串行校验最新播放意图：未暂停、未切歌、未切输出且在窗口内才从断点续播。 */
     internal fun resumeAfterRoute() {
         scope.launch {
+            if (listening.checkDeadline()) return@launch
             val cut = interrupted ?: return@launch
             interrupted = null
             store.setBuffering(false)
             val s = store.state.value
             val nowMs = android.os.SystemClock.elapsedRealtime()
-            if (!shouldResumeAfterRoute(cut, playRequest, s.currentTrack?.id, s.outputTargetId, s.isPlaying, nowMs)) {
+            if (!shouldResumeAfterRoute(cut, playRequest, s.currentTrack?.id, s.outputTargetId, cut.wasPlaying, nowMs)) {
                 return@launch
             }
             val track = s.currentTrack ?: return@launch
@@ -1250,6 +1265,7 @@ class PlaybackController(
             ?: return Result.failure(IllegalStateException("找不到目标输出设备"))
         val netRepo = activeNetworkRepository()
 
+        if (prevTargetId != targetId) cancelPendingRecovery()
         // 沙盒模式或未联网：本地切换显示目标
         if (netRepo == null) {
             store.setOutputTarget(targetId)
@@ -1351,41 +1367,37 @@ class PlaybackController(
         // 场景 2：推往远程音箱或电视
         val modeWire = sourceTv?.mode ?: s.playMode.wire
         onStage("正在等它接上…")
-        store.setBuffering(true)
-        val res = netRepo.handoffToRemote(
-            target = target, queue = sourceTracks, index = sourceIndex, positionMs = sourcePosition,
-            mode = sourceSnap?.mode ?: modeWire, playlistId = sourcePlaylist,
-            listName = sourceSnap?.listName ?: sourceTv?.list,
-            drift = sourceSnap?.drift ?: sourceTv?.drift ?: (sourceTracks.size == 1 && sourcePlaylist == null),
-            sessionMs = if (sourcePlaylist == null) 0L else System.currentTimeMillis(),
-            explicitItems = sourceSnap?.items?.takeIf { it.isNotEmpty() },
-        )
-        if (stale()) return expired()
-        if (store.state.value.outputTargetId != prevTargetId)
-            return Result.failure(IllegalStateException("播放设备已切换"))
-        return res.fold(
-            onSuccess = {
-                // 先切 outputTargetId 再暂停本地 ExoPlayer，避免 playerListener 把远程播放态覆盖成「停着」
+        // 请求发出后，即使抽屉被销毁也要等到确认，完成输出切换和原设备暂停。
+        return scope.async {
+            store.setBuffering(true)
+            try {
+                val res = netRepo.handoffToRemote(
+                    target = target, queue = sourceTracks, index = sourceIndex, positionMs = sourcePosition,
+                    mode = sourceSnap?.mode ?: modeWire, playlistId = sourcePlaylist,
+                    listName = sourceSnap?.listName ?: sourceTv?.list,
+                    drift = sourceSnap?.drift ?: sourceTv?.drift ?: (sourceTracks.size == 1 && sourcePlaylist == null),
+                    sessionMs = if (sourcePlaylist == null) 0L else System.currentTimeMillis(),
+                    explicitItems = sourceSnap?.items?.takeIf { it.isNotEmpty() },
+                )
+                if (stale()) return@async expired()
+                if (store.state.value.outputTargetId != prevTargetId)
+                    return@async Result.failure<String>(IllegalStateException("播放设备已切换"))
+                res.exceptionOrNull()?.let { return@async Result.failure<String>(it) }
                 if (prevTargetId == "local") saveBeforeRemote()
+                // 先切输出，防止本机暂停回调覆盖远端播放状态。
                 store.setOutputTarget(targetId)
-                store.setBuffering(false)
                 store.reconcileClock(actualPositionMs = sourcePosition, isPlaying = true)
                 if (prevTargetId == "local") {
                     loadJob?.cancel()
-                    player?.let {
-                        it.playWhenReady = false
-                        it.pause()
-                    }
+                    player?.pause()
                 }
                 store.setErrorMessage(if (pauseSource()) null else "已接力，原设备未确认暂停")
                 pushWidgetState(force = true)
                 Result.success(target.name)
-            },
-            onFailure = { err ->
+            } finally {
                 store.setBuffering(false)
-                Result.failure(err)
-            },
-        )
+            }
+        }.await()
     }
 
     fun handoffToOutput(targetId: String) {

@@ -425,6 +425,7 @@ internal class ListeningSession(private val root: File, private val controller: 
     fun checkDeadline(): Boolean {
         if (_until.value <= 0L || System.currentTimeMillis() < _until.value) return false
         _until.value = 0L
+        controller.cancelPendingRecovery()
         if (active && store.state.value.let { it.outputTargetId == "local" && it.isPlaying }) controller.pauseFromSession()
         return true
     }

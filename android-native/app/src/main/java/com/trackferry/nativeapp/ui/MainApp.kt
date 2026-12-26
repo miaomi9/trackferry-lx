@@ -234,6 +234,7 @@ fun TrackFerryRoot(
     val currentMe by app.currentMe.collectAsState()
     val listen = currentMe.isLocalPlayer
     val writingMode by app.writingMode.collectAsState()
+    var switchingOutput by remember { mutableStateOf(false) }
     var editingMembers by remember { mutableStateOf(false) }
     val routeStatus by app.routeStatus.collectAsState()
     val discoveredServers by app.serverDiscovery.servers.collectAsState()
@@ -352,7 +353,7 @@ fun TrackFerryRoot(
     }
 
     // 单首加歌和新建提交中不让关，同网页
-    fun sheetLocked() = writingMode || editingMembers || sheetStack.any { it.writing }
+    fun sheetLocked() = writingMode || switchingOutput || editingMembers || sheetStack.any { it.writing }
 
     fun openRootSheet(route: SheetRoute) {
         if (sheetLocked() || listen && (route == SheetRoute.Output || route == SheetRoute.SwitchOutput)) return
@@ -1171,9 +1172,7 @@ fun TrackFerryRoot(
                                     },
                                     onKeepCurrentOnly = {
                                         app.haptics.lightTick()
-                                        playback.currentTrack?.let { cur ->
-                                            app.playbackStore.setQueue(listOf(cur), startIndex = 0, autoPlay = playback.isPlaying)
-                                        }
+                                        app.playbackStore.keepCurrentOnly()
                                     },
                                     onStopPlayback = {
                                         app.haptics.mediumClick()
@@ -1432,7 +1431,14 @@ fun TrackFerryRoot(
                                             app.haptics.mediumClick()
                                             if (app.playbackStore.state.value.isBuffering) {
                                                 Result.failure(IllegalStateException("正在缓冲，请稍后再切换输出"))
-                                            } else app.playbackController.switchOutputTo(targetId, onStage)
+                                            } else {
+                                                switchingOutput = true
+                                                try {
+                                                    app.playbackController.switchOutputTo(targetId, onStage)
+                                                } finally {
+                                                    switchingOutput = false
+                                                }
+                                            }
                                         },
                                         onCompleted = { targetName ->
                                             clearSheets()

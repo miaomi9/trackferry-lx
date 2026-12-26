@@ -220,13 +220,57 @@ class LocalHandoffTest {
         assertTrue(writes.isEmpty() && handoffs.isEmpty())
     }
 
+    @Test fun removingCurrentReloadsItsSuccessorAndPreservesPause() = runBlocking {
+        val phone = controller()
+        val exo = player()
+        phone.attachExternalPlayer(exo)
+        try {
+            val songs = (11..14).map { FakeMvHost.track(it.toString()).copy(streamUrl = "$base/song") }
+            phone.playQueue(songs, startFromMs = 23_000L)
+            waitForPlayer { exo.isPlaying }
+            phone.removeQueueItem(0)
+            assertEquals("12", exo.currentMediaItem?.mediaId)
+            waitForPlayer { exo.isPlaying }
+            phone.pauseFromSession()
+            phone.seekTo(12_000L)
+            phone.removeQueueItem(2)
+            assertEquals(12_000L, exo.currentPosition)
+            phone.removeQueueItem(0)
+            assertEquals("13", exo.currentMediaItem?.mediaId)
+            assertEquals(0L, exo.currentPosition)
+            assertEquals(0L, phone.store.currentPositionMs())
+            assertFalse(exo.playWhenReady)
+        } finally { phone.release() }
+    }
+
+    @Test fun newRouteRetriesInterruptedPlaybackUnlessPaused() = runBlocking {
+        val phone = controller()
+        val exo = player()
+        phone.attachExternalPlayer(exo)
+        try {
+            phone.playQueue(listOf(FakeMvHost.track("11").copy(streamUrl = "$base/missing")), startFromMs = 23_000L)
+            waitForPlayer { exo.playerError != null }
+            assertFalse(phone.store.state.value.isPlaying)
+            phone.resumeAfterRoute()
+            assertEquals(Player.STATE_BUFFERING, exo.playbackState)
+            assertEquals(23_000L, exo.currentPosition)
+            waitForPlayer { exo.playerError != null }
+            phone.pauseFromSession()
+            phone.resumeAfterRoute()
+            assertEquals(Player.STATE_IDLE, exo.playbackState)
+            assertFalse(exo.playWhenReady)
+        } finally { phone.release() }
+    }
+
     @Test fun pausedPhoneCanMoveToTvAndStartsThere() = runBlocking {
         repository.refreshOutputs().getOrThrow()
         val phone = controller()
         try {
             phone.store.setQueue(listOf(FakeMvHost.track("11")), autoPlay = false)
             phone.store.reconcileClock(23_000L)
-            assertTrue(phone.switchOutputTo("tv").isSuccess)
+            val move = async { phone.switchOutputTo("tv") }
+            waitForPlayer { move.isCompleted }
+            assertTrue(move.await().isSuccess)
             assertEquals("tv", phone.store.state.value.outputTargetId)
             assertTrue(phone.store.state.value.isPlaying)
             assertEquals(listOf(23_000L), handoffs.map { it.getLong("position_ms") })

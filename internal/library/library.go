@@ -557,9 +557,12 @@ func (l *Library) Run(ctx context.Context) {
 		l.mvs.headsDone = l.mvs.headsSeq
 		l.mvs.mu.Unlock()
 	}()
-	go l.runVideoHeads(ctx)
+	// A stopped library must no longer publish tracks or report active scans.
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	workers.Go(func() { l.runVideoHeads(ctx) })
 	if l.CueCache != nil {
-		go l.runCues(ctx)
+		workers.Go(func() { l.runCues(ctx) })
 	}
 	failed := 0
 	for {

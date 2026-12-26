@@ -975,16 +975,22 @@ class NetworkRepository(
 
     override suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
         val ref = playlistEntryRefMap["$playlistId|$trackId"] ?: error("未找到歌单条目标识，请刷新歌单")
-        val body = JSONObject().put("ref", ref)
-        val response = confirmedWrite("DELETE", "/api/lists/${encodePathSegment(playlistId)}/items", body).getOrThrow()
-        check(response.optBoolean("changed")) { "歌单已有变化，请刷新后再试" }
-        playlistTracksCache.computeIfPresent(playlistId) { _, rows ->
-            val index = rows.indexOfFirst { it.id == trackId }
-            if (index < 0) rows else rows.toMutableList().apply { removeAt(index) }
+        removePlaylistEntry(ListSession(), playlistId, ref, trackId)
+    }
+
+    internal suspend fun removePlaylistEntry(session: ListSession, playlistId: String, ref: String, trackId: String): Boolean {
+        require(ref.isNotBlank()) { "未找到歌单条目标识，请刷新歌单" }
+        val response = session.request("DELETE", "/api/lists/${encodePathSegment(playlistId)}/items", JSONObject().put("ref", ref))
+        session.checkCurrent()
+        val changed = response.opt("changed") as? Boolean ?: error("服务器未确认移除结果，请刷新歌单")
+        playlistTracksCache.remove(playlistId)
+        playlistEntryRefMap.remove("$playlistId|$trackId", ref)
+        updatePlaylist(playlistId) { playlist ->
+            val ids = playlist.trackIds.toMutableList()
+            val present = ids.remove(trackId)
+            playlist.copy(trackIds = ids, trackCount = if (present) (playlist.trackCount - 1).coerceAtLeast(0) else playlist.trackCount)
         }
-        updatePlaylist(playlistId) {
-            it.copy(trackIds = it.trackIds - trackId, trackCount = (it.trackCount - 1).coerceAtLeast(0))
-        }
+        return changed
     }
 
     override suspend fun createPlaylist(name: String, description: String): Playlist {

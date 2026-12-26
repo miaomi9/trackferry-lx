@@ -166,7 +166,7 @@ data class TrackFerryActions(
     val openTrackMenu: (Track) -> Unit,
     val toggleFavorite: (Track) -> Unit = {},
     val openPlayerPanel: (SheetRoute) -> Unit = {},
-    val openPlaylistTrackMenu: (Track, String, String) -> Unit = { t, _, _ -> },
+    val openEntryMenu: (Track, () -> Unit, String?, (() -> Unit)?) -> Unit = { _, _, _, _ -> },
     val searchFor: (String) -> Unit = {},
     val openThemeSheet: () -> Unit,
     val openCreatePlaylist: () -> Unit,
@@ -458,6 +458,8 @@ fun TrackFerryRoot(
         EndTypingWithKeyboard(activeTab, sheetStack.isNotEmpty())
         var backAt by remember(activeTab, currentSheetRoute, isForeground) { mutableStateOf<Long?>(null) }
 
+        val entryScope = androidx.compose.runtime.key(listSession, activeTab, libraryPage) { rememberCoroutineScope() }
+        var acquiringEntry by remember(listSession, activeTab, libraryPage) { mutableStateOf(false) }
         val favorite = androidx.compose.runtime.key(listSession, activeTab, libraryPage, currentTrack?.id.takeIf { activeTab == RootTab.Home }) {
             rememberFavoriteAction(app, listSession)
         }
@@ -466,8 +468,9 @@ fun TrackFerryRoot(
                 toggleFavorite = favorite,
                 openTrackMenu = { t -> openRootSheet(SheetRoute.TrackMenu(t)) },
                 openPlayerPanel = { openRootSheet(it) },
-                openPlaylistTrackMenu = { t, plId, plName ->
-                    openRootSheet(SheetRoute.TrackMenu(t, fromPlaylistId = plId, fromPlaylistName = plName))
+                openEntryMenu = { track, start, listName, remove ->
+                    app.haptics.lightTick()
+                    openRootSheet(SheetRoute.TrackMenu(track, start, listName, remove))
                 },
                 searchFor = { q ->
                     pendingSearchQuery = q
@@ -1060,7 +1063,7 @@ fun TrackFerryRoot(
                     null -> ""
                 }
                 val sheetSubtitle = when (displayRoute) {
-                    is SheetRoute.TrackMenu -> listOf(
+                    is SheetRoute.TrackMenu -> if (displayRoute.entryStart != null) null else listOf(
                         displayRoute.track.artist,
                         formatTrackDurationText(displayRoute.track.durationMs),
                     ).filter { it.isNotBlank() }.joinToString("　")
@@ -1174,6 +1177,7 @@ fun TrackFerryRoot(
 
                                 is SheetRoute.TrackMenu -> TrackMenuSheetContent(
                                     track = route.track,
+                                    entryMenu = route.entryStart != null,
                                     targets = outputs,
                                     playback = playback,
                                     liveSnapshot = liveSnapshot,
@@ -1184,7 +1188,7 @@ fun TrackFerryRoot(
                                     },
                                     onPlayNow = { track ->
                                         app.haptics.mediumClick()
-                                        app.playbackController.playTrack(track)
+                                        route.entryStart?.invoke() ?: app.playbackController.playTrack(track)
                                     },
                                     onPlayNext = { enqueueFromMenu(it, next = true) },
                                     onAddToTail = { enqueueFromMenu(it, next = false) },
@@ -1205,16 +1209,22 @@ fun TrackFerryRoot(
                                         pushSheet(SheetRoute.Quality(route.track))
                                     },
                                     fromPlaylistName = route.fromPlaylistName,
-                                    onRemoveFromPlaylist = route.fromPlaylistId
-                                        ?.takeIf { plId -> library.playlists.firstOrNull { it.id == plId }?.canManage != false }
-                                        ?.let { plId ->
-                                        {
-                                            app.haptics.lightTick()
-                                            scope.launch {
-                                                runCatching { app.repository.removeTrackFromPlaylist(plId, route.track.id) }
-                                                    .onFailure { app.playbackStore.setErrorMessage(it.message ?: "移除失败") }
+                                    onRemoveFromPlaylist = route.removeEntry,
+                                    onAcquireEntry = { track ->
+                                        if (!acquiringEntry && sheetStack.lastOrNull() === route) {
+                                            acquiringEntry = true
+                                            entryScope.launch {
+                                                try {
+                                                    playbackResult {
+                                                        val song = org.json.JSONObject().put("title", track.title).put("artist", track.artist).put("album", track.album)
+                                                        if (track.sourceKey != "missing") song.put("key", track.id.removePrefix("online:"))
+                                                        val body = org.json.JSONObject().put("songs", org.json.JSONArray().put(song))
+                                                        listSession.request("POST", "/api/acquire/tasks", body).getJSONArray("tasks").getJSONObject(0)
+                                                    }.onSuccess {
+                                                        app.playbackStore.showSuccess(if (it.optString("status") == "existed") "《${track.title}》曲库里已经有了" else "《${track.title}》已加入转存队列")
+                                                    }.onFailure { if (listSession.current()) app.playbackStore.setErrorMessage(it.message ?: "转存提交失败") }
+                                                } finally { acquiringEntry = false }
                                             }
-                                            Unit
                                         }
                                     },
                                     onSearchTrack = { t ->

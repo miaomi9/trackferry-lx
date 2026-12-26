@@ -148,8 +148,9 @@ sealed interface SheetRoute {
     data object History : SheetRoute
     data class TrackMenu(
         val track: Track,
-        val fromPlaylistId: String? = null,
+        val entryStart: (() -> Unit)? = null,
         val fromPlaylistName: String? = null,
+        val removeEntry: (() -> Unit)? = null,
     ) : SheetRoute
     class AddToPlaylist(val track: Track) : SheetRoute {
         internal val write = PlaylistWriteState()
@@ -848,6 +849,8 @@ internal fun TrackMenuSheetContent(
     onOpenVersions: (() -> Unit)? = null,
     fromPlaylistName: String? = null,
     onRemoveFromPlaylist: (() -> Unit)? = null,
+    entryMenu: Boolean = false,
+    onAcquireEntry: ((Track) -> Unit)? = null,
     onSearchTrack: ((Track) -> Unit)? = null,
     onViewAlbum: (Track) -> Unit,
     onViewArtist: (Track) -> Unit,
@@ -858,14 +861,18 @@ internal fun TrackMenuSheetContent(
     val scope = rememberCoroutineScope()
     var acquireNote by remember(track.id) { mutableStateOf<String?>(null) }
     var acquireBusy by remember(track.id) { mutableStateOf(false) }
-    val isOnlineTrack = track.sourceKey != "library" && track.sourceKey.isNotBlank()
+    val missing = track.sourceKey == "missing"
+    val isOnlineTrack = !missing && track.sourceKey != "library" && track.sourceKey.isNotBlank()
+    val localSong = !missing && !isOnlineTrack
+    val canAcquire = isOnlineTrack || (entryMenu && missing)
+    val session = LocalListSession.current
     val isLive = AdminApiHelper.rememberIsLive(app)
     val listen = LocalListening.current
-    var acquireReady by remember(app, isOnlineTrack, listen, isLive) { mutableStateOf(isOnlineTrack && !listen && !isLive) }
-    LaunchedEffect(app, isOnlineTrack, listen, isLive) {
+    var acquireReady by remember(app, canAcquire, listen, isLive) { mutableStateOf(!entryMenu && canAcquire && !listen && !isLive) }
+    LaunchedEffect(app, canAcquire, listen, isLive) {
         acquireReady = when {
-            !isOnlineTrack || listen || app == null -> false
-            !isLive -> true
+            !canAcquire || listen || app == null -> false
+            !isLive -> !entryMenu
             else -> AdminApiHelper.requestJson(app, "GET", "/api/acquire")
                 .getOrNull()?.optJSONObject("status")?.optBoolean("ready", false) == true
         }
@@ -880,13 +887,43 @@ internal fun TrackMenuSheetContent(
     val glassHiRim = if (palette.isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.95f)
 
     Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-        if (!listen && targets.any { it.kind != OutputKind.Local && it.isOnline }) {
+        if (entryMenu) {
+            var favorite by remember(track, session) { mutableStateOf(track.isFavorite) }
+            LaunchedEffect(session, track) {
+                if (!missing && session != null && isLive) {
+                    playbackResult { session.favoriteState(track) }.onSuccess { favorite = it.favorite }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp)) {
+                Text(listOf(track.artist, formatTrackDurationText(track.durationMs)).filter { it.isNotBlank() }.joinToString("　"),
+                    color = palette.ink2, fontSize = DesignTokens.TypeSize.caption, modifier = Modifier.weight(1f, fill = false))
+                if (isOnlineTrack && track.sourceKey != "online") SourceBadgeIcon(source = track.sourceKey,
+                    origin = track.origin.ifBlank { null }, size = DesignTokens.Layout.space3xlDp)
+                Text(when {
+                    missing -> "暂时放不了"
+                    localSong -> "曲库有"
+                    else -> track.sourcePlatform.ifBlank { "在线" }
+                }, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                if (!missing && onToggleFavorite != null) Box(
+                    Modifier.size(DesignTokens.Layout.nowBarCoverSizeDp).clip(CircleShape)
+                        .semantics { contentDescription = (if (favorite) "取消收藏" else "收藏") + track.title }
+                        .clickable { onToggleFavorite(track.copy(isFavorite = favorite)); onDismiss() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TfVectorIcon(if (favorite) TfIcon.HeartFilled else TfIcon.HeartOutline,
+                        tint = if (favorite) palette.heart else palette.ink2, size = DesignTokens.Layout.gutterDp)
+                }
+            }
+            Spacer(Modifier.height(DesignTokens.Layout.spaceMdDp))
+        }
+        if (!missing && !listen && targets.any { it.kind != OutputKind.Local && it.isOnline }) {
             InlineOutputPicker(targets, playback.outputTargetId, playback, liveSnapshot, onSelectTarget = onSelectTarget)
             Spacer(Modifier.height(DesignTokens.Layout.spaceXlDp))
         }
 
         // 并排双大按钮（严格对齐 app.css:1042：高 52dp，圆角 20dp）
-        Row(
+        if (!missing) Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -939,11 +976,11 @@ internal fun TrackMenuSheetContent(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        if (!missing) Spacer(Modifier.height(DesignTokens.Layout.spaceLgDp))
 
         // 下方列表：「放到队尾」「加入歌单」「看专辑」「看歌手」
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            TrackMenuActionRow(
+            if (!missing) TrackMenuActionRow(
                 icon = TfIcon.Queue,
                 label = "放到队尾",
                 onClick = {
@@ -951,17 +988,17 @@ internal fun TrackMenuSheetContent(
                     onDismiss()
                 },
             )
-            TrackMenuActionRow(
+            if (!missing) TrackMenuActionRow(
                 icon = TfIcon.AddToPlaylist,
                 label = "加入歌单",
                 onClick = { onAddToPlaylist(track) },
             )
-            MvMenuRows(
+            if (!missing && (!entryMenu || localSong)) MvMenuRows(
                 track = track,
                 onDismiss = onDismiss,
                 onWatchMv = onWatchMv,
             )
-            if (onToggleFavorite != null) {
+            if (!entryMenu && !missing && onToggleFavorite != null) {
                 TrackMenuActionRow(
                     icon = if (track.isFavorite) TfIcon.HeartFilled else TfIcon.HeartOutline,
                     label = if (track.isFavorite) "取消收藏" else "加入我的收藏",
@@ -971,7 +1008,7 @@ internal fun TrackMenuSheetContent(
                     },
                 )
             }
-            if (onOpenVersions != null) {
+            if (!entryMenu && !missing && onOpenVersions != null) {
                 TrackMenuActionRow(
                     icon = TfIcon.Sliders,
                     label = "换个版本",
@@ -979,7 +1016,10 @@ internal fun TrackMenuSheetContent(
                     onClick = { onOpenVersions() },
                 )
             }
-            if (isOnlineTrack && !listen && acquireReady) {
+            if (entryMenu && canAcquire && !listen && acquireReady && onAcquireEntry != null) {
+                TrackMenuActionRow(icon = TfIcon.Download, label = "转存到曲库", detail = "经${rememberServersSaid(app)}转存进曲库",
+                    onClick = { onAcquireEntry(track); onDismiss() })
+            } else if (!entryMenu && isOnlineTrack && !listen && acquireReady) {
                 TrackMenuActionRow(
                     icon = TfIcon.Download,
                     label = acquireNote ?: "转存到曲库",
@@ -1012,7 +1052,7 @@ internal fun TrackMenuSheetContent(
                     },
                 )
             }
-            if (track.album.isNotBlank()) {
+            if (!missing && (if (entryMenu) localSong && track.albumId.isNotBlank() else track.album.isNotBlank())) {
                 TrackMenuActionRow(
                     icon = TfIcon.ChevronRight,
                     label = "看专辑",
@@ -1023,7 +1063,7 @@ internal fun TrackMenuSheetContent(
                     },
                 )
             }
-            if (artists.size > 1) {
+            if (!missing && (!entryMenu || localSong) && artists.size > 1) {
                 artists.forEach { singer ->
                     TrackMenuActionRow(
                         icon = TfIcon.ChevronRight,
@@ -1035,7 +1075,7 @@ internal fun TrackMenuSheetContent(
                         },
                     )
                 }
-            } else if (track.artist.isNotBlank()) {
+            } else if (!missing && (!entryMenu || localSong) && track.artist.isNotBlank()) {
                 TrackMenuActionRow(
                     icon = TfIcon.ChevronRight,
                     label = "看歌手",
@@ -1043,6 +1083,19 @@ internal fun TrackMenuSheetContent(
                     onClick = {
                         onDismiss()
                         onViewArtist(track)
+                    },
+                )
+            }
+            if (fromPlaylistName != null && onRemoveFromPlaylist != null) {
+                TrackMenuActionRow(
+                    icon = TfIcon.Close,
+                    label = "从这个歌单移除",
+                    detail = fromPlaylistName,
+                    danger = true,
+                    onClick = {
+                        app?.haptics?.lightTick()
+                        onRemoveFromPlaylist()
+                        onDismiss()
                     },
                 )
             }
@@ -1057,23 +1110,12 @@ internal fun TrackMenuSheetContent(
                     },
                 )
             }
-            if (LocalListening.current && app != null && track.id.toLongOrNull() != null) {
+            if (!entryMenu && !missing && LocalListening.current && app != null && track.id.toLongOrNull() != null) {
                 val downloaded = app.repository.library.collectAsState().value.downloadedTrackIds.contains(track.id)
                 TrackMenuActionRow(icon = TfIcon.Download, label = if (downloaded) "移除下载" else "下载",
                     onClick = { app.repository.toggleDownload(track.id); onDismiss() })
             }
-            if (fromPlaylistName != null && onRemoveFromPlaylist != null) {
-                TrackMenuActionRow(
-                    icon = TfIcon.Close,
-                    label = "从这个歌单移除",
-                    detail = fromPlaylistName,
-                    danger = true,
-                    onClick = {
-                        onRemoveFromPlaylist()
-                        onDismiss()
-                    },
-                )
-            }
+
         }
     }
 }

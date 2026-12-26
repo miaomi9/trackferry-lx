@@ -192,6 +192,29 @@ class NetworkRepositorySyncTest {
     }
 
     @Test
+    fun playlistEntryRemovalUsesServerPermissionAndActualRef() = runBlocking {
+        assertTrue(com.trackferry.nativeapp.ui.canManagePlaylist(true, false, true))
+        assertTrue(!com.trackferry.nativeapp.ui.canManagePlaylist(false, false, false))
+        assertTrue(!com.trackferry.nativeapp.ui.canManagePlaylist(true, true, true))
+        val base = "http://127.0.0.1:${server.address.port}"
+        val cfg = ServerConfig(lanUrl = base, deviceToken = validToken, serverId = serverId)
+        val api = ClientApiService()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repo = NetworkRepository(filesDir = filesDir, apiService = api, routeSelector = RouteSelector(api),
+            serverConfigProvider = { cfg }, routeStatusProvider = { RouteStatus(kind = RouteKind.Lan, activeUrl = base, serverId = serverId) }, scope = scope)
+        val sent = AtomicReference("")
+        server.createContext("/api/lists/remote~1/items") { ex ->
+            sent.set(org.json.JSONObject(ex.requestBody.bufferedReader().readText()).getString("ref"))
+            respond(ex, 200, """{"changed":false}""")
+        }
+        try {
+            repo.awaitMirror()
+            assertTrue(!repo.removePlaylistEntry(repo.ListSession(), "remote~1", "row-2", "7"))
+            assertEquals("row-2", sent.get())
+        } finally { scope.cancel() }
+    }
+
+    @Test
     fun favoriteRemovalChoosesLocationsAndUsesConfirmedHeart() = runBlocking {
         val base = "http://127.0.0.1:${server.address.port}"
         val api = ClientApiService()

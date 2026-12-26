@@ -3544,6 +3544,8 @@ private class SettingsExtraUiState {
     var packing by mutableStateOf(false)
     var hookData by mutableStateOf<JSONObject?>(null)
     var hookReadError by mutableStateOf<String?>(null)
+    /** 刚点的发现实例，交给连接卡片打开“修改”。 */
+    var homePick by mutableStateOf<String?>(null)
     val textDrafts = mutableStateMapOf<String, String>()
     val jsonDrafts = mutableStateMapOf<String, String>()
     var hooksFailing by mutableStateOf(emptySet<String>())
@@ -3578,6 +3580,27 @@ internal data class HookTargetItem(
     val statusText: String = "待测试",
     val statusOk: Boolean? = null,
 )
+
+/** 服务端答的推送目标。刚测过的结果按编号留着，重读不清掉。 */
+internal fun hookTargetsOf(hooks: JSONArray, shown: List<HookTargetItem>): List<HookTargetItem> =
+    (0 until hooks.length()).mapNotNull(hooks::optJSONObject).map { h ->
+        val events = h.optJSONArray("events")
+        val templates = h.optJSONObject("templates")
+        val item = HookTargetItem(
+            id = h.optString("id"),
+            provider = h.optString("provider", "generic"),
+            name = h.optString("name").ifBlank { h.optString("provider", "推送目标") },
+            target = h.optString("target").ifBlank { h.optString("url") },
+            enabled = h.optBoolean("on", true),
+            events = (0 until (events?.length() ?: 0)).map { events!!.optString(it) }.filter { it.isNotBlank() },
+            keyword = h.optString("keyword", ""),
+            chatId = h.optString("chat_id", ""),
+            threadId = h.optInt("thread_id", 0),
+            hasSigningSecret = h.optBoolean("has_signing_secret", false),
+            templates = templates?.keys()?.asSequence()?.associateWith { templates.optString(it) }.orEmpty(),
+        )
+        shown.firstOrNull { it.id == item.id }?.let { item.copy(statusText = it.statusText, statusOk = it.statusOk) } ?: item
+    }
 
 internal fun MutableList<HookTargetItem>.updateHook(id: String, change: (HookTargetItem) -> HookTargetItem) {
     val i = indexOfFirst { it.id == id }
@@ -5159,42 +5182,82 @@ fun SettingsSubPage(
                     extraUi.hookData = obj
                     extraUi.hookReadError = null
                     extraUi.hooksFailing = failingHooks(obj)
+                    val next = hookTargetsOf(arr, hookTargets)
                     hookTargets.clear()
-                    for (i in 0 until arr.length()) {
-                        val h = arr.optJSONObject(i) ?: continue
-                        val evArr = h.optJSONArray("events")
-                        val evs = buildList {
-                            if (evArr != null) {
-                                for (j in 0 until evArr.length()) evArr.optString(j).takeIf { it.isNotBlank() }?.let(::add)
-                            }
-                        }
-                        val tplObj = h.optJSONObject("templates")
-                        val tplMap = buildMap<String, String> {
-                            if (tplObj != null) {
-                                val keys = tplObj.keys()
-                                while (keys.hasNext()) {
-                                    val k = keys.next()
-                                    put(k, tplObj.optString(k))
-                                }
-                            }
-                        }
-                        hookTargets.add(
-                            HookTargetItem(
-                                id = h.optString("id"),
-                                provider = h.optString("provider", "generic"),
-                                name = h.optString("name").ifBlank { h.optString("provider", "推送目标") },
-                                target = h.optString("target").ifBlank { h.optString("url") },
-                                enabled = h.optBoolean("on", true),
-                                events = evs,
-                                keyword = h.optString("keyword", ""),
-                                chatId = h.optString("chat_id", ""),
-                                threadId = h.optInt("thread_id", 0),
-                                hasSigningSecret = h.optBoolean("has_signing_secret", false),
-                                templates = tplMap,
-                            ),
-                        )
-                    }
+                    hookTargets.addAll(next)
                 }.onFailure { extraUi.hookReadError = it.message ?: "读取推送设置失败" }
+    }
+
+    suspend fun readQualitySpeakers() {
+        AdminApiHelper.requestJson(app, "GET", "/api/devices").onSuccess { obj ->
+            val arr = obj.optJSONArray("devices") ?: return@onSuccess
+            qualitySpeakers.clear()
+            for (i in 0 until arr.length()) {
+                val d = arr.optJSONObject(i) ?: continue
+                val id = d.optString("device_id")
+                val name = d.optString("alias").ifBlank { d.optString("name", id) }
+                if (id.isNotBlank() && d.optBoolean("in_account", true) && d.optString("mode") != "off") {
+                    qualitySpeakers.add(Triple(id, name, d.optBoolean("mp3", false)))
+                }
+            }
+            SettingsSnapshotCache.update(libraryScope) { old ->
+                old.copy(qualitySpeakers = qualitySpeakers.toList())
+            }
+        }
+    }
+
+    suspend fun readNonMusicWords() {
+        AdminApiHelper.requestJson(app, "GET", "/api/intent/non-music").onSuccess { extraUi.nonMusicWords = customNonMusicWords(it)?.size }
+    }
+
+    suspend fun readSubsonic() {
+        AdminApiHelper.requestJson(app, "GET", "/api/sources/subsonic").onSuccess { obj ->
+            obj.optInt("max", 8).takeIf { it > 0 }?.let { subsonicMax = it }
+            subsonicServers.replaceServers(obj)
+        }
+    }
+
+    suspend fun readStorage() {
+        AdminApiHelper.requestJson(app, "GET", "/api/storage").onSuccess { obj ->
+            extraUi.storage = obj
+            if (obj.has("used_bytes")) extraUi.storageUsed = obj.optLong("used_bytes")
+            extraUi.storageFallback = obj.optJSONObject("songs")?.optString("fallback").orEmpty().isNotBlank()
+            val lim = obj.optInt("limit_mb", 0)
+            if (lim != 0) serverCacheLimitMb = lim
+            obj.optJSONObject("data")?.let { d ->
+                d.optString("dir").takeIf { it.isNotBlank() }?.let { storageDataDir = it }
+                storageFreeBytes = d.optLong("free_bytes", 0L)
+                storageTotalBytes = d.optLong("disk_bytes", 0L)
+            }
+            obj.optJSONObject("cache_dir")?.let { c ->
+                storageCacheDir = c.optString("dir", "")
+            }
+            obj.optJSONObject("songs_place")?.let { sp ->
+                sp.optString("place").takeIf { it == "data" || it == "cache" }?.let { storageSongsPlace = it }
+                storageSongsCanCache = sp.optBoolean("can_cache", false)
+            }
+            obj.optJSONObject("transcode")?.let { tp ->
+                tp.optString("place").takeIf { it == "data" || it == "cache" }?.let { storageTranscodePlace = it }
+                storageTranscodeCanCache = tp.optBoolean("can_cache", false)
+            }
+            obj.optJSONObject("songs")?.let {
+                if (it.has("on")) cacheSongsOn = it.optBoolean("on", cacheSongsOn)
+                cachedSongsCount = it.optInt("songs", it.optInt("count", 0))
+                cachedSongsMb = (it.optLong("bytes", 0L) / (1024L * 1024L)).toInt()
+            }
+            val parts = obj.optJSONArray("parts")
+            if (parts != null) {
+                for (i in 0 until parts.length()) {
+                    val p = parts.optJSONObject(i) ?: continue
+                    val mb = (p.optLong("bytes", 0L) / (1024L * 1024L)).toInt()
+                    when (p.optString("kind")) {
+                        "mp3" -> transcodeMb = mb
+                        "covers" -> coversMb = mb
+                        "thumbs" -> thumbsMb = mb
+                    }
+                }
+            }
+        }
     }
 
     suspend fun readMembers() {
@@ -5223,23 +5286,7 @@ fun SettingsSubPage(
                 refreshLibraryCardState()
                 libraryLoadFinished = true
             }
-            launch {
-                AdminApiHelper.requestJson(app, "GET", "/api/devices").onSuccess { obj ->
-                    val arr = obj.optJSONArray("devices") ?: return@onSuccess
-                    qualitySpeakers.clear()
-                    for (i in 0 until arr.length()) {
-                        val d = arr.optJSONObject(i) ?: continue
-                        val id = d.optString("device_id")
-                        val name = d.optString("alias").ifBlank { d.optString("name", id) }
-                        if (id.isNotBlank() && d.optBoolean("in_account", true) && d.optString("mode") != "off") {
-                            qualitySpeakers.add(Triple(id, name, d.optBoolean("mp3", false)))
-                        }
-                    }
-                    SettingsSnapshotCache.update(libraryScope) { old ->
-                        old.copy(qualitySpeakers = qualitySpeakers.toList())
-                    }
-                }
-            }
+            launch { readQualitySpeakers() }
             launch {
                 AdminApiHelper.requestJson(app, "GET", "/api/status").onSuccess { obj ->
                     obj.optJSONObject("build")?.optString("version")?.takeIf { it.isNotBlank() }?.let { serverVersionText = it }
@@ -5395,9 +5442,7 @@ fun SettingsSubPage(
                     if ((it as? com.trackferry.nativeapp.network.AdminApiException)?.statusCode != 404) extraUi.voiceFormatError = it.message ?: "读不到点歌格式"
                 }
             }
-            launch {
-                AdminApiHelper.requestJson(app, "GET", "/api/intent/non-music").onSuccess { extraUi.nonMusicWords = customNonMusicWords(it)?.size }
-            }
+            launch { readNonMusicWords() }
             launch {
                 AdminApiHelper.requestJson(app, "GET", "/api/push/settings").onSuccess {
                     extraUi.push = pushReport(it.optBoolean("enabled"), it.optBoolean("has_token"))
@@ -5423,55 +5468,9 @@ fun SettingsSubPage(
                     updateEarly = obj.optBoolean("early", false)
                 }
             }
-            launch {
-                AdminApiHelper.requestJson(app, "GET", "/api/sources/subsonic").onSuccess { obj ->
-                    obj.optInt("max", 8).takeIf { it > 0 }?.let { subsonicMax = it }
-                    subsonicServers.replaceServers(obj)
-                }
-            }
+            launch { readSubsonic() }
             launch { readAcquire() }
-            launch {
-                AdminApiHelper.requestJson(app, "GET", "/api/storage").onSuccess { obj ->
-                    extraUi.storage = obj
-                    if (obj.has("used_bytes")) extraUi.storageUsed = obj.optLong("used_bytes")
-                    extraUi.storageFallback = obj.optJSONObject("songs")?.optString("fallback").orEmpty().isNotBlank()
-                    val lim = obj.optInt("limit_mb", 0)
-                    if (lim != 0) serverCacheLimitMb = lim
-                    obj.optJSONObject("data")?.let { d ->
-                        d.optString("dir").takeIf { it.isNotBlank() }?.let { storageDataDir = it }
-                        storageFreeBytes = d.optLong("free_bytes", 0L)
-                        storageTotalBytes = d.optLong("disk_bytes", 0L)
-                    }
-                    obj.optJSONObject("cache_dir")?.let { c ->
-                        storageCacheDir = c.optString("dir", "")
-                    }
-                    obj.optJSONObject("songs_place")?.let { sp ->
-                        sp.optString("place").takeIf { it == "data" || it == "cache" }?.let { storageSongsPlace = it }
-                        storageSongsCanCache = sp.optBoolean("can_cache", false)
-                    }
-                    obj.optJSONObject("transcode")?.let { tp ->
-                        tp.optString("place").takeIf { it == "data" || it == "cache" }?.let { storageTranscodePlace = it }
-                        storageTranscodeCanCache = tp.optBoolean("can_cache", false)
-                    }
-                    obj.optJSONObject("songs")?.let {
-                        if (it.has("on")) cacheSongsOn = it.optBoolean("on", cacheSongsOn)
-                        cachedSongsCount = it.optInt("songs", it.optInt("count", 0))
-                        cachedSongsMb = (it.optLong("bytes", 0L) / (1024L * 1024L)).toInt()
-                    }
-                    val parts = obj.optJSONArray("parts")
-                    if (parts != null) {
-                        for (i in 0 until parts.length()) {
-                            val p = parts.optJSONObject(i) ?: continue
-                            val mb = (p.optLong("bytes", 0L) / (1024L * 1024L)).toInt()
-                            when (p.optString("kind")) {
-                                "mp3" -> transcodeMb = mb
-                                "covers" -> coversMb = mb
-                                "thumbs" -> thumbsMb = mb
-                            }
-                        }
-                    }
-                }
-            }
+            launch { readStorage() }
             launch {
                 readHooks()
             }
@@ -5957,6 +5956,7 @@ val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                                                         feiniuUser = feiniuDraftUser.trim()
                                                         feiniuDraftPw = ""
                                                         feiniuLinked = true
+                                                        extraUi.feiniuExpired = false
                                                         feiniuServing = true
                                                         feiniuEditing = false
                                                         feiniuNotice = "连接成功，正在同步曲库"
@@ -6916,7 +6916,7 @@ FolderSettingCard(
                 val canAdminConn = currentMe.isAdmin && AdminApiHelper.isLive(app) &&
                     (routeStatus.kind != com.trackferry.nativeapp.model.RouteKind.Offline || keepVerifyFlow)
                 if (canAdminConn && app != null) {
-                    ConnectionSetup(app, lanDraft, { lanDraft = it }, onStartDiscovery)
+                    ConnectionSetup(app, extraUi.homePick, { extraUi.homePick = null }, onStartDiscovery)
                 } else if (serverConfig.isSandboxMode) {
                     SubAddressField(label = "在家", value = lanDraft, onValueChange = { lanDraft = it })
                     Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
@@ -6981,6 +6981,8 @@ FolderSettingCard(
                                 .clickable {
                                     if (serverConfig.serverId.isNotBlank() && srv.serverId != serverConfig.serverId) {
                                         authNotice = "这是另一台服务端，要换过去请先退出登录"
+                                    } else if (canAdminConn) {
+                                        extraUi.homePick = srv.baseUrl
                                     } else {
                                         lanDraft = srv.baseUrl
                                     }
@@ -7126,6 +7128,7 @@ FolderSettingCard(
                                 XiaomiQr(app) { account ->
                                     xiaomiLinked = account.optBoolean("linked", true)
                                     xiaomiUserId = account.optString("user_id", xiaomiUserId)
+                                    extraUi.xiaomiRelink = account.optBoolean("relink_required")
                                     xiaomiLoginOpen = false
                                     xiaomiNotice = "小米账号已关联成功"
                                 }
@@ -7157,6 +7160,7 @@ FolderSettingCard(
                                                                 val acc = x.optJSONObject("account") ?: x
                                                                 xiaomiLinked = acc.optBoolean("linked", true)
                                                                 xiaomiUserId = acc.optString("user_id", xiaomiUserId)
+                                                                extraUi.xiaomiRelink = acc.optBoolean("relink_required")
                                                             }
                                                             xiaomiLinked = true
                                                             xiaomiPwChallenge = ""
@@ -7198,6 +7202,7 @@ FolderSettingCard(
                                                             val acc = x.optJSONObject("account") ?: x
                                                             xiaomiLinked = acc.optBoolean("linked", true)
                                                             xiaomiUserId = acc.optString("user_id", xiaomiUserId)
+                                                            extraUi.xiaomiRelink = acc.optBoolean("relink_required")
                                                         }
                                                         xiaomiLinked = true
                                                         xiaomiPwChallenge = ""
@@ -7228,6 +7233,7 @@ FolderSettingCard(
                                                                     val acc = x.optJSONObject("account") ?: x
                                                                     xiaomiLinked = acc.optBoolean("linked", true)
                                                                     xiaomiUserId = acc.optString("user_id", xiaomiUserId)
+                                                                    extraUi.xiaomiRelink = acc.optBoolean("relink_required")
                                                                 }
                                                                 xiaomiLinked = true
                                                                 xiaomiNotice = "小米账号登录成功"
@@ -9194,13 +9200,16 @@ FolderSettingCard(
                                         confirmLabel = "确认删除",
                                         onConfirm = {
                                             confirmDeleteHookId = null
-                                            val removed = hookTargets.firstOrNull { it.id == hook.id } ?: return@SettingConfirmBox
-                                            hookTargets.remove(removed)
+                                            extraUi.rowErrors.remove("hook:${hook.id}")
                                             if (AdminApiHelper.isLive(app)) {
                                                 scope.launch {
-                                                    AdminApiHelper.requestJson(app, "DELETE", "/api/hooks/${removed.id}")
+                                                    AdminApiHelper.requestJson(app, "DELETE", "/api/hooks/${hook.id}")
+                                                        .onSuccess { hookTargets.removeAll { it.id == hook.id } }
+                                                        .onFailure { err ->
+                                                            extraUi.rowErrors["hook:${hook.id}"] = err.message?.takeIf { it.isNotBlank() } ?: "推送目标没有删除，请重试"
+                                                        }
                                                 }
-                                            }
+                                            } else hookTargets.removeAll { it.id == hook.id }
                                         },
                                         onCancel = { confirmDeleteHookId = null },
                                     )
@@ -9220,6 +9229,7 @@ FolderSettingCard(
                                                             val sec = res.optString("secret").ifBlank { res.optString("signing_secret") }
                                                             extraUi.hookSecretBannerIsError = false
                                                             hookSecretBanner = if (sec.isNotBlank()) "新签名密钥（仅显示一次）：$sec" else "已轮换签名密钥"
+                                                            readHooks()
                                                         }
                                                         .onFailure { err ->
                                                             extraUi.hookSecretBannerIsError = true
@@ -10289,7 +10299,16 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
     // 配置备份与恢复弹窗（1:1 对齐 OpsCards.tsx BackupSheet + ops.css）
     if (backupSheetOpen) ConfigTransfer(app, { backupSheetOpen = false }) { message ->
         backupToast = message
-        scope.launch { refreshLibraryCardState() }
+        // 备份里带的几项都重读，免得拿旧值整份写回去
+        scope.launch {
+            launch { refreshLibraryCardState() }
+            launch { readPlaying() }
+            launch { readAcquire() }
+            launch { readSubsonic() }
+            launch { readStorage() }
+            launch { readQualitySpeakers() }
+            launch { readNonMusicWords() }
+        }
     }
 
     // 转存任务队列与单首详情弹窗（复用共享 AcquireQueueDialog，位于顶层 Dialog 绝不与底部播放条/Dock 冲突）

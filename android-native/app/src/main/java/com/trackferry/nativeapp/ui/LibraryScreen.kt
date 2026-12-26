@@ -602,29 +602,46 @@ fun LibraryScreen(
     }
 }
 
-private suspend fun loadPlayablePlaylist(
+internal suspend fun loadPlayablePlaylist(
     app: TrackFerryApp?,
     mirrorRepository: NetworkRepository?,
     tracksById: Map<String, Track>,
     playlist: Playlist,
+    networkRepository: NetworkRepository? = app?.networkRepository,
+    online: Boolean = app != null && AdminApiHelper.isLive(app) && networkRepository?.isOffline != true,
+    fetchRemote: (suspend (String) -> JSONObject?)? = null,
 ): List<Track> {
     val guid = playlist.guid.ifBlank { playlist.id }
-    val cached = app?.networkRepository?.getCachedPlaylistTracks(guid).orEmpty().filterNot { it.sourceKey == "missing" }
-    if (cached.isNotEmpty()) return cached
-    val local = mirrorRepository?.tracksForPlaylist(playlist.trackIds) ?: playlist.trackIds.mapNotNull { id ->
-        tracksById[id] ?: app?.repository?.getTrack(id)
+    val stale = networkRepository?.isPlaylistTracksStale(guid) == true ||
+        networkRepository?.isPlaylistTracksStale(playlist.id) == true
+    val cached = networkRepository?.getCachedPlaylistTracks(guid).orEmpty()
+        .ifEmpty { networkRepository?.getCachedPlaylistTracks(playlist.id).orEmpty() }
+        .filterNot { it.sourceKey == "missing" }
+    suspend fun localTracks(): List<Track> = mirrorRepository?.tracksForPlaylist(playlist.trackIds)
+        ?: playlist.trackIds.mapNotNull { id -> tracksById[id] ?: app?.repository?.getTrack(id) ?: networkRepository?.getTrack(id) }
+    if (!stale) {
+        if (cached.isNotEmpty()) return cached
+        val local = localTracks()
+        if (local.isNotEmpty() || !online) return local
     }
-    if (local.isNotEmpty() || app == null || !AdminApiHelper.isLive(app)) return local
-    val encId = URLEncoder.encode(guid, "UTF-8").replace("+", "%20")
-    val root = AdminApiHelper.requestJson(app, "GET", "/api/library/playlists/$encId").getOrNull() ?: return emptyList()
-    val tracks = ClientApiService.parsePlaylistEntriesJson(
-        body = root.toString(),
-        baseUrl = app.activeBaseUrl(),
-        qualityKey = app.playbackStore.state.value.qualityTier.key,
-    ).map { it.first }
-    val playable = tracks.filterNot { it.sourceKey == "missing" }
-    if (playable.isNotEmpty()) app.networkRepository.cachePlaylistTracks(guid, tracks, root.optInt("total", tracks.size))
-    return playable
+    if (online) {
+        val encId = URLEncoder.encode(guid, "UTF-8").replace("+", "%20")
+        val root = if (fetchRemote != null) fetchRemote(guid)
+            else AdminApiHelper.requestJson(app, "GET", "/api/library/playlists/$encId").getOrNull()
+        if (root != null) {
+            val tracks = ClientApiService.parsePlaylistEntriesJson(
+                body = root.toString(),
+                baseUrl = app?.activeBaseUrl().orEmpty(),
+                qualityKey = app?.playbackStore?.state?.value?.qualityTier?.key ?: "original",
+            ).map { it.first }
+            val playable = tracks.filterNot { it.sourceKey == "missing" }
+            if (tracks.isNotEmpty() || root.optInt("total", -1) == 0 || root.has("entries")) {
+                networkRepository?.cachePlaylistTracks(guid, tracks, root.optInt("total", tracks.size))
+            }
+            return playable
+        }
+    }
+    return cached.ifEmpty { localTracks() }
 }
 
 @Composable

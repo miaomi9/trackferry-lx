@@ -162,7 +162,7 @@ const checks = {
     const pops = {
       首页提醒条: ['#/home', async () => {}, '.scene-alert'],
       主题: ['#/more', tap('.theme-pill')], 传声: ['#/more', tap('.announce-ball:visible')],
-      播放到: ['#/library', tap('.library-output .chip')], 歌曲菜单: ['#/library/tracks', tap('.track-more')], 排序: ['#/library/tracks', tap('.catalog-sort')],
+      播放到: ['#/library', tap('.library-output .chip')], 歌曲菜单: ['#/library/tracks', tap('.track-more')], 排序: ['#/library/tracks', tap('.catalog-sort:not(.batch-toggle)')],
       搜索结果菜单: ['#/search', async (page) => { await page.locator('.search-box input').fill('Nova'); await page.locator('.hit-more').first().click(); }],
       歌单工具: ['#/library/playlists', tap('.head-icon-btn[aria-label="更多歌单操作"]')], 目录树: ['#/library/folders', tap('.folders-mobile-tree-btn')],
       文件夹排序: ['#/library/folders', async (page) => { await page.locator('.pick-btn').first().evaluate((e) => scrollBy(0, e.getBoundingClientRect().top - innerHeight / 2 - 10)); await page.locator('.pick-btn').first().click(); }, '.menu'],

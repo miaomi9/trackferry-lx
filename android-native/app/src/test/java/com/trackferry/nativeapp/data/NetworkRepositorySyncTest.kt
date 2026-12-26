@@ -278,6 +278,76 @@ class NetworkRepositorySyncTest {
     }
 
     @Test
+    fun playlistWriteKeepsOfflineTrackIdsAndIgnoresUnchangedBatchTargets() = runBlocking {
+        val base = "http://127.0.0.1:${server.address.port}"
+        val cfg = ServerConfig(lanUrl = base, deviceToken = validToken, serverId = serverId)
+        val api = ClientApiService()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repo = NetworkRepository(
+            filesDir = filesDir,
+            apiService = api,
+            routeSelector = RouteSelector(api),
+            serverConfigProvider = { cfg },
+            routeStatusProvider = { RouteStatus(kind = RouteKind.Lan, activeUrl = base, serverId = serverId) },
+            scope = scope,
+        )
+        server.createContext("/api/lists") { ex ->
+            val name = org.json.JSONObject(ex.requestBody.bufferedReader().readText()).getString("name")
+            val guid = if (name == "甲") "local:1" else "local:2"
+            respond(ex, 200, """{"guid":"$guid","name":"$name","local":true,"trackCount":0}""")
+        }
+        server.createContext("/api/library/playlists/local:1/tracks") { ex ->
+            respond(ex, 200, """{"changed":true}""")
+        }
+        server.createContext("/api/lists/local:1/items") { ex ->
+            respond(ex, 200, """{"changed":true}""")
+        }
+        server.createContext("/api/lists/playlist-writes/batch") { ex ->
+            respond(
+                ex,
+                200,
+                """{"targets":[{"id":"local:1","status":"changed","added":1},{"id":"local:2","status":"unchanged","unchanged":1}]}""",
+            )
+        }
+        try {
+            repo.awaitMirror()
+            val sample = SandboxRepository().library.value.tracks
+            val t1 = sample[0].copy(id = "1")
+            val t2 = sample[1].copy(id = "2")
+            repo.createPlaylistAt(repo.ListSession(), "甲", "local")
+            repo.createPlaylistAt(repo.ListSession(), "乙", "local")
+            repo.cachePlaylistTracks("local:1", listOf(t1), 1)
+            repo.cachePlaylistTracks("local:2", listOf(t1), 1)
+
+            // 批量加入后不清空 trackIds；changed 标记重读，unchanged 不标记也不清缓存
+            repo.addTracksToPlaylists(listOf("local:1", "local:2"), listOf(t2))
+            val pl1 = repo.library.value.playlists.first { it.guid == "local:1" }
+            val pl2 = repo.library.value.playlists.first { it.guid == "local:2" }
+            assertEquals("批量加入后不得清空现有 trackIds，断网仍需可打开和播放", listOf("1"), pl1.trackIds)
+            assertTrue("changed 歌单应标记需重读", repo.isPlaylistTracksStale("local:1"))
+            assertTrue("unchanged 歌单不应标记需重读", !repo.isPlaylistTracksStale("local:2"))
+            assertEquals("unchanged 歌单的缓存和 trackIds 应保持不变", listOf("1"), repo.getCachedPlaylistTracks("local:2").map { it.id })
+            assertEquals(listOf("1"), pl2.trackIds)
+
+            // 单曲加入与移出恢复即时增删，不清空其余 trackIds
+            repo.cachePlaylistTracks("local:1", listOf(t1), 1)
+            repo.setHomeControlAllowed(false)
+            repo.addTrackToPlaylist("local:1", "2")
+            val afterAdd = repo.library.value.playlists.first { it.guid == "local:1" }
+            assertEquals(listOf("1", "2"), afterAdd.trackIds)
+            assertEquals(2, afterAdd.trackCount)
+
+            assertTrue(repo.removePlaylistEntry(repo.ListSession(), "local:1", "ref-1", "1"))
+            val afterRemove = repo.library.value.playlists.first { it.guid == "local:1" }
+            assertEquals(listOf("2"), afterRemove.trackIds)
+            assertEquals(1, afterRemove.trackCount)
+            assertTrue(repo.isPlaylistTracksStale("local:1"))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun favoriteRemovalChoosesLocationsAndUsesConfirmedHeart() = runBlocking {
         val base = "http://127.0.0.1:${server.address.port}"
         val api = ClientApiService()

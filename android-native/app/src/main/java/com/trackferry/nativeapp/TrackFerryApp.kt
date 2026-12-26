@@ -314,7 +314,11 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
                     com.trackferry.nativeapp.core.DiagLog.i("输出", "接入设备类型 " + added.orEmpty().filter { it.isSink }.joinToString { it.type.toString() })
                 }
                 override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>?) {
-                    com.trackferry.nativeapp.core.DiagLog.i("输出", "移除设备类型 " + removed.orEmpty().filter { it.isSink }.joinToString { it.type.toString() })
+                    val sinks = removed.orEmpty().filter { it.isSink }
+                    com.trackferry.nativeapp.core.DiagLog.i("输出", "移除设备类型 " + sinks.joinToString { it.type.toString() })
+                    if (::playbackController.isInitialized && sinks.any(::isHeadsetOrBluetoothOutput)) {
+                        playbackController.onAudioOutputRemoved()
+                    }
                 }
             }, android.os.Handler(android.os.Looper.getMainLooper()))
         }
@@ -726,6 +730,18 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
         val cfg = _serverConfig.value
         if (!signedIn() || _routeStatus.value.kind != RouteKind.Wan || cfg.lanUrl.isBlank() || !isOnWifi()) return
         appScope.launch { if (routeSelector.reaches(cfg.lanUrl, cfg.serverId)) checkRoute() }
+    }
+
+    private fun isHeadsetOrBluetoothOutput(info: android.media.AudioDeviceInfo): Boolean = when (info.type) {
+        android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+        android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
+        android.media.AudioDeviceInfo.TYPE_USB_DEVICE,
+        android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+        android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> true
+        else -> android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
+            (info.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                info.type == android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER)
     }
 
     private companion object {

@@ -38,6 +38,92 @@ class QueueAndAllSongsTest {
         assertEquals(1, playlistResumeIndex(queue, 2, queue[1].id))
     }
 
+    @Test fun stalePlayablePlaylistRefreshesOnlineAndFallsBackOffline() = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("tf_stale_pl").toFile()
+        val api = ClientApiService()
+        val repo = NetworkRepository(
+            filesDir = dir,
+            apiService = api,
+            routeSelector = com.trackferry.nativeapp.network.RouteSelector(api),
+            serverConfigProvider = { com.trackferry.nativeapp.model.ServerConfig() },
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Job().apply { cancel() }),
+        )
+        try {
+            val songs = tracks(2).mapIndexed { idx, t -> t.copy(id = (idx + 1).toString()) }
+            val byId = songs.associateBy { it.id }
+            val playlist = com.trackferry.nativeapp.model.Playlist(
+                id = "pl-1",
+                guid = "local:1",
+                name = "歌单",
+                description = "",
+                trackIds = listOf("1"),
+                artwork = ArtworkPalette(Color.Red, Color.Blue, Color.Gray),
+                trackCount = 1,
+            )
+            repo.invalidatePlaylistTracks(setOf("local:1"))
+            assertTrue(repo.isPlaylistTracksStale("local:1"))
+
+            // 断网或读服务端失败时，退回现有 trackIds 照常能放，且保留待重读标记
+            var remoteCalls = 0
+            val offline = loadPlayablePlaylist(
+                app = null,
+                mirrorRepository = null,
+                tracksById = byId,
+                playlist = playlist,
+                networkRepository = repo,
+                online = false,
+                fetchRemote = { remoteCalls++; null },
+            )
+            assertEquals(listOf("1"), offline.map { it.id })
+            assertEquals(0, remoteCalls)
+            assertTrue(repo.isPlaylistTracksStale("local:1"))
+
+            val failed = loadPlayablePlaylist(
+                app = null,
+                mirrorRepository = null,
+                tracksById = byId,
+                playlist = playlist,
+                networkRepository = repo,
+                online = true,
+                fetchRemote = { remoteCalls++; null },
+            )
+            assertEquals(listOf("1"), failed.map { it.id })
+            assertEquals(1, remoteCalls)
+            assertTrue(repo.isPlaylistTracksStale("local:1"))
+
+            // 在线读取成功后更新缓存并清标记，下次不再重复请求服务端
+            val refreshed = loadPlayablePlaylist(
+                app = null,
+                mirrorRepository = null,
+                tracksById = byId,
+                playlist = playlist,
+                networkRepository = repo,
+                online = true,
+                fetchRemote = {
+                    remoteCalls++
+                    JSONObject("""{"total":2,"entries":[{"id":1,"title":"甲"},{"id":2,"title":"乙"}]}""")
+                },
+            )
+            assertEquals(listOf("1", "2"), refreshed.map { it.id })
+            assertEquals(2, remoteCalls)
+            assertFalse(repo.isPlaylistTracksStale("local:1"))
+
+            val cached = loadPlayablePlaylist(
+                app = null,
+                mirrorRepository = null,
+                tracksById = byId,
+                playlist = playlist,
+                networkRepository = repo,
+                online = true,
+                fetchRemote = { remoteCalls++; error("清理标记后应直接命中缓存") },
+            )
+            assertEquals(listOf("1", "2"), cached.map { it.id })
+            assertEquals(2, remoteCalls)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun playbackFailureMarksOnlyThePressedRowAndRetryClearsIt() = runBlocking {
         val track = tracks(1).single()
         val loading = com.trackferry.nativeapp.model.PlaybackSnapshot(listOf(track), isBuffering = true)

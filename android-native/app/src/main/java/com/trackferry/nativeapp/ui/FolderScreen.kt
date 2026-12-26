@@ -1301,17 +1301,13 @@ fun FolderBrowseScreen(
 
         // 页面在底栏和迷你播放条下面，抽屉要开在自己的窗口里才盖得住它们；返回键也先关抽屉
         val activeTree = tree
-        if (treeSheetOpen && activeTree != null) {
-            // 在多选之后注册，系统返回交给页面时也先收起目录树。
-            BackHandler(enabled = active) { treeSheetOpen = false }
-            FolderTreeSheet(
-                tree = activeTree,
-                activeId = activeFolderId,
-                onDismiss = { treeSheetOpen = false },
-                onSelect = navigateFolder,
-                onPlay = { playFolder(it.id, it.directTracks == 0) },
-            )
-        }
+        if (treeSheetOpen && activeTree != null) FolderTreeSheet(
+            tree = activeTree,
+            activeId = activeFolderId,
+            onDismiss = { treeSheetOpen = false },
+            onSelect = navigateFolder,
+            onPlay = { playFolder(it.id, it.directTracks == 0) },
+        )
     }
 }
 

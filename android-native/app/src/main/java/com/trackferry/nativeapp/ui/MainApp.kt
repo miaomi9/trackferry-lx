@@ -1440,7 +1440,8 @@ fun TrackFerryRoot(
                                         },
                                         onCompleted = { targetName ->
                                             clearSheets()
-                                            if (app.playbackStore.state.value.notice?.failed != true) {
+                                            // 失败，或带着“放回”的提示，都不盖掉
+                                            if (app.playbackStore.state.value.notice.let { it == null || !it.failed && it.action == null }) {
                                                 app.playbackStore.showSuccess("已切换至 $targetName")
                                             }
                                         },

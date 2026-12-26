@@ -12,10 +12,12 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.completeWith
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,11 +31,19 @@ import org.json.JSONObject
 
 internal data class HeardTrack(val track: Track, val time: Long)
 
+/** 被新列表换下来、还能放回的一张。[track] 是停在的那首。 */
+internal data class KeptList(val id: String, val list: String, val track: Track, val index: Int, val total: Int,
+    val positionMs: Long, val mode: PlayMode, val playlist: String?, val time: Long)
+
 internal class ListeningArchive(root: File, server: String, user: Long) {
     private val directory = File(root, "listen/" + MessageDigest.getInstance("SHA-256")
         .digest("$server:$user".toByteArray()).joinToString("") { "%02x".format(it) })
     private val position = File(directory, "position.json")
     private val history = File(directory, "history.json")
+    private val shelf = File(directory, "kept.json")
+    private var base = ""
+    var kept: List<KeptList> = emptyList()
+        private set
     private var lastQueue: List<Track>? = null
     private var revision = ""
     private var lastHistory: List<HeardTrack>? = null
@@ -84,24 +94,9 @@ internal class ListeningArchive(root: File, server: String, user: Long) {
         var saveIdx = state.currentIndex
         var whole = true
         if (next != revision) {
-            // 按下标过滤和截取，重复的歌曲也能保留选中的那一条。
-            val filtered = if (state.queue.all(::isPersistable)) null
-                else state.queue.indices.filter { isPersistable(state.queue[it]) }
-            val size = filtered?.size ?: state.queue.size
-            val rawIdx = filtered?.indexOf(state.currentIndex) ?: state.currentIndex
-            val start = (rawIdx - 30).coerceIn(0, (size - ListRules.MAX_QUEUE).coerceAtLeast(0))
-            saveIdx = rawIdx - start
-            val tracks = JSONArray()
-            val ranks = if (state.originalRanks.isEmpty()) null else JSONArray()
-            for (at in start until minOf(size, start + ListRules.MAX_QUEUE)) {
-                val i = filtered?.get(at) ?: at
-                tracks.put(encode(state.queue[i]))
-                ranks?.put(state.originalRanks[i])
-            }
-            // 旧版要求顶层是歌曲数组。借首条存整列序号，免得每首重复写字段名。
-            if (ranks != null) tracks.getJSONObject(0).put("ranks", ranks)
-            whole = tracks.length() == state.queue.size
-            write(File(directory, "$next.json"), tracks.toString())
+            val (index, count) = writeQueue(next, state)
+            saveIdx = index
+            whole = count == state.queue.size
         }
         write(position, JSONObject().put("schema_version", 1).put("revision", next)
             .put("id", current.id).put("index", saveIdx).put("position_ms", positionMs.coerceAtLeast(0L))
@@ -109,6 +104,97 @@ internal class ListeningArchive(root: File, server: String, user: Long) {
         if (revision.isNotEmpty() && next != revision) File(directory, "$revision.json").delete()
         lastQueue = if (whole) state.queue else null
         revision = next
+    }
+
+    /** 写下一整份列表，返回当前这首在里面的位置和写了几首。 */
+    private fun writeQueue(name: String, state: PlaybackSnapshot): Pair<Int, Int> {
+        // 按下标过滤和截取，重复的歌曲也能保留选中的那一条。
+        val filtered = if (state.queue.all(::isPersistable)) null
+            else state.queue.indices.filter { isPersistable(state.queue[it]) }
+        val size = filtered?.size ?: state.queue.size
+        val rawIdx = filtered?.indexOf(state.currentIndex) ?: state.currentIndex
+        val start = (rawIdx - 30).coerceIn(0, (size - ListRules.MAX_QUEUE).coerceAtLeast(0))
+        val tracks = JSONArray()
+        val ranks = if (state.originalRanks.isEmpty()) null else JSONArray()
+        for (at in start until minOf(size, start + ListRules.MAX_QUEUE)) {
+            val i = filtered?.get(at) ?: at
+            tracks.put(encode(state.queue[i]))
+            ranks?.put(state.originalRanks[i])
+        }
+        // 旧版要求顶层是歌曲数组。借首条存整列序号，免得每首重复写字段名。
+        if (ranks != null) tracks.getJSONObject(0).put("ranks", ranks)
+        write(File(directory, "$name.json"), tracks.toString())
+        return rawIdx - start to tracks.length()
+    }
+
+    /**
+     * 换下一张列表，新的排最前，最多留 [room] 张。[next] 是换上来的，还是同样这些歌就不留旧的。
+     * [without] 是刚放回去的那张。歌只在这里写一次。
+     */
+    fun shelve(id: String, old: PlaybackSnapshot?, playlist: String?, name: String, room: Int, next: List<Track>?, without: String?) {
+        val lists = kept.filterTo(mutableListOf()) { it.id != without }
+        val track = old?.currentTrack
+        if (track != null && isPersistable(track) && !(next != null && sameSongs(old.queue, next))) {
+            val (index, total) = writeQueue("kept-$id", old)
+            val album = track.album.takeIf { total > 1 && old.queue.all { it.album == track.album } }.orEmpty()
+            lists.add(0, KeptList(id, name.ifBlank { album }, track, index, total, old.positionMs, old.playMode, playlist, System.currentTimeMillis()))
+        }
+        putKept(lists.take(room))
+    }
+
+    private fun sameSongs(a: List<Track>, b: List<Track>) =
+        a.size == b.size && a.mapTo(HashSet()) { it.id } == b.mapTo(HashSet()) { it.id }
+
+    private fun putKept(lists: List<KeptList>) {
+        if (lists.isEmpty()) shelf.delete() else write(shelf, JSONArray().apply {
+            lists.forEach {
+                put(JSONObject().put("id", it.id).put("list", it.list).put("track", encode(it.track)).put("index", it.index)
+                    .put("total", it.total).put("position_ms", it.positionMs).put("mode", it.mode.name)
+                    .put("playlist", it.playlist).put("time", it.time))
+            }
+        }.toString())
+        kept = lists
+        // 先写目录再删歌单，中途被杀也不会指向没有的文件；没删到的下次打开再清
+        val names = lists.mapTo(HashSet()) { "kept-${it.id}.json" }
+        directory.listFiles { file -> file.name.startsWith("kept-") && file.name !in names }?.forEach { it.delete() }
+    }
+
+    fun forgetKept() = putKept(emptyList())
+
+    fun readKept(base: String) {
+        this.base = base
+        val saved = if (shelf.isFile) JSONArray(shelf.readText()) else JSONArray()
+        val oldest = System.currentTimeMillis() - KEPT_FOR_MS
+        putKept(List(saved.length()) { at ->
+            val x = saved.getJSONObject(at)
+            KeptList(UUID.fromString(x.getString("id")).toString(), x.optString("list"), decode(x.getJSONObject("track"), base), x.getInt("index"),
+                x.getInt("total"), x.getLong("position_ms"), PlayMode.valueOf(x.getString("mode")),
+                x.optString("playlist").ifBlank { null }, x.getLong("time"))
+        }.filter { it.time >= oldest })
+    }
+
+    fun openKept(id: String): Snapshot {
+        val x = checkNotNull(kept.firstOrNull { it.id == id }) { "这张列表已经不在了" }
+        val (queue, ranks) = readQueue("kept-$id")
+        check(queue.getOrNull(x.index)?.id == x.track.id) { "这张列表读不出来了" }
+        return Snapshot(queue, x.index, x.positionMs.coerceIn(0, x.track.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE),
+            x.mode, QualityTier.Original, x.playlist, emptyList(), ranks)
+    }
+
+    private fun decode(value: JSONObject, base: String): Track {
+        val id = value.getString("id")
+        require(id.isNotBlank() && !id.contains("://") && !id.startsWith("remote-"))
+        return ClientApiService.parseTrackObject(value, base, "", "original").copy(id = id, streamUrl = null)
+    }
+
+    private fun readQueue(name: String): Pair<List<Track>, List<Int>> {
+        val tracks = JSONArray(File(directory, "$name.json").readText())
+        require(tracks.length() in 1..ListRules.MAX_QUEUE)
+        val queue = List(tracks.length()) { decode(tracks.getJSONObject(it), base) }
+        val ranks = tracks.getJSONObject(0).optJSONArray("ranks")?.takeIf { it.length() == queue.size }
+            ?.let { order -> List(queue.size) { order.optInt(it, -1) } }
+            ?.takeIf { values -> values.all { it >= 0 } }.orEmpty()
+        return queue to ranks
     }
 
     /** 只删存档里的播放队列，保留“最近听过”的历史。 */
@@ -120,16 +206,12 @@ internal class ListeningArchive(root: File, server: String, user: Long) {
     }
 
     fun read(base: String): Snapshot {
-        fun decode(value: JSONObject): Track {
-            val id = value.getString("id")
-            require(id.isNotBlank() && !id.contains("://") && !id.startsWith("remote-"))
-            return ClientApiService.parseTrackObject(value, base, "", "original").copy(id = id, streamUrl = null)
-        }
+        this.base = base
         val recent = if (history.isFile) {
             val items = JSONArray(history.readText())
             List(minOf(items.length(), 200)) { index ->
                 val item = items.getJSONObject(index)
-                HeardTrack(decode(item), item.getLong("time"))
+                HeardTrack(decode(item, base), item.getLong("time"))
             }
         } else emptyList()
         lastHistory = recent
@@ -138,12 +220,7 @@ internal class ListeningArchive(root: File, server: String, user: Long) {
         val saved = JSONObject(position.readText())
         if (saved.optInt("schema_version") != 1) return empty
         val key = UUID.fromString(saved.getString("revision")).toString()
-        val tracks = JSONArray(File(directory, "$key.json").readText())
-        require(tracks.length() in 1..ListRules.MAX_QUEUE)
-        val queue = List(tracks.length()) { decode(tracks.getJSONObject(it)) }
-        val ranks = tracks.getJSONObject(0).optJSONArray("ranks")?.takeIf { it.length() == queue.size }
-            ?.let { order -> List(queue.size) { order.optInt(it, -1) } }
-            ?.takeIf { values -> values.all { it >= 0 } }.orEmpty()
+        val (queue, ranks) = readQueue(key)
         val index = saved.getInt("index")
         require(queue.getOrNull(index)?.id == saved.getString("id"))
         revision = key
@@ -154,6 +231,8 @@ internal class ListeningArchive(root: File, server: String, user: Long) {
     }
 }
 
+private const val KEPT_FOR_MS = 30L * 24 * 60 * 60 * 1000 // 同服务端，30 天没用就不留了
+
 internal class ListeningSession(private val root: File, private val controller: PlaybackController, private val scope: CoroutineScope) {
     private val store = controller.store
     private val io = Mutex()
@@ -162,6 +241,9 @@ internal class ListeningSession(private val root: File, private val controller: 
     private var archive: ListeningArchive? = null
     private val _recent = MutableStateFlow<List<HeardTrack>>(emptyList())
     val recent = _recent.asStateFlow()
+    private val _kept = MutableStateFlow<List<KeptList>>(emptyList())
+    /** 能放回的几张，最近换下的在前。 */
+    val kept = _kept.asStateFlow()
     private val _until = MutableStateFlow(0L)
     val until = _until.asStateFlow()
     private var timer: Job? = null
@@ -172,18 +254,14 @@ internal class ListeningSession(private val root: File, private val controller: 
     val active get() = archive != null && localOnly
     val partition get() = owner
 
-    private data class Write(val archive: ListeningArchive, val state: PlaybackSnapshot, val position: Long,
-        val playlist: String?, val history: List<HeardTrack>, val forgetQueue: Boolean = false)
+    private class Write(val archive: ListeningArchive, val run: suspend (ListeningArchive) -> Unit)
     private val pending = Channel<Write>(Channel.UNLIMITED)
 
     init {
         scope.launch(Dispatchers.IO) {
             for (write in pending) {
                 try {
-                    io.withLock {
-                        if (write.forgetQueue) write.archive.forgetQueue()
-                        else write.archive.save(write.state, write.position, write.playlist, write.history)
-                    }
+                    io.withLock { write.run(write.archive) }
                 } catch (error: Exception) {
                     withContext(Dispatchers.Main.immediate) { if (archive === write.archive) warn() }
                 }
@@ -208,7 +286,12 @@ internal class ListeningSession(private val root: File, private val controller: 
         owner = key
         localOnly = me.isLocalPlayer
         val file = ListeningArchive(root, me.serverId, me.userId)
-        val restored = runCatching { withContext(Dispatchers.IO) { io.withLock { file.read(base) } } }
+        val restored = runCatching { withContext(Dispatchers.IO) {
+            io.withLock {
+                runCatching { file.readKept(base) } // 读不出来只是没有能放回的，不影响正在用的
+                file.read(base)
+            }
+        } }
         if (!valid() || owner != key) return
         warned = false
         restored.onSuccess { saved ->
@@ -222,6 +305,7 @@ internal class ListeningSession(private val root: File, private val controller: 
             }
         }.onFailure { warn() }
         archive = file
+        _kept.value = file.kept
         observer = scope.launch {
             var previous: PlaybackSnapshot? = null
             store.state.collect { state ->
@@ -241,13 +325,46 @@ internal class ListeningSession(private val root: File, private val controller: 
         val now = System.currentTimeMillis()
         if (periodic && now - lastSave < 5_000L) return
         lastSave = now
-        pending.trySend(Write(file, state, store.currentPositionMs(), controller.playlist, _recent.value))
+        val position = store.currentPositionMs()
+        val playlist = controller.playlist
+        val history = _recent.value
+        pending.trySend(Write(file) { it.save(state, position, playlist, history) })
     }
 
     /** 看着音箱或电视时清掉本机存档里的播放列表；排在已有写盘之后，免得被旧写入盖回来。 */
     fun forgetQueue() {
         val file = archive ?: return
-        pending.trySend(Write(file, store.state.value, 0L, null, _recent.value, forgetQueue = true))
+        pending.trySend(Write(file) { it.forgetQueue() })
+    }
+
+    private fun changeKept(change: (ListeningArchive) -> Unit) {
+        val file = archive ?: return
+        pending.trySend(Write(file) {
+            change(it)
+            val lists = it.kept
+            // 只投递不等：写盘不能占着锁等界面
+            scope.launch(Dispatchers.Main.immediate) { if (archive === file) _kept.value = lists }
+        })
+    }
+
+    /** 留下换下来的列表，只排队，不等写盘。返回它的编号；没登录或没有歌时是空的。 */
+    fun shelve(old: PlaybackSnapshot?, playlist: String?, name: String, room: Int, next: List<Track>? = null, without: String? = null): String? {
+        if (archive == null) return null
+        val id = UUID.randomUUID().toString()
+        changeKept { it.shelve(id, old, playlist, name, room, next, without) }
+        return id.takeIf { old?.currentTrack != null }
+    }
+
+    fun forgetKept() = changeKept(ListeningArchive::forgetKept)
+
+    /** 排在已有写盘之后读，刚换下就点放回也读得到。 */
+    suspend fun openKept(id: String): ListeningArchive.Snapshot {
+        val file = checkNotNull(archive) { "这张列表已经不在了" }
+        val answer = CompletableDeferred<ListeningArchive.Snapshot>()
+        pending.trySend(Write(file) { answer.completeWith(runCatching { it.openKept(id) }) })
+        val saved = answer.await()
+        check(archive === file) { "账号已切换" }
+        return saved
     }
 
     fun detach() {
@@ -258,6 +375,7 @@ internal class ListeningSession(private val root: File, private val controller: 
         localOnly = false
         archive = null
         _recent.value = emptyList()
+        _kept.value = emptyList()
         lastPlayed = -1
     }
 

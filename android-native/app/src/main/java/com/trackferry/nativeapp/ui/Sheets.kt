@@ -2,6 +2,7 @@ package com.trackferry.nativeapp.ui
 
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.animation.AnimatedVisibility
@@ -400,6 +401,9 @@ internal fun QueueSheetContent(
     }
     val palette = LocalPalette.current
     var editingOrder by remember(resetKey) { mutableStateOf(false) }
+    var showKept by remember(resetKey) { mutableStateOf(false) }
+    val kept = app?.playbackController?.listening?.kept?.collectAsState()?.value.orEmpty()
+        .takeIf { playback.outputTargetId == "local" }.orEmpty()
 
     val currentTrack = playback.currentTrack
     // 「接下来」按 ListRules 排（各端同一份规则），一次显示 ListRules.PAGE 首，滑到底再加；调整顺序时只列当前之后的
@@ -429,49 +433,19 @@ internal fun QueueSheetContent(
 
         // 工具栏（1:1 复刻 app.css:1115-1119 .q-tools：7dp 微圆角浅底无边框按钮，不用垃圾药丸胶囊）
         val showReorder = showQueueReorderButton(playback.queue.size, playback.currentIndex, editingOrder)
-        if ((playback.queue.size > 1 || showReorder) && playback.outputTargetId == "local") {
+        if ((playback.queue.size > 1 || showReorder || kept.isNotEmpty() && currentTrack != null) && playback.outputTargetId == "local") {
             Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-            Row(
+            androidx.compose.foundation.layout.FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = DesignTokens.Layout.space3xlDp),
                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
+                verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
             ) {
-                if (showReorder) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .heightIn(min = DesignTokens.Layout.folderResumeHeightDp)
-                            .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
-                            .background(palette.ink.copy(alpha = if (editingOrder) 0.15f else 0.07f))
-                            .clickable { editingOrder = !editingOrder }
-                            .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
-                    ) {
-                        Text(
-                            text = if (editingOrder) "完成排序" else "调整顺序",
-                            color = palette.ink,
-                            fontSize = DesignTokens.TypeSize.caption,
-                        )
-                    }
+                if (showReorder) QueueTool(if (editingOrder) "完成排序" else "调整顺序", editingOrder) { editingOrder = !editingOrder }
+                if (playback.queue.size > 1) QueueTool("仅保留当前曲目") {
+                    editingOrder = false
+                    onKeepCurrentOnly()
                 }
-                if (playback.queue.size > 1) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .heightIn(min = DesignTokens.Layout.folderResumeHeightDp)
-                            .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
-                            .background(palette.ink.copy(alpha = 0.07f))
-                            .clickable {
-                                editingOrder = false
-                                onKeepCurrentOnly()
-                            }
-                            .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
-                    ) {
-                        Text(
-                            text = "仅保留当前曲目",
-                            color = palette.ink,
-                            fontSize = DesignTokens.TypeSize.caption,
-                        )
-                    }
-                }
+                if (kept.isNotEmpty() && currentTrack != null) QueueTool("原来的列表", showKept) { showKept = !showKept }
             }
             Spacer(Modifier.height(DesignTokens.Layout.spaceLgDp))
         }
@@ -482,6 +456,27 @@ internal fun QueueSheetContent(
                 .weight(1f, fill = false)
                 .heightIn(max = DesignTokens.Layout.controlPlayMaxWidthDp + DesignTokens.Layout.chipHeightDp),
         ) {
+            // 没有在放的时候直接列出来，同网页
+            if (kept.isNotEmpty() && (showKept || currentTrack == null)) {
+                item(key = "section-kept") { QueueHeading("原来的列表") }
+                keyedItems(kept, key = { "kept-${it.id}" }) { x ->
+                    val name = x.list.ifBlank { x.track.title }
+                    val back = { showKept = false; app?.playbackController?.putBack(x.id); Unit }
+                    QueueSongRow(
+                        artwork = x.track.artwork,
+                        coverUrl = x.track.coverUrl,
+                        title = name,
+                        note = (if (x.total > 1) "第 ${x.index + 1} 首，共 ${x.total} 首　" else "") + x.track.title,
+                        onPlay = back,
+                        playLabel = "放回$name",
+                    ) {
+                        Text(
+                            "放回", color = palette.stone, fontSize = DesignTokens.TypeSize.body,
+                            modifier = Modifier.clickable(onClick = back).padding(DesignTokens.Layout.space3xlDp).clearAndSetSemantics { },
+                        )
+                    }
+                }
+            }
             if (currentTrack != null) {
                 item(key = "current-${currentTrack.id}") {
                     QueueSongRow(
@@ -607,6 +602,7 @@ private fun QueueSongRow(
     busy: Boolean = false,
     prep: QueuePrep? = null,
     onPlay: (() -> Unit)? = null,
+    playLabel: String = "现在放$title",
     onRemove: (() -> Unit)? = null,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
@@ -625,7 +621,7 @@ private fun QueueSongRow(
                 .weight(1f)
                 .heightIn(min = DesignTokens.Layout.announceRowDp)
                 .clip(shape)
-                .then(if (onPlay != null) Modifier.clickable(enabled = enabled, onClickLabel = "现在放$title", role = Role.Button, onClick = onPlay) else Modifier)
+                .then(if (onPlay != null) Modifier.clickable(enabled = enabled, onClickLabel = playLabel, role = Role.Button, onClick = onPlay) else Modifier)
                 .padding(start = DesignTokens.Layout.spaceXlDp, top = DesignTokens.Layout.spaceSmDp, bottom = DesignTokens.Layout.spaceSmDp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -695,6 +691,23 @@ private fun QueueSongRow(
                 TfVectorIcon(icon = TfIcon.Close, tint = palette.ink2, size = DesignTokens.Layout.folderGlyphDp)
             }
         }
+    }
+}
+
+/** 播放列表顶上的小按钮（网页 `.q-tools button`）。 */
+@Composable
+private fun QueueTool(text: String, pressed: Boolean = false, onClick: () -> Unit) {
+    val palette = LocalPalette.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .heightIn(min = DesignTokens.Layout.folderResumeHeightDp)
+            .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
+            .background(palette.ink.copy(alpha = if (pressed) 0.15f else 0.07f))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
+    ) {
+        Text(text = text, color = palette.ink, fontSize = DesignTokens.TypeSize.caption)
     }
 }
 

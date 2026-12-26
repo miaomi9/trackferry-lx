@@ -248,28 +248,32 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 		return syncErr
 	}
 
-	applyPage := func(songs []Row, n int, desc bool) (pageNew int, maxAddedMS int64, err error) {
-		var changed []store.TrackRow
-		l.mu.Lock()
-		// A song removed mid-scan can still be in got. Never lower the target, even on
-		// reverse pages. A nonempty page reporting zero gives no total at all.
+	// Even a repeated page can supply the first reliable total. A song removed
+	// mid-scan can still be in got, so never lower the target on either pass.
+	noteTotal := func(n, count int) {
 		if n > 0 {
 			if total > 0 && n != total {
 				totalChanged = true
 			}
 			total = max(total, n)
 			unknown = false
-			rep.Total = total
 		} else if total == 0 {
-			unknown = unknown || n < 0 || len(songs) > 0
-			rep.Total = raw + len(songs)
-			if len(songs) >= reqSize {
+			unknown = unknown || n < 0 || count > 0
+		}
+		l.mu.Lock()
+		rep.Total = total
+		if unknown {
+			rep.Total = raw + count
+			if count >= reqSize {
 				rep.Total++
 			}
 		}
-		if !desc {
-			raw += len(songs)
-		}
+		l.mu.Unlock()
+	}
+
+	applyPage := func(songs []Row, desc bool) (pageNew int, maxAddedMS int64, err error) {
+		var changed []store.TrackRow
+		l.mu.Lock()
 		for _, s := range songs {
 			t, why := s.Track, s.Skip
 			if t.AddedMS > maxAddedMS {
@@ -358,27 +362,20 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 			}
 			return abort(err)
 		}
-		if len(songs) > 0 {
-			if n <= 0 && total == 0 {
-				// Paged to the end only when a server says nothing of its size: one that ignores the
-				// offset gives the same page again, and then nothing may be taken for gone.
-				sig := pageSig(songs)
-				if sig == prev {
+		noteTotal(n, len(songs))
+		if len(songs) > 0 && (unknown || adaptive) {
+			sig := pageSig(songs)
+			if sig == prev {
+				if unknown {
 					return abort(fmt.Errorf("%s翻页时给的总是同一页，这次没有删任何歌", srv.Name()))
 				}
-				prev = sig
-			} else if adaptive {
-				sig := pageSig(songs)
-				if sig != "" && sig == prev {
-					if raw < total {
-						hitLimit = true
-					}
-					break
-				}
-				prev = sig
+				hitLimit = raw < total
+				break
 			}
+			prev = sig
 		}
-		if _, _, err := applyPage(songs, n, false); err != nil {
+		raw += len(songs)
+		if _, _, err := applyPage(songs, false); err != nil {
 			return abort(err)
 		}
 		// When an adaptive server silently clamps page 1 below reqSize while more songs remain,
@@ -432,6 +429,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 					}
 					return abort(err)
 				}
+				noteTotal(n, len(songs))
 				if len(songs) == 0 {
 					break
 				}
@@ -442,7 +440,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 					descPrev = sig
 				}
 				descRaw += len(songs)
-				pageNew, pageMaxAdded, err := applyPage(songs, n, true)
+				pageNew, pageMaxAdded, err := applyPage(songs, true)
 				if err != nil {
 					return abort(err)
 				}

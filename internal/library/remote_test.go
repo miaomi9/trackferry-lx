@@ -340,8 +340,11 @@ func TestFeiniuChangingTotal(t *testing.T) {
 			l, _ := newLib(t, nil)
 			songs := makeSongs(8)
 			f := &pagedFeiniuRemote{songs: songs[:7], enableDesc: true}
+			if change == "grow" {
+				f.songs = songs[:6] // Without updating total, the first reverse page would seem enough.
+			}
 			l.Servers = []Server{Feiniu{f}}
-			scan(t, l, 7)
+			scan(t, l, len(f.songs))
 			f.maxPage, f.maxSize = 2, 2
 			f.beforePage = func(desc bool, page, size int) error {
 				if desc && page == 1 {
@@ -368,6 +371,31 @@ func TestFeiniuChangingTotal(t *testing.T) {
 			}
 		})
 	}
+	t.Run("first total on a repeated page", func(t *testing.T) {
+		l, _ := newLib(t, nil)
+		songs := makeSongs(4)
+		f := &pagedFeiniuRemote{songs: songs, maxSize: 2, enableDesc: true}
+		l.Servers = []Server{Feiniu{f}}
+		scan(t, l, 4)
+		f.reportTotal = func(page, total int) int {
+			if page == 1 {
+				return 0
+			}
+			return total
+		}
+		f.beforePage = func(desc bool, page, size int) error {
+			if !desc && page == 2 {
+				f.songs = slices.Repeat(songs[:2], 2)
+			} else {
+				f.songs = songs
+			}
+			return nil
+		}
+		scan(t, l, 4)
+		if f.descCalls != 1 || l.Status().Last.Total != 4 {
+			t.Fatal("missing tail after a repeated page")
+		}
+	})
 	t.Run("deletion shifts forward pages", func(t *testing.T) {
 		l, _ := newLib(t, nil)
 		f := &pagedFeiniuRemote{songs: makeSongs(7), maxSize: 2}

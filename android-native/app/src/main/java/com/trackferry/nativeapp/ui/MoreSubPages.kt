@@ -81,6 +81,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -3472,6 +3473,9 @@ private class SettingsExtraUiState {
     var commentsError by mutableStateOf<String?>(null)
     val commentsWrites = SettingWrites<CommentsPrefsValues>()
     /** 转存设置和来源顺序也是整份提交，读到过才能改。 */
+    val acquireWrites = SettingWrites<JSONObject>()
+    var acquireError by mutableStateOf<String?>(null)
+    var acquireScanning by mutableStateOf(false)
     var acquireKnown by mutableStateOf(false)
     var acquireReadError by mutableStateOf<String?>(null)
     var orderKnown by mutableStateOf(false)
@@ -3500,6 +3504,7 @@ private class SettingsExtraUiState {
     var folderScanning by mutableStateOf(false)
     var folderScanError by mutableStateOf<String?>(null)
     var folderInfoExpanded by mutableStateOf(false)
+    var orderSaving by mutableStateOf(false)
     var libraryOrderError by mutableStateOf<String?>(null)
     var cacheClearSure by mutableStateOf<String?>(null)
     var clearingCacheKind by mutableStateOf<String?>(null)
@@ -3968,8 +3973,7 @@ fun SettingsSubPage(
     var acquireStatusReady by remember { mutableStateOf<Boolean?>(null) }
     var acquireEffectiveDir by remember { mutableStateOf("") }
     var acquireStatusError by remember { mutableStateOf("") }
-    val acquireFromNames = remember { mutableStateListOf<String>() }
-    val acquireTargetNames = remember { mutableStateListOf<String>() }
+
     var feiniuSyncInterval by remember(libraryScope, liveMode) { mutableStateOf(cached?.feiniuSyncInterval ?: "每 6 小时") }
     var feiniuEditing by remember { mutableStateOf(false) }
     var feiniuConfirmUnlink by remember { mutableStateOf(false) }
@@ -4462,6 +4466,7 @@ fun SettingsSubPage(
     fun applyAcquireOverview(obj: JSONObject, tasksOnly: Boolean = false) {
         if (!tasksOnly) {
             obj.optJSONObject("settings")?.let { st ->
+                extraUi.acquireWrites.confirm(JSONObject(st.toString()))
                 extraUi.acquireKnown = true
                 extraUi.acquireReadError = null
                 st.optString("place").takeIf { it.isNotBlank() }?.let { acquirePlace = it }
@@ -4490,24 +4495,6 @@ fun SettingsSubPage(
             acquireStatusError = st.optString("error")
             acquireSavedCount = st.optInt("downloaded_files", st.optInt("files", 0))
             acquireSavedMb = (st.optLong("downloaded_bytes", st.optLong("bytes", 0L)) / (1024L * 1024L)).toInt()
-            val fromArr = st.optJSONArray("from")
-            if (fromArr != null) {
-                acquireFromNames.clear()
-                for (i in 0 until fromArr.length()) {
-                    val f = fromArr.optJSONObject(i) ?: continue
-                    val nm = f.optString("name").ifBlank { f.optString("source") }
-                    if (nm.isNotBlank()) acquireFromNames.add(nm)
-                }
-            }
-            val targetArr = st.optJSONArray("targets")
-            if (targetArr != null) {
-                acquireTargetNames.clear()
-                for (i in 0 until targetArr.length()) {
-                    val tg = targetArr.optJSONObject(i) ?: continue
-                    val nm = tg.optString("name").ifBlank { tg.optString("kind") }
-                    if (nm.isNotBlank()) acquireTargetNames.add(nm)
-                }
-            }
             val plArr = st.optJSONArray("places")
             if (plArr != null) {
                 acquirePlaces.clear()
@@ -4518,7 +4505,7 @@ fun SettingsSubPage(
                     val root = p.optString("root")
                     val says = p.optString("says")
                     val ok = p.optBoolean("mounted", true) && p.optBoolean("writable", true)
-                    acquirePlaces.add(QuadAcquirePlace(id, label, root, says, ok))
+                    acquirePlaces.add(QuadAcquirePlace(id, label, root, says, ok, p.optBoolean("mounted", true), p.optLong("free_bytes")))
                 }
             }
         }
@@ -4530,8 +4517,16 @@ fun SettingsSubPage(
 
     suspend fun readAcquire() {
         extraUi.acquireReadError = null
-        AdminApiHelper.requestJson(app, "GET", "/api/acquire").onSuccess(::applyAcquireOverview)
-            .onFailure { if (!extraUi.acquireKnown) extraUi.acquireReadError = it.message?.ifBlank { null } ?: "读取转存设置失败" }
+        extraUi.acquireWrites.load({
+            AdminApiHelper.requestJson(app, "GET", "/api/acquire").mapCatching {
+                check(it.optJSONObject("settings") != null) { "读取转存设置失败" }
+                it
+            }
+        }) { obj ->
+            applyAcquireOverview(obj)
+            obj.getJSONObject("settings")
+        }
+        extraUi.acquireReadError = extraUi.acquireWrites.readError
     }
 
     fun refreshAcquireOverview(onDone: ((String?) -> Unit)? = null) {
@@ -4542,7 +4537,7 @@ fun SettingsSubPage(
         scope.launch {
             AdminApiHelper.requestJson(app, "GET", "/api/acquire")
                 .onSuccess { obj ->
-                    applyAcquireOverview(obj)
+                    applyAcquireOverview(obj, tasksOnly = true)
                     onDone?.invoke(null)
                 }
                 .onFailure { err ->
@@ -4573,7 +4568,7 @@ fun SettingsSubPage(
             }
             AdminApiHelper.requestJson(app, "POST", "/api/acquire/tasks/retry", body)
                 .onSuccess { res ->
-                    res.optJSONObject("overview")?.let(::applyAcquireOverview) ?: refreshAcquireOverview()
+                    res.optJSONObject("overview")?.let { applyAcquireOverview(it, tasksOnly = true) } ?: refreshAcquireOverview()
                     val msg = if (taskId.isBlank()) "已重新排队失败任务" else "已重新排队这首歌"
                     acquireQueueMsg = msg
                     acquireScanNote = msg
@@ -4605,7 +4600,7 @@ fun SettingsSubPage(
         scope.launch {
             AdminApiHelper.requestJson(app, "DELETE", "/api/acquire/tasks")
                 .onSuccess { res ->
-                    res.optJSONObject("overview")?.let(::applyAcquireOverview) ?: refreshAcquireOverview()
+                    res.optJSONObject("overview")?.let { applyAcquireOverview(it, tasksOnly = true) } ?: refreshAcquireOverview()
                     val removed = res.optInt("removed", 0)
                     val msg = if (removed > 0) "已清理 $removed 条已完成记录" else "没有可清理的已完成记录"
                     acquireQueueMsg = msg
@@ -4634,31 +4629,36 @@ fun SettingsSubPage(
         }
         if (!extraUi.acquireKnown) return
         val subdirToSend = if (includeSubdir) acquireSubdir.trim() else acquireSubdirSaved
+        val writes = extraUi.acquireWrites
+        val body = JSONObject(writes.confirmed?.toString() ?: return)
+            .put("place", acquirePlace).put("auto_favorite", acquireAutoFav).put("auto_playlist", acquireAutoPlaylist)
+            .put("auto_scan", acquireAutoScan).put("prefer_quality", acquireQuality).put("duplicate_policy", acquireDupPolicy)
+            .put("layout", acquireLayoutId).put("subdir", subdirToSend).put("embed_tags", acquireEmbedTags)
+            .put("embed_cover", acquireEmbedCover).put("save_album_cover", acquireAlbumCover)
+            .put("embed_lyrics", acquireEmbedLyrics).put("lrc", acquireLrc)
+        if (!writes.offer(body)) return
+        if (includeSubdir) {
+            acquireSubdirSaved = subdirToSend
+            acquireSubdirDirty = false
+        }
+        extraUi.acquireError = null
+        acquireScanNote = null
         scope.launch {
-            val body = JSONObject()
-                .put("place", acquirePlace)
-                .put("auto_favorite", acquireAutoFav)
-                .put("auto_playlist", acquireAutoPlaylist)
-                .put("auto_scan", acquireAutoScan)
-                .put("prefer_quality", acquireQuality)
-                .put("duplicate_policy", acquireDupPolicy)
-                .put("layout", acquireLayoutId)
-                .put("subdir", subdirToSend)
-                .put("embed_tags", acquireEmbedTags)
-                .put("embed_cover", acquireEmbedCover)
-                .put("save_album_cover", acquireAlbumCover)
-                .put("embed_lyrics", acquireEmbedLyrics)
-                .put("lrc", acquireLrc)
-            AdminApiHelper.requestJson(app, "PUT", "/api/acquire/settings", body)
-                .onSuccess {
-                    if (includeSubdir) {
-                        acquireSubdirSaved = subdirToSend
-                        acquireSubdirDirty = false
+            var reply: JSONObject? = null
+            val done = withContext(NonCancellable) {
+                writes.drain { next ->
+                    reply = null
+                    putSettings("/api/acquire/settings", next).onSuccess { result ->
+                        reply = result
+                        result.optJSONObject("settings")?.let { confirmed ->
+                            confirmed.keys().forEach { field -> next.put(field, confirmed.get(field)) }
+                        }
                     }
-                    applyAcquireOverview(it, tasksOnly = false)
-                    if (onSuccessNote != null) acquireScanNote = onSuccessNote
                 }
-                .onFailure { err -> acquireScanNote = err.message ?: "保存转存设置失败" }
+            } ?: return@launch
+            applyAcquireOverview((reply ?: JSONObject()).put("settings", done.confirmed))
+            extraUi.acquireError = done.error?.let { it.message ?: "保存转存设置失败" }
+            if (done.error == null) acquireScanNote = onSuccessNote
         }
     }
 
@@ -4775,13 +4775,15 @@ fun SettingsSubPage(
     fun pushLibraryOrder(order: List<String>, onFail: (String) -> Unit) {
         if (!AdminApiHelper.isLive(app)) return
         // 后端 SourceFiles 键名就是 "files"，且强校验 order 仅含当前已启用的来源
+        extraUi.orderSaving = true
         val submitted = customLibOrder.toList()
         scope.launch {
-            AdminApiHelper.requestJson(app, "PUT", "/api/library/sources", JSONObject().put("order", JSONArray(order)))
+            putSettings("/api/library/sources", JSONObject().put("order", JSONArray(order)))
                 .onSuccess { extraUi.libraryOrderError = null }
                 .onFailure { err ->
                     rollbackIfCurrent(customLibOrder.toList(), submitted) { onFail(err.message ?: "保存来源顺序失败") }
                 }
+            extraUi.orderSaving = false
         }
     }
 
@@ -6436,8 +6438,12 @@ FolderSettingCard(
                             ) {
                                 Text("${idx + 1}", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.width(DesignTokens.Layout.playerCoverRadiusDp))
-                                Text(libNameOf(key), color = palette.inkBright, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                                SubMiniOrderButton("↑", enabled = idx > 0) {
+                                SourceBadgeIcon(source = if (key == "files") "folder" else key, size = DesignTokens.Layout.gutterDp)
+                                Column(Modifier.weight(1f).padding(start = DesignTokens.Layout.spaceMdDp)) {
+                                    Text(libNameOf(key), color = palette.inkBright, fontSize = DesignTokens.TypeSize.body)
+                                    extraUi.library?.own(key)?.takeIf { it >= 0 }?.let { Text("$it 首", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption) }
+                                }
+                                SubMiniOrderButton("↑", enabled = !extraUi.orderSaving && idx > 0) {
                                     val fromPos = customLibOrder.indexOf(key)
                                     val prevKey = effectiveOrder[idx - 1]
                                     val toPos = customLibOrder.indexOf(prevKey)
@@ -6455,7 +6461,7 @@ FolderSettingCard(
                                     }
                                 }
                                 Spacer(Modifier.width(DesignTokens.Layout.sheetHandleHeightDp))
-                                SubMiniOrderButton("↓", enabled = idx < effectiveOrder.lastIndex) {
+                                SubMiniOrderButton("↓", enabled = !extraUi.orderSaving && idx < effectiveOrder.lastIndex) {
                                     val fromPos = customLibOrder.indexOf(key)
                                     val nextKey = effectiveOrder[idx + 1]
                                     val toPos = customLibOrder.indexOf(nextKey)
@@ -8533,18 +8539,19 @@ FolderSettingCard(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
                     if (acquireReady) {
-                        SubActionPill("扫描曲库") {
-                            if (!AdminApiHelper.isLive(app)) {
-                                acquireScanNote = "已通知曲库服务器扫描，新歌一般几十秒内出现在曲库里"
-                            } else {
-                                scope.launch {
+                        if (extraUi.acquireScanning) PlaybackSpinner()
+                        SubActionPill(if (extraUi.acquireScanning) "通知中" else "扫描曲库", enabled = !extraUi.acquireScanning) {
+                            extraUi.acquireScanning = true
+                            extraUi.acquireError = null
+                            acquireScanNote = null
+                            scope.launch {
+                                try {
                                     AdminApiHelper.requestJson(app, "POST", "/api/acquire/scan")
                                         .onSuccess { res ->
-                                            res.optJSONObject("overview")?.let(::applyAcquireOverview)
+                                            res.optJSONObject("overview")?.let { applyAcquireOverview(it, tasksOnly = true) }
                                             acquireScanNote = "已通知曲库服务器扫描，新歌一般几十秒内出现在曲库里"
-                                        }
-                                        .onFailure { err -> acquireScanNote = err.message ?: "触发扫描失败" }
-                                }
+                                        }.onFailure { extraUi.acquireError = it.message ?: "触发扫描失败" }
+                                } finally { extraUi.acquireScanning = false }
                             }
                         }
                     }
@@ -8562,14 +8569,19 @@ FolderSettingCard(
                     acquirePlaces.forEachIndexed { pIdx, p ->
                         if (pIdx > 0) Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
                         SettingRadioCardOption(
-                            title = if (p.root.isNotBlank()) "${p.label} · ${p.root}" else p.label,
-                            subtitle = p.says.ifBlank { if (p.writable) "目录可用" else "当前不可写" },
+                            title = p.label + " · " + when {
+                                !p.writable -> "写不进去"
+                                extraUi.acquireStatus?.optString("place") == p.id -> "正在用"
+                                else -> "可以用"
+                            },
+                            subtitle = listOfNotNull(p.root, p.says, p.free.takeIf { it > 0 }?.let { "这块盘剩 ${sizeText(it)}" })
+                                .filter(String::isNotBlank).joinToString("\n"),
                             selected = acquirePlace == p.id,
-                            enabled = p.writable,
+                            enabled = p.mounted && p.id != acquirePlace,
                             onClick = { acquirePlace = p.id; pushAcquireSettings() },
                         )
                     }
-                } else {
+                } else if (!liveMode) {
                     SettingRadioCardOption(
                         title = "音乐文件夹 · /music",
                         subtitle = "曲库直接扫描，存进去就能放",
@@ -8609,13 +8621,7 @@ FolderSettingCard(
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp)) {
                         Text("从这里转存", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
-                        Text(
-                            text = acquireFromNames.joinToString("、")
-                                .ifBlank { subsonicServers.filter { it.enabled }.joinToString("、") { it.name } }
-                                .ifBlank { "还没有打开的音乐服务器" },
-                            color = palette.ink2,
-                            fontSize = DesignTokens.TypeSize.caption,
-                        )
+                        AcquireSources(extraUi.acquireStatus?.optJSONArray("from"), "还没有打开的音乐服务器")
                     }
                     Column(modifier = Modifier.weight(0.8f), verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp)) {
                         Text("已存入", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
@@ -8624,12 +8630,7 @@ FolderSettingCard(
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp)) {
                         Text("入库后扫描", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
-                        Text(
-                            text = acquireTargetNames.joinToString("、")
-                                .ifBlank { if (feiniuServing) "飞牛音乐" else "音乐文件夹" },
-                            color = palette.ink2,
-                            fontSize = DesignTokens.TypeSize.caption,
-                        )
+                        AcquireSources(extraUi.acquireStatus?.optJSONArray("targets"), "没有开着的曲库")
                     }
                 }
 
@@ -8685,18 +8686,10 @@ FolderSettingCard(
                     },
                 )
                 Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                SubAddressField(
-                    label = "放进子文件夹（留空直接放在上面选的位置；最多三层，例如“TrackFerry/新歌”）",
-                    value = acquireSubdir,
-                    onValueChange = {
-                        acquireSubdir = it.take(120)
-                        acquireSubdirDirty = acquireSubdir.trim() != acquireSubdirSaved
-                    },
-                )
-                Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                SubActionPill("保存子文件夹") {
-                    pushAcquireSettings(includeSubdir = true, onSuccessNote = "已保存子文件夹设置")
-                }
+                AcquireSubdir(acquireSubdir, {
+                    acquireSubdir = it.take(120)
+                    acquireSubdirDirty = acquireSubdir.trim() != acquireSubdirSaved
+                }) { if (acquireSubdirDirty) pushAcquireSettings(includeSubdir = true) }
 
                 SettingThinDivider()
                 Text("一起写进去", color = palette.inkBright, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
@@ -8718,6 +8711,7 @@ FolderSettingCard(
                     Spacer(Modifier.height(DesignTokens.Layout.spaceSmDp))
                     Text(acquireStatusError, color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
                 }
+                SettingRowError(extraUi.acquireError)
                 if (!acquireScanNote.isNullOrBlank()) {
                     Spacer(Modifier.height(DesignTokens.Layout.spaceSmDp))
                     Text(acquireScanNote.orEmpty(), color = palette.teal, fontSize = DesignTokens.TypeSize.micro)
@@ -10412,11 +10406,13 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
         }
     }
 
+    if (topBarScrolled) Box(Modifier.fillMaxWidth().height(with(density) { groupBarOffsetY.toDp() }).background(palette.bg))
     // 吸顶悬浮液态玻璃分组胶囊坞（紧贴 < 更多 顶栏下方 52dp，下方卡片在背后自然流过）
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .offset { IntOffset(0, groupBarOffsetY) }
+            .background(palette.bg)
             .padding(horizontal = DesignTokens.Layout.gutterDp),
     ) {
         SettingsGroupFilterBar(
@@ -10438,17 +10434,13 @@ PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push
         scrolled = topBarScrolled,
         onBack = onBack,
         onScrollTop = { scope.launch { listState.animateScrollToItem(0) } },
-        modifier = Modifier.align(Alignment.TopCenter),
+        modifier = Modifier.align(Alignment.TopCenter).background(palette.bg),
     )
 
     FloatingBackToTopButton(
         visible = showBackToTop,
-        modifier = Modifier
-            .align(Alignment.BottomEnd)
-            .padding(
-                end = DesignTokens.Layout.gutterDp,
-                bottom = subPageBottomClearance + navBarBottom() - DesignTokens.Layout.controlSecondaryIconDp,
-            ),
+        modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding()
+            .padding(end = DesignTokens.Layout.gutterDp, top = DesignTokens.Layout.spaceMdDp),
         onClick = { scope.launch { listState.animateScrollToItem(0) } },
     )
 
@@ -11813,6 +11805,8 @@ private data class QuadAcquirePlace(
     val root: String,
     val says: String,
     val writable: Boolean,
+    val mounted: Boolean,
+    val free: Long,
 )
 
 @Composable
@@ -12934,4 +12928,36 @@ internal fun resolveJsonUrlParts(obj: JSONObject, rawKey: String, partsKey: Stri
         }
     }
     return obj.optString(rawKey).trim().trimEnd('/')
+}
+
+@Composable
+private fun AcquireSubdir(value: String, edit: (String) -> Unit, save: () -> Unit) {
+    val palette = LocalPalette.current
+    var focused by remember { mutableStateOf(false) }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    Text("放进子文件夹", color = palette.ink, fontSize = DesignTokens.TypeSize.body)
+    Text("留空直接放在上面选的位置；最多三层，例如“TrackFerry/新歌”", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+    BasicTextField(value, edit, singleLine = true, textStyle = TextStyle(color = palette.ink, fontSize = DesignTokens.TypeSize.body),
+        modifier = Modifier.fillMaxWidth().background(palette.elevated, RoundedCornerShape(DesignTokens.Layout.spaceMdDp))
+            .padding(DesignTokens.Layout.spaceXlDp).onFocusChanged {
+                if (focused && !it.isFocused) save()
+                focused = it.isFocused
+            },
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { focus.clearFocus() }),
+        decorationBox = { field -> Box { if (value.isBlank()) Text("不用子文件夹", color = palette.ink3); field() } })
+}
+
+@Composable
+private fun AcquireSources(items: JSONArray?, empty: String) {
+    val palette = LocalPalette.current
+    if (items == null || items.length() == 0) Text(empty, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+    else for (i in 0 until items.length()) {
+        val row = items.optJSONObject(i) ?: continue
+        val key = row.optString("source").ifBlank { row.optString("kind") }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SourceBadgeIcon(source = if (key == "files") "library" else key, brand = row.optString("type"), size = DesignTokens.Layout.gutterDp)
+            Text(row.optString("name").ifBlank { key }, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+        }
+    }
 }

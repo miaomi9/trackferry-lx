@@ -993,7 +993,7 @@ class ClientApiService(
             val req = authorizedBuilder(url, token).get().build()
             baseClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) error(extractErrorMessage(body, "获取文件夹详情失败：HTTP ${resp.code}"))
+                if (!resp.isSuccessful) throw parseAdminApiException(resp.code, body)
                 parseFolderDetailJson(JSONObject(body), baseUrl, token, qualityKey)
             }
         }

@@ -3410,7 +3410,7 @@ private fun RuleSwitchItem(
 }
 
 @Composable
-private fun DetailTrackRow(
+internal fun DetailTrackRow(
     selection: TrackSelection? = null,
     track: Track,
     indexNumber: Int?,

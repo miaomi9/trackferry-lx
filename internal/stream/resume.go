@@ -89,15 +89,37 @@ func (h *Handle) Seekable() bool {
 	return it.ctype == "audio/mpeg" || strings.Contains(it.ctype, "wav") || strings.Contains(it.ctype, "flac")
 }
 
+type peekFunc func(context.Context, int64, int) ([]byte, int64, error)
+
 // Resume hands out the same song from about at. It returns where it really starts.
 func (h *Handle) Resume(ctx context.Context, at time.Duration) (*Handle, time.Duration, error) {
 	it, s := h.it, h.srv
 	if it == nil || it.data != nil || it.head != nil || h.Duration <= 0 || at <= 0 || at >= h.Duration {
 		return nil, 0, ErrNoSeek
 	}
+	peek := it.peek
+	if m := it.media; m != nil {
+		// Open once before starting the seek budget. All frame probes must use
+		// this descriptor, even if the cache is evicted again during the seek.
+		prepare, cancel := context.WithTimeout(ctx, mediaOpenTimeout)
+		f, err := m.Open(prepare)
+		cancel()
+		if err != nil {
+			return nil, 0, err
+		}
+		defer f.Close()
+		song := m.View(f, nil, 0)
+		peek = func(ctx context.Context, from int64, n int) ([]byte, int64, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, 0, err
+			}
+			b, err := io.ReadAll(io.NewSectionReader(song, from, int64(n)))
+			return b, song.Size(), err
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	first, total, err := it.peek(ctx, 0, 64<<10)
+	first, total, err := peek(ctx, 0, 64<<10)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -108,12 +130,12 @@ func (h *Handle) Resume(ctx context.Context, at time.Duration) (*Handle, time.Du
 	switch {
 	case bytes.HasPrefix(first, []byte("fLaC")):
 		ext = ".flac"
-		head, off, start, err = flacAt(ctx, it, first, total, at, h.Duration)
+		head, off, start, err = flacAt(ctx, peek, first, total, at, h.Duration)
 	case bytes.HasPrefix(first, []byte("RIFF")):
 		ext = ".wav"
-		head, off, start, err = wavAt(ctx, it, first, total, at)
+		head, off, start, err = wavAt(ctx, peek, first, total, at)
 	case it.ctype == "audio/mpeg":
-		off, err = mp3At(ctx, it, first, total, at, h.Duration)
+		off, err = mp3At(ctx, peek, first, total, at, h.Duration)
 		head = []byte{}
 	default:
 		err = ErrNoSeek
@@ -127,7 +149,7 @@ func (h *Handle) Resume(ctx context.Context, at time.Duration) (*Handle, time.Du
 }
 
 // mp3At finds a frame near a time; a constant bitrate makes it exact.
-func mp3At(ctx context.Context, it *item, first []byte, total int64, at, length time.Duration) (int64, error) {
+func mp3At(ctx context.Context, peek peekFunc, first []byte, total int64, at, length time.Duration) (int64, error) {
 	var start int64
 	if len(first) > 10 && string(first[:3]) == "ID3" {
 		start = 10 + int64(first[6])<<21 + int64(first[7])<<14 + int64(first[8])<<7 + int64(first[9])
@@ -137,7 +159,7 @@ func mp3At(ctx context.Context, it *item, first []byte, total int64, at, length 
 	}
 	frac := float64(at) / float64(length)
 	// A variable bitrate stream carries a table of contents.
-	if b, _, err := it.peek(ctx, start, 4096); err == nil {
+	if b, _, err := peek(ctx, start, 4096); err == nil {
 		if i := bytes.Index(b, []byte("Xing")); i >= 0 && len(b) > i+16 {
 			flags := binary.BigEndian.Uint32(b[i+4:])
 			p := i + 8 + 4*int(flags&1) + 4*int(flags>>1&1)
@@ -153,7 +175,7 @@ func mp3At(ctx context.Context, it *item, first []byte, total int64, at, length 
 		}
 	}
 	off := start + int64(float64(total-start)*frac)
-	b, _, err := it.peek(ctx, off, 8192)
+	b, _, err := peek(ctx, off, 8192)
 	if err != nil {
 		return 0, err
 	}
@@ -167,7 +189,7 @@ func mp3At(ctx context.Context, it *item, first []byte, total int64, at, length 
 }
 
 // wavAt makes a WAV of what comes after a time; its samples are all the same size.
-func wavAt(ctx context.Context, it *item, first []byte, total int64, at time.Duration) ([]byte, int64, time.Duration, error) {
+func wavAt(ctx context.Context, peek peekFunc, first []byte, total int64, at time.Duration) ([]byte, int64, time.Duration, error) {
 	if len(first) < 12 || string(first[8:12]) != "WAVE" {
 		return nil, 0, 0, ErrNoSeek
 	}
@@ -178,7 +200,7 @@ func wavAt(ctx context.Context, it *item, first []byte, total int64, at time.Dur
 			b = first[pos : pos+64]
 		} else {
 			var err error
-			if b, _, err = it.peek(ctx, pos, 64); err != nil {
+			if b, _, err = peek(ctx, pos, 64); err != nil {
 				return nil, 0, 0, err
 			}
 		}
@@ -245,8 +267,8 @@ func mp3Frame(b []byte) int {
 }
 
 // flacAt finds the frame playing at a time: every frame says which sample it starts with.
-func flacAt(ctx context.Context, it *item, first []byte, total int64, at, length time.Duration) ([]byte, int64, time.Duration, error) {
-	info, pos, err := flacStart(ctx, it, first, total)
+func flacAt(ctx context.Context, peek peekFunc, first []byte, total int64, at, length time.Duration) ([]byte, int64, time.Duration, error) {
+	info, pos, err := flacStart(ctx, peek, first, total)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -259,7 +281,7 @@ func flacAt(ctx context.Context, it *item, first []byte, total int64, at, length
 	for i := 0; i < 6; i++ {
 		guess := lo + int64(float64(hi-lo)*(want-tlo)/(thi-tlo))
 		guess = max(pos, min(total-70000, guess))
-		b, _, err := it.peek(ctx, guess, 64<<10)
+		b, _, err := peek(ctx, guess, 64<<10)
 		if err != nil {
 			return nil, 0, 0, err
 		}
@@ -294,7 +316,7 @@ func flacAt(ctx context.Context, it *item, first []byte, total int64, at, length
 
 // flacStart returns a FLAC file's STREAMINFO and where its frames come, after all metadata,
 // pictures included.
-func flacStart(ctx context.Context, it *item, first []byte, total int64) ([]byte, int64, error) {
+func flacStart(ctx context.Context, peek peekFunc, first []byte, total int64) ([]byte, int64, error) {
 	if len(first) < 42 || !bytes.HasPrefix(first, []byte("fLaC")) || first[4]&0x7F != 0 {
 		return nil, 0, ErrNoSeek
 	}
@@ -309,7 +331,7 @@ func flacStart(ctx context.Context, it *item, first []byte, total int64) ([]byte
 		if pos+4 <= int64(len(first)) {
 			b = first[pos : pos+4]
 		} else {
-			b, _, err = it.peek(ctx, pos, 4)
+			b, _, err = peek(ctx, pos, 4)
 		}
 		if err != nil {
 			return nil, 0, err

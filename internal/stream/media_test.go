@@ -169,3 +169,47 @@ func TestIndependentSongResume(t *testing.T) {
 		}
 	}
 }
+
+func TestResumeCacheBudget(t *testing.T) {
+	s := New("http://music.example.com", "")
+	frame := make([]byte, 417)
+	copy(frame, []byte{0xff, 0xfb, 0x90, 0})
+	data := bytes.Repeat(frame, 200)
+	m := boundedTrack(data, len(data), "one")
+	open := m.Open
+	var waits []time.Duration
+	m.Open = func(ctx context.Context) (media.Reader, error) {
+		deadline, _ := ctx.Deadline()
+		waits = append(waits, time.Until(deadline))
+		return open(ctx)
+	}
+	s.Media = func(string) *media.Representation { return m }
+	h, err := s.Song("fn:x", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = h.Resume(t.Context(), 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if len(waits) != 2 || waits[0] < 89*time.Second || waits[1] < 89*time.Second || waits[1] > 90*time.Second {
+		t.Fatalf("open budgets at first play and resume: %v", waits)
+	}
+	s.Media = nil
+	s.RemotePrefixes = []string{"fn:"}
+	s.Remote = func(string) (Opener, string) {
+		return func(ctx context.Context, _ string) (*http.Response, error) {
+			deadline, _ := ctx.Deadline()
+			if wait := time.Until(deadline); wait < 7*time.Second || wait > 8*time.Second {
+				t.Fatalf("ordinary probe budget: %v", wait)
+			}
+			return nil, io.ErrUnexpectedEOF
+		}, ".mp3"
+	}
+	h, err = s.Song("fn:y", "", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = h.Resume(t.Context(), 30*time.Second); err != io.ErrUnexpectedEOF {
+		t.Fatal(err)
+	}
+}

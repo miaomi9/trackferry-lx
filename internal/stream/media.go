@@ -10,6 +10,16 @@ import (
 	"trackferry/internal/media"
 )
 
+const mediaOpenTimeout = 90 * time.Second
+
+// ResumeWait is the extra time a speaker may need to rebuild an evicted song.
+func (h *Handle) ResumeWait() time.Duration {
+	if h.it != nil && h.it.media != nil {
+		return mediaOpenTimeout
+	}
+	return 0
+}
+
 // A non-nil representation owns every request for this song, including
 // transcoding failures. Never fall through to the physical file or Remote.
 func (s *Server) representation(rel string) *media.Representation {

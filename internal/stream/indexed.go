@@ -97,7 +97,7 @@ func flacIndex(ctx context.Context, it *item) (head []byte, off, size int64, err
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	info, pos, err := flacStart(ctx, it, first, size)
+	info, pos, err := flacStart(ctx, it.peek, first, size)
 	if err != nil {
 		return nil, 0, 0, err
 	}

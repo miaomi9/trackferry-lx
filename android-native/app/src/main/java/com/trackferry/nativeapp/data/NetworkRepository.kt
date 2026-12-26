@@ -471,6 +471,7 @@ class NetworkRepository(
     // 写入前发出的目录请求不能在创建、改名或删除成功后把旧清单盖回来。
     private val playlistRevision = AtomicLong()
     private val playlistTracksCache = ConcurrentHashMap<String, List<Track>>()
+    private val stalePlaylists = ConcurrentHashMap.newKeySet<String>()
     private val playlistEntryRefMap = ConcurrentHashMap<String, String>()
     private val inflightLyrics = ConcurrentHashMap<String, Any>()
     private val inflightCharts = ConcurrentHashMap.newKeySet<String>()
@@ -484,9 +485,29 @@ class NetworkRepository(
         }
     }
 
+    private fun playlistKeys(ids: Collection<String>): Set<String> {
+        val keys = ids.filterTo(mutableSetOf()) { it.isNotBlank() }
+        if (keys.isEmpty()) return emptySet()
+        _library.value.playlists.forEach { list ->
+            if (list.id in keys && list.guid.isNotBlank()) keys += list.guid
+            if (list.guid in keys && list.id.isNotBlank()) keys += list.id
+        }
+        return keys
+    }
+
+    internal fun isPlaylistTracksStale(playlistId: String): Boolean =
+        playlistKeys(listOf(playlistId)).any { it in stalePlaylists }
+
+    internal fun clearPlaylistTracksStale(playlistId: String) {
+        stalePlaylists.removeAll(playlistKeys(listOf(playlistId)))
+    }
+
     /** 歌单曲目独立存入 playlistTracksCache，绝不污染全局 _library.tracks（防止在线曲/失效曲混入曲库统计与流重写）。 */
     fun cachePlaylistTracks(playlistId: String, tracks: List<Track>, totalCount: Int = tracks.size) {
+        val keys = playlistKeys(listOf(playlistId))
         playlistTracksCache[playlistId] = tracks
+        keys.forEach { if (it != playlistId) playlistTracksCache.remove(it) }
+        stalePlaylists.removeAll(keys)
         _library.update { snap ->
             snap.copy(
                 playlists = snap.playlists.map { pl ->
@@ -503,22 +524,15 @@ class NetworkRepository(
 
     fun getCachedPlaylistTracks(playlistId: String): List<Track> = playlistTracksCache[playlistId].orEmpty()
 
-    /** 快捷播放先读曲目缓存，再读目录里的编号。写入后两份都要失效，避免目录刷新沿用旧编号。 */
-    internal fun invalidatePlaylistTracks(ids: Set<String>, countDelta: Int = 0) {
-        if (ids.isEmpty()) return
+    /** 标记歌单曲目需向服务端重读：只清内存曲目缓存，不清空也不持久化空 trackIds，断网时可退回现有列表。 */
+    internal fun invalidatePlaylistTracks(ids: Set<String>) {
+        val keys = playlistKeys(ids)
+        if (keys.isEmpty()) return
         playlistRevision.incrementAndGet()
-        ids.forEach { playlistTracksCache.remove(it) }
-        _library.value.playlists.forEach { list ->
-            if (list.id in ids) playlistTracksCache.remove(list.guid)
-            if (list.guid in ids) playlistTracksCache.remove(list.id)
+        keys.forEach {
+            playlistTracksCache.remove(it)
+            stalePlaylists.add(it)
         }
-        _library.update { snapshot ->
-            snapshot.copy(playlists = snapshot.playlists.map { list ->
-                if (list.id !in ids && list.guid !in ids) list
-                else list.copy(trackIds = emptyList(), trackCount = (list.trackCount + countDelta).coerceAtLeast(0))
-            })
-        }
-        persistMirrorAsync()
     }
 
     fun streamRefForTrackId(trackId: String): String =
@@ -945,7 +959,7 @@ class NetworkRepository(
         }
         session.checkCurrent()
         invalidatePlaylistTracks(results.targets.filter {
-            it.status in setOf("changed", "queued", "unchanged") || it.added > 0 || it.queued > 0
+            it.status in setOf("changed", "queued") || it.added > 0 || it.queued > 0
         }.mapTo(mutableSetOf()) { it.id })
         scope.launch { if (session.current()) refreshPlaylists() }
         return results
@@ -1005,7 +1019,14 @@ class NetworkRepository(
                 invalidatePlaylistTracks(setOf(playlistId))
                 onWriteError("正在转存，入库后自动加入歌单")
             } else if (reply.getBoolean("changed")) {
-                invalidatePlaylistTracks(setOf(playlistId), countDelta = 1)
+                val keys = playlistKeys(listOf(playlistId))
+                if (track != null) {
+                    keys.forEach { key -> playlistTracksCache.computeIfPresent(key) { _, rows -> rows + track } }
+                    stalePlaylists.addAll(keys)
+                } else {
+                    invalidatePlaylistTracks(setOf(playlistId))
+                }
+                updatePlaylist(playlistId) { it.copy(trackIds = it.trackIds + trackId, trackCount = it.trackCount + 1) }
             }
             return
         }
@@ -1019,7 +1040,14 @@ class NetworkRepository(
             return
         }
         if (result.optInt("changed") > 0) {
-            invalidatePlaylistTracks(setOf(playlistId), countDelta = 1)
+            val keys = playlistKeys(listOf(playlistId))
+            if (track != null) {
+                keys.forEach { key -> playlistTracksCache.computeIfPresent(key) { _, rows -> rows + track } }
+                stalePlaylists.addAll(keys)
+            } else {
+                invalidatePlaylistTracks(setOf(playlistId))
+            }
+            updatePlaylist(playlistId) { it.copy(trackIds = it.trackIds + trackId, trackCount = it.trackCount + 1) }
         }
     }
 
@@ -1044,7 +1072,12 @@ class NetworkRepository(
         // 条目标识过期时歌还在，本地不能先删
         if (!changed) return false
         playlistEntryRefMap.remove("$playlistId|$trackId", ref)
-        invalidatePlaylistTracks(setOf(playlistId), countDelta = -1)
+        invalidatePlaylistTracks(setOf(playlistId))
+        updatePlaylist(playlistId) { playlist ->
+            val ids = playlist.trackIds.toMutableList()
+            val present = ids.remove(trackId)
+            playlist.copy(trackIds = ids, trackCount = if (present) (playlist.trackCount - 1).coerceAtLeast(0) else playlist.trackCount)
+        }
         return true
     }
 
@@ -1063,6 +1096,8 @@ class NetworkRepository(
         val playlist = ClientApiService.parsePlaylistObject(response).copy(updatedLabel = "刚刚创建")
         playlistTracksCache.remove(guid)
         playlistTracksCache.remove(playlist.id)
+        stalePlaylists.remove(guid)
+        stalePlaylists.remove(playlist.id)
         playlistRevision.incrementAndGet()
         _library.update { snap ->
             snap.copy(playlists = listOf(playlist) + snap.playlists.filterNot { it.id == playlist.id || it.guid == guid })
@@ -1082,7 +1117,10 @@ class NetworkRepository(
     override suspend fun deletePlaylist(playlistId: String) {
         ListSession().request("DELETE", "/api/lists/${encodePathSegment(playlistId)}")
         playlistRevision.incrementAndGet()
-        playlistTracksCache.remove(playlistId)
+        playlistKeys(listOf(playlistId)).forEach {
+            playlistTracksCache.remove(it)
+            stalePlaylists.remove(it)
+        }
         playlistEntryRefMap.keys.removeAll { it.startsWith("$playlistId|") }
         _library.update { snap ->
             snap.copy(playlists = snap.playlists.filterNot { it.id == playlistId || it.guid == playlistId })
@@ -1114,6 +1152,7 @@ class NetworkRepository(
         val id = list.optString("guid").ifBlank { list.optString("id") }
         if (id.isBlank()) return Result.failure(IllegalStateException("未收到歌单编号"))
         playlistTracksCache.remove(id)
+        stalePlaylists.remove(id)
         val created = NeteasePlaylist(
             id = id,
             name = list.optString("name", "网易云歌单"),
@@ -1159,6 +1198,7 @@ class NetworkRepository(
     override suspend fun unfollowNeteasePlaylist(id: String): Result<Unit> {
         confirmedWrite("DELETE", "/api/lists/${encodePathSegment(id)}", null).getOrElse { return Result.failure(it) }
         playlistTracksCache.remove(id)
+        stalePlaylists.remove(id)
         val rawKey = id.substringAfterLast(':')
         _library.update { current ->
             current.copy(
@@ -1191,7 +1231,13 @@ class NetworkRepository(
             trackCount = saved.optInt("trackCount", tracks.size),
         )
         playlistRevision.incrementAndGet()
-        if (tracks.isNotEmpty()) playlistTracksCache[savedId] = tracks else playlistTracksCache.remove(savedId)
+        if (tracks.isNotEmpty()) {
+            playlistTracksCache[savedId] = tracks
+            clearPlaylistTracksStale(savedId)
+        } else {
+            playlistTracksCache.remove(savedId)
+            stalePlaylists.add(savedId)
+        }
         _library.update { snap ->
             snap.copy(
                 playlists = listOf(playlist) + snap.playlists.filterNot { it.id == savedId || it.guid == savedId },
@@ -1270,6 +1316,7 @@ class NetworkRepository(
         chartsCache.clear()
         searchCache.clear()
         playlistTracksCache.clear()
+        stalePlaylists.clear()
         onlineFavorites.clear()
         playlistEntryRefMap.clear()
         inflightLyrics.clear()

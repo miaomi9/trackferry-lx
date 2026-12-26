@@ -3428,7 +3428,7 @@ internal inline fun <T> rollbackIfCurrent(current: T, submitted: T, rollback: ()
     if (current == submitted) rollback()
 }
 
-private data class SubsonicServerItem(
+internal data class SubsonicServerItem(
     val id: String,
     val name: String,
     val type: String,
@@ -3439,6 +3439,7 @@ private data class SubsonicServerItem(
     val keepMp3: Boolean = false,
     val castMp3: Boolean = false,
     val down: Boolean = false,
+    val info: JSONObject = JSONObject(),
 )
 
 /** 与网页一样，同一项保存成功才更新选中值。 */
@@ -3537,6 +3538,8 @@ private class SettingsExtraUiState {
     var hooksFailing by mutableStateOf(emptySet<String>())
     var push by mutableStateOf<SettingReport?>(null)
     var members by mutableStateOf<Int?>(null)
+    var storage by mutableStateOf<JSONObject?>(null)
+    var linkedLibraries by mutableStateOf<JSONObject?>(null)
     var storageUsed by mutableStateOf<Long?>(null)
     var storageFallback by mutableStateOf(false)
     val account = MyAccountState()
@@ -4163,13 +4166,6 @@ fun SettingsSubPage(
     val subsonicServers = remember(libraryScope) { mutableStateListOf<SubsonicServerItem>() }
     var subsonicMax by remember { mutableIntStateOf(8) }
     var showAddSubsonic by remember { mutableStateOf(false) }
-    var subDraftUrl by remember { mutableStateOf("") }
-    var subDraftUser by remember { mutableStateOf("") }
-    var subDraftPw by remember { mutableStateOf("") }
-    var subDraftName by remember { mutableStateOf("") }
-    var subProbePassed by remember(libraryScope) { mutableStateOf(false) }
-    var subProbeNote by remember(libraryScope) { mutableStateOf<Pair<Boolean, String>?>(null) }
-    var subDroppingId by remember { mutableStateOf<String?>(null) }
     var subNoteExpanded by remember { mutableStateOf(false) }
 
     // 转存（AcquireCard.tsx：默认值对齐 flat + lrc=true，路径 /data/downloads + cache）
@@ -5302,6 +5298,7 @@ fun SettingsSubPage(
                 AdminApiHelper.requestJson(app, "GET", "/api/library/servers").onSuccess { obj ->
                     val arr = obj.optJSONArray("libraries") ?: return@onSuccess
                     extraUi.servers = libraryServerViews(obj)
+                    extraUi.linkedLibraries = obj
                     for (i in 0 until arr.length()) {
                         val s = arr.optJSONObject(i) ?: continue
                         val kind = s.optString("kind")
@@ -5393,32 +5390,13 @@ fun SettingsSubPage(
             launch {
                 AdminApiHelper.requestJson(app, "GET", "/api/sources/subsonic").onSuccess { obj ->
                     obj.optInt("max", 8).takeIf { it > 0 }?.let { subsonicMax = it }
-                    val arr = obj.optJSONArray("servers") ?: return@onSuccess
-                    SourceCatalog.learnFromSubsonicJson(arr, whole = true)
-                    subsonicServers.clear()
-                    for (i in 0 until arr.length()) {
-                        val s = arr.optJSONObject(i) ?: continue
-                        val health = s.optJSONObject("health")
-                        subsonicServers.add(
-                            SubsonicServerItem(
-                                id = s.optString("id"),
-                                name = s.optString("name").ifBlank { "Subsonic 服务器" },
-                                type = s.optString("type", "subsonic"),
-                                url = s.optString("url"),
-                                user = s.optString("user"),
-                                enabled = health?.optBoolean("enabled", true) ?: s.optBoolean("enabled", true),
-                                keep = s.optBoolean("keep", false),
-                                keepMp3 = s.optBoolean("keep_mp3", false),
-                                castMp3 = s.optBoolean("cast_mp3", false),
-                                down = health != null && (sourceDown(health) || health.optBoolean("enabled", true) && health.optString("last_error").isNotBlank()),
-                            ),
-                        )
-                    }
+                    subsonicServers.replaceServers(obj)
                 }
             }
             launch { readAcquire() }
             launch {
                 AdminApiHelper.requestJson(app, "GET", "/api/storage").onSuccess { obj ->
+                    extraUi.storage = obj
                     if (obj.has("used_bytes")) extraUi.storageUsed = obj.optLong("used_bytes")
                     extraUi.storageFallback = obj.optJSONObject("songs")?.optString("fallback").orEmpty().isNotBlank()
                     val lim = obj.optInt("limit_mb", 0)
@@ -8106,249 +8084,16 @@ FolderSettingCard(
                     SubActionPill("添加服务器", accent = true, modifier = Modifier.fillMaxWidth()) { showAddSubsonic = true }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
-                        subsonicServers.forEachIndexed { idx, srv ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(palette.elevated.copy(alpha = 0.48f))
-                                    .padding(DesignTokens.Layout.dockBottomMarginDp),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    SourceBadgeIcon(
-                                        source = "subsonic-${srv.id}",
-                                        brand = srv.type.ifBlank { "subsonic" },
-                                        size = DesignTokens.Layout.controlSecondaryIconDp,
-                                    )
-                                    Spacer(Modifier.width(DesignTokens.Layout.playerCoverRadiusDp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(srv.name, color = palette.inkBright, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                        Text("${srv.url} · ${srv.user}", color = palette.ink3, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    TfSwitch(
-                                        checked = srv.enabled,
-                                        onCheckedChange = { on ->
-                                            val srcKey = "subsonic-${srv.id}"
-                                            extraUi.rowErrors.remove(srcKey)
-                                            setSourceEnabled(srcKey, on)
-                                            if (AdminApiHelper.isLive(app)) {
-                                                scope.launch {
-                                                    AdminApiHelper.requestJson(app, "PATCH", "/api/sources/$srcKey", JSONObject().put("enabled", on))
-                                                        .onSuccess { res ->
-                                                            SourceCatalog.learnFromSourcesJson(res.optJSONArray("sources"), whole = true)
-                                                            SourceCatalog.notifySourcesChanged(srcKey, on)
-                                                            extraUi.rowErrors.remove(srcKey)
-                                                        }
-                                                        .onFailure { err ->
-                                                            setSourceEnabled(srcKey, srv.enabled)
-                                                            extraUi.rowErrors[srcKey] = err.message?.takeIf { it.isNotBlank() } ?: "来源开关没有保存，请重试"
-                                                        }
-                                                }
-                                            } else {
-                                                SourceCatalog.notifySourcesChanged(srcKey, on)
-                                            }
-                                        },
-                                    )
-                                }
-                                SettingRowError(extraUi.rowErrors["subsonic-${srv.id}"])
-                                Spacer(Modifier.height(6.dp))
-                                SubToggleRow(
-                                    title = "听过的存到本机",
-                                    subtitle = if (srv.keep) "音箱放过约 20 秒整首存下" else "不存，每次都从服务器取",
-                                    checked = srv.keep,
-                                    onCheckedChange = { on ->
-                                        subsonicServers[idx] = srv.copy(keep = on)
-                                        if (AdminApiHelper.isLive(app)) {
-                                            scope.launch {
-                                                AdminApiHelper.requestJson(app, "PUT", "/api/sources/subsonic/${srv.id}/keep", JSONObject().put("keep", on))
-                                            }
-                                        }
-                                    },
-                                )
-                                if (srv.keep) {
-                                    SettingSegmentedRow(
-                                        title = "存成",
-                                        subtitle = "原文件更占地方；存不了的改存 MP3",
-                                        options = listOf("原文件", "MP3"),
-                                        selected = if (srv.keepMp3) "MP3" else "原文件",
-                                        onSelect = { sel ->
-                                            val mp3 = sel == "MP3"
-                                            subsonicServers[idx] = srv.copy(keepMp3 = mp3)
-                                            if (AdminApiHelper.isLive(app)) {
-                                                scope.launch {
-                                                    AdminApiHelper.requestJson(app, "PUT", "/api/sources/subsonic/${srv.id}/keep", JSONObject().put("mp3", mp3))
-                                                }
-                                            }
-                                        },
-                                    )
-                                }
-                                SettingSegmentedRow(
-                                    title = "投屏",
-                                    subtitle = "投到电视和投放设备时用原文件还是 MP3",
-                                    options = listOf("原文件", "MP3"),
-                                    selected = if (srv.castMp3) "MP3" else "原文件",
-                                    onSelect = { sel ->
-                                        val mp3 = sel == "MP3"
-                                        subsonicServers[idx] = srv.copy(castMp3 = mp3)
-                                        if (AdminApiHelper.isLive(app)) {
-                                            scope.launch {
-                                                AdminApiHelper.requestJson(app, "PUT", "/api/sources/subsonic/${srv.id}/keep", JSONObject().put("cast_mp3", mp3))
-                                            }
-                                        }
-                                    },
-                                )
-                                Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                                SubActionPill("移除") { subDroppingId = if (subDroppingId == srv.id) null else srv.id }
-                                if (subDroppingId == srv.id) {
-                                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                                    SettingConfirmBox(
-                                        text = "移除后不再问「${srv.name}」，保存的令牌或密码一并删掉。服务器上的歌不受影响；收藏和歌单里它的歌会显示为暂时放不了。",
-                                        confirmLabel = "移除",
-                                        onConfirm = {
-                                            val targetId = srv.id
-                                            if (!AdminApiHelper.isLive(app)) {
-                                                subsonicServers.removeAll { it.id == targetId }
-                                                subDroppingId = null
-                                            } else {
-                                                scope.launch {
-                                                    AdminApiHelper.requestJson(app, "DELETE", "/api/sources/subsonic/$targetId")
-                                                        .onSuccess {
-                                                            subsonicServers.removeAll { it.id == targetId }
-                                                            subDroppingId = null
-                                                        }
-                                                        .onFailure { err ->
-                                                            subProbeNote = false to (err.message ?: "移除失败，请稍后重试")
-                                                            subDroppingId = null
-                                                        }
-                                                }
-                                            }
-                                        },
-                                        onCancel = { subDroppingId = null },
-                                    )
-                                }
-                            }
-                        }
+                        MusicServerRows(app, subsonicServers, extraUi.storage, extraUi.linkedLibraries,
+                            goStorage = { openCard("storage") }, refreshStorage = { extraUi.storage = it })
                         if (!showAddSubsonic && subsonicServers.size < subsonicMax) {
-                            SubActionPill("+ 再加一台服务器") {
-                                showAddSubsonic = true
-                                subProbePassed = false
-                                subProbeNote = null
-                            }
+                            SubActionPill("再加一台服务器") { showAddSubsonic = true }
                         }
                     }
                 }
-
-                if (showAddSubsonic) {
-                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-                    SubAddressField(label = "地址", value = subDraftUrl, onValueChange = { subDraftUrl = it; subProbePassed = false; subProbeNote = null })
-                    Text("服务器网页的地址，带端口；反向代理有子路径的，子路径也写上", color = palette.ink3, fontSize = 11.5.sp)
-                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                    SubAddressField(label = "用户名", value = subDraftUser, onValueChange = { subDraftUser = it; subProbePassed = false; subProbeNote = null })
-                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                    SubPasswordField(label = "密码（必填）", value = subDraftPw, onValueChange = { subDraftPw = it; subProbePassed = false; subProbeNote = null })
-                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                    SubAddressField(label = "名字（可不填）", value = subDraftName, onValueChange = { subDraftName = it })
-                    subProbeNote?.let { (ok, msg) ->
-                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                        Text(msg, color = if (ok) palette.ok else palette.bad, fontSize = DesignTokens.TypeSize.micro)
-                    }
-                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                        SubActionPill("先探测") {
-                            if (subDraftUrl.isBlank() || subDraftUser.isBlank() || subDraftPw.isBlank()) {
-                                subProbeNote = false to "请填完整地址、用户名和密码"
-                                return@SubActionPill
-                            }
-                            if (!AdminApiHelper.isLive(app)) {
-                                subProbePassed = true
-                                subProbeNote = true to "探测通过（演示），可加入音源"
-                            } else {
-                                subProbeNote = true to "正在探测服务器…"
-                                scope.launch {
-                                    val body = JSONObject()
-                                        .put("url", subDraftUrl.trim())
-                                        .put("user", subDraftUser.trim())
-                                        .put("password", subDraftPw)
-                                    AdminApiHelper.requestJson(app, "POST", "/api/sources/subsonic/try", body)
-                                        .onSuccess { obj ->
-                                            val ok = obj.optBoolean("ok", false)
-                                            subProbePassed = ok
-                                            val sampleCount = obj.optJSONArray("samples")?.length() ?: 0
-                                            val errText = obj.optString("error")
-                                            val stepsArr = obj.optJSONArray("steps")
-                                            val lastDetail = if (stepsArr != null && stepsArr.length() > 0) {
-                                                stepsArr.optJSONObject(stepsArr.length() - 1)?.optString("detail").orEmpty()
-                                            } else ""
-                                            val msg = when {
-                                                ok && sampleCount > 0 -> "探测通过（试搜到 $sampleCount 首可播曲目），可以加入"
-                                                ok -> "探测通过，可以保存"
-                                                errText.isNotBlank() -> errText
-                                                lastDetail.isNotBlank() -> lastDetail
-                                                else -> "探测未通过"
-                                            }
-                                            subProbeNote = ok to msg
-                                        }
-                                        .onFailure { err ->
-                                            subProbePassed = false
-                                            subProbeNote = false to (err.message ?: "探测失败")
-                                        }
-                                }
-                            }
-                        }
-                        SubActionPill("加入音源", accent = true) {
-                            if (subDraftUrl.isBlank() || subDraftUser.isBlank() || subDraftPw.isBlank()) {
-                                subProbeNote = false to "请填完整地址、用户名和密码"
-                                return@SubActionPill
-                            }
-                            if (!subProbePassed) {
-                                subProbeNote = false to "请先点「先探测」确认连接通过后再加入"
-                                return@SubActionPill
-                            }
-                            if (!AdminApiHelper.isLive(app)) {
-                                subsonicServers.add(
-                                    SubsonicServerItem(
-                                        id = "sub_${System.currentTimeMillis()}",
-                                        name = subDraftName.trim().ifBlank { "Subsonic 服务器" },
-                                        type = "subsonic",
-                                        url = subDraftUrl.trim(),
-                                        user = subDraftUser.trim(),
-                                        enabled = true,
-                                    ),
-                                )
-                                subDraftUrl = ""; subDraftUser = ""; subDraftPw = ""; subDraftName = ""
-                                subProbePassed = false; subProbeNote = null; showAddSubsonic = false
-                            } else {
-                                scope.launch {
-                                    val body = JSONObject()
-                                        .put("url", subDraftUrl.trim())
-                                        .put("user", subDraftUser.trim())
-                                        .put("password", subDraftPw)
-                                        .put("name", subDraftName.trim())
-                                    AdminApiHelper.requestJson(app, "POST", "/api/sources/subsonic", body)
-                                        .onSuccess { res ->
-                                            val srv = res.optJSONObject("server") ?: res
-                                            subsonicServers.add(
-                                                SubsonicServerItem(
-                                                    id = srv.optString("id").ifBlank { "sub_${System.currentTimeMillis()}" },
-                                                    name = srv.optString("name").ifBlank { subDraftName.trim().ifBlank { "Subsonic 服务器" } },
-                                                    type = srv.optString("type", "subsonic"),
-                                                    url = srv.optString("url").ifBlank { subDraftUrl.trim() },
-                                                    user = srv.optString("user").ifBlank { subDraftUser.trim() },
-                                                    enabled = true,
-                                                    keep = srv.optBoolean("keep", false),
-                                                    keepMp3 = srv.optBoolean("keep_mp3", false),
-                                                    castMp3 = srv.optBoolean("cast_mp3", false),
-                                                ),
-                                            )
-                                            subDraftUrl = ""; subDraftUser = ""; subDraftPw = ""; subDraftName = ""
-                                            subProbePassed = false; subProbeNote = null; showAddSubsonic = false
-                                        }
-                                        .onFailure { err -> subProbeNote = false to (err.message ?: "保存服务器失败") }
-                                }
-                            }
-                        }
-                        SubActionPill("取消") { showAddSubsonic = false }
-                    }
+                if (showAddSubsonic) MusicServerSheet(app, null, { showAddSubsonic = false }) {
+                    subsonicServers.replaceServers(it)
+                    showAddSubsonic = false
                 }
 
                 SettingThinDivider()

@@ -557,7 +557,7 @@ internal fun LyricsPickerDialog(
     ) {
         GlassBottomSheet(
             visible = true,
-            title = "选择歌词来源",
+            title = "歌词来源",
             subtitle = "${track.title} · ${track.artist}",
             onDismiss = onDismiss,
         ) {
@@ -572,8 +572,9 @@ internal fun LyricsPickerDialog(
                         placeholder = "输入歌名或歌手重新匹配…",
                         modifier = Modifier.weight(1f),
                     )
+                    if (query.isNotEmpty()) PwaButton("清空", kind = PwaBtnKind.Quiet, small = true, onClick = { query = "" })
                     PwaButton(
-                        text = if (loading) "搜索中" else "重搜",
+                        text = if (loading) "搜索中" else "搜索",
                         kind = PwaBtnKind.Quiet,
                         small = true,
                         enabled = !loading && query.isNotBlank(),
@@ -601,7 +602,7 @@ internal fun LyricsPickerDialog(
                     }
                     if (shortTitle.isNotBlank() && query.trim() != shortTitle && !loading) {
                         PwaButton(
-                            text = "仅搜歌名",
+                            text = "仅搜「$shortTitle」",
                             kind = PwaBtnKind.Quiet,
                             small = true,
                             onClick = {
@@ -778,10 +779,12 @@ internal fun LyricsPickerDialog(
                     }
                 }
 
-                if (numericId != null && selectedId.isNotBlank() && selectedId != "auto") {
+                val manual = numericId != null && selectedId.isNotBlank() && selectedId != "auto"
+                Text(if (manual) "当前为手动指定歌词" else "当前为自动匹配模式", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                if (manual && numericId != null) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         PwaButton(
-                            text = if (savingId == "auto") "正在恢复…" else "恢复自动选择",
+                            text = if (savingId == "auto") "恢复中…" else "恢复自动匹配",
                             kind = PwaBtnKind.Quiet,
                             small = true,
                             enabled = savingId.isBlank(),

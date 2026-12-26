@@ -129,7 +129,7 @@ class LyricsAndHistoryRefreshTest {
             }
         }
         waitFor { shown("候选甲") }
-        rule.onNodeWithText("重搜").performClick()
+        rule.onNodeWithText("搜索").performClick()
         waitFor { shown("搜不到") }
         assertTrue(!shown("候选甲"))
     }

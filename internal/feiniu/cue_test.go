@@ -1,0 +1,130 @@
+package feiniu
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"trackferry/internal/media"
+	"trackferry/internal/stream"
+)
+
+func testCueCache(t *testing.T, f *converter, ms int64) (*CueCache, media.CueSource) {
+	c := &CueCache{Manager: f.serve(t), MP3: stream.NewMP3("unused", t.TempDir(), 1<<20)}
+	return c, media.CueSource{Scope: c.Scope(), Format: "flac", Rate: f.rate, DeclaredMS: ms}
+}
+
+func TestCueOnlyUsesVerifiedTranscode(t *testing.T) {
+	f := &converter{rate: 44100, pieces: []int{77, 76, 20}}
+	c, src := testCueCache(t, f, 4520)
+	m := c.Manager
+	ctx := t.Context()
+	if _, _, err := m.Songs(ctx, 1, 50); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := m.Lyrics(ctx, "g1"); err != nil || l != "single lyric" {
+		t.Fatal(l, err)
+	}
+	if _, err := m.Open(ctx, "g1", ""); !errors.Is(err, ErrCue) || m.Playable(ctx, "g1") {
+		t.Fatal(err)
+	}
+	if _, err := m.MP3(ctx, "g1", 128, 44100, io.Discard); !errors.Is(err, ErrCue) {
+		t.Fatal(err)
+	}
+	cue, n, r, err := c.Verify(ctx, "g1", src)
+	if err != nil || r.SampleRate != 44100 || n != int64(f.audio.Len()) || r.Duration.Milliseconds() != 4519 || cue.MissingMS != 0 {
+		t.Fatal(cue, n, r, err)
+	}
+	want := bytes.Clone(f.audio.Bytes())
+	path, ok := c.MP3.Cached(cueKey("g1", cue))
+	if !ok {
+		t.Fatal("missing verified file")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Go(func() {
+			h, err := c.Open(ctx, "g1", cue, n)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer h.Close()
+			b := make([]byte, n)
+			if _, err := h.ReadAt(b, 0); err != nil || !bytes.Equal(b, want) {
+				t.Error("not the same song", err)
+			}
+		})
+	}
+	wg.Wait()
+	if f.starts != 2 || f.originals != 0 {
+		t.Fatal(f.starts, f.originals)
+	}
+	c.MP3 = stream.NewMP3("", c.MP3.Where(), 1<<20)
+	h, err := c.Open(ctx, "g1", cue, n)
+	if err != nil || f.starts != 2 {
+		t.Fatal(err, f.starts)
+	}
+	h.Close()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	f.pieces = []int{77, 76, 21}
+	if _, err := c.Open(ctx, "g1", cue, n); !errors.Is(err, ErrCueChanged) {
+		t.Fatal(err)
+	}
+	if _, ok := c.MP3.Cached(cueKey("g1", cue)); ok {
+		t.Fatal("replaced audio under an old ETag")
+	}
+}
+
+func TestCueLengthAndFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		f    *converter
+		ms   int64
+		want error
+	}{
+		"zero":           {&converter{rate: 44100}, 0, ErrCueLength},
+		"past end":       {&converter{rate: 44100, startError: true}, 230000, ErrCueStart},
+		"short list":     {&converter{rate: 44100, pieces: []int{77, 77}}, 230000, ErrCueLength},
+		"missing middle": {&converter{rate: 48000, pieces: []int{80, 80, 40}, lost: map[int]bool{1: true}}, 4800, nil},
+		"long tail":      {&converter{rate: 48000, pieces: []int{80, 100}, lost: map[int]bool{1: true}}, 4320, nil},
+		"wrong rate":     {&converter{rate: 44100, pieces: []int{77, 40}, lost: map[int]bool{1: true}}, 3056, nil},
+		"disconnect":     {&converter{rate: 48000, pieces: []int{80, 40}, interrupted: true}, 2880, nil},
+		"html":           {&converter{rate: 44100, pieces: []int{77}, raw: []byte("<html>")}, 2011, nil},
+		"album":          {&converter{rate: 44100, pieces: []int{77}, raw: []byte("fLaC album")}, 2011, nil},
+		"low bitrate":    {&converter{rate: 44100, pieces: []int{77}, kbps: 128}, 2011, nil},
+		"bad frames":     {&converter{rate: 44100, pieces: []int{77, 40}, junk: true}, 3056, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, src := testCueCache(t, tc.f, tc.ms)
+			if _, _, _, err := c.Verify(t.Context(), "g1", src); err == nil || tc.want != nil && !errors.Is(err, tc.want) {
+				t.Fatal(err)
+			}
+			files, err := os.ReadDir(c.MP3.Where())
+			if err != nil || len(files) != 0 || tc.f.originals != 0 {
+				t.Fatal(files, err, tc.f.originals)
+			}
+		})
+	}
+}
+func TestCue48KLastSegment(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		f := &converter{rate: 48000, pieces: []int{80, 80, 40}, lost: map[int]bool{2: lost}}
+		c, src := testCueCache(t, f, 4800)
+		cue, n, r, err := c.Verify(t.Context(), "g1", src)
+		want := 4800 * time.Millisecond
+		if lost {
+			want -= 960 * time.Millisecond
+		}
+		if err != nil || r.Duration != want || cue.MissingMS != 4800-want.Milliseconds() || n != int64(f.audio.Len()) || !f.quit {
+			t.Fatal(cue, n, r, err)
+		}
+	}
+}

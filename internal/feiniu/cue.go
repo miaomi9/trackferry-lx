@@ -1,0 +1,118 @@
+package feiniu
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"sync"
+	"time"
+
+	"trackferry/internal/media"
+	"trackferry/internal/stream"
+)
+
+// CueCache uses the same single flight, atomic publish and space budget as
+// other conversions. Only the scanner creates a generation. Players can
+// rebuild it, but must never substitute different audio under the same ETag.
+type CueCache struct {
+	Manager *Manager
+	MP3     *stream.MP3
+	stale   sync.Map // cache generation -> definite mismatch on rebuild
+
+}
+
+func (c *CueCache) Scope() string {
+	s := c.Manager.Status()
+	if !s.Linked {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(s.Base+"\x00"+s.User)))
+}
+
+func (c *CueCache) Verify(ctx context.Context, guid string, src media.CueSource) (*media.Cue, int64, CueResult, error) {
+	cue := &media.Cue{Source: src, CacheID: rand.Text()}
+	var result CueResult
+	var size int64
+	_, err := c.MP3.Make(ctx, cueKey(guid, cue), func(job context.Context, tmp string) error {
+		var err error
+		result, size, cue.Version, err = c.write(job, tmp, guid, src)
+		cue.MissingMS = result.MissingTail.Round(time.Millisecond).Milliseconds()
+		return err
+	}, nil)
+	if err != nil {
+		return nil, 0, CueResult{}, err
+	}
+	return cue, size, result, nil
+}
+
+func cueKey(guid string, cue *media.Cue) string {
+	return "cue:mp3-320:" + cue.Source.Scope + ":" + guid + ":" + cue.CacheID
+}
+
+func (c *CueCache) write(ctx context.Context, tmp, guid string, src media.CueSource) (CueResult, int64, string, error) {
+	if src.Scope == "" || src.Scope != c.Scope() {
+		return CueResult{}, 0, "", ErrNotLinked
+	}
+	f, err := os.Create(tmp)
+	if err != nil {
+		return CueResult{}, 0, "", err
+	}
+	hash := sha256.New()
+	result, err := c.Manager.CueMP3(ctx, guid, src.Rate, time.Duration(src.DeclaredMS)*time.Millisecond, io.MultiWriter(f, hash))
+	size, seekErr := f.Seek(0, io.SeekCurrent)
+	if closeErr := f.Close(); err == nil {
+		err = errors.Join(seekErr, closeErr)
+	}
+	if err == nil && src.Scope != c.Scope() {
+		err = ErrNotLinked
+	}
+	return result, size, fmt.Sprintf("%x", hash.Sum(nil)), err
+}
+
+var ErrCueChanged = errors.New("飞牛分轨内容已变化，请重新同步曲库")
+
+func (c *CueCache) NeedsCheck(cue *media.Cue) bool {
+	_, ok := c.stale.Load(cue.CacheID)
+	return ok
+}
+
+func (c *CueCache) Open(ctx context.Context, guid string, cue *media.Cue, size int64) (media.Reader, error) {
+	if cue.Source.Scope != c.Scope() || !c.Manager.Ready() {
+		return nil, ErrNotLinked
+	}
+	if c.NeedsCheck(cue) {
+		return nil, ErrCueChanged
+	}
+	key := cueKey(guid, cue)
+	path, err := c.MP3.Make(ctx, key, func(job context.Context, tmp string) error {
+		_, n, version, err := c.write(job, tmp, guid, cue.Source)
+		if err == nil && (n != size || version != cue.Version) {
+			err = ErrCueChanged
+		}
+		if errors.Is(err, ErrCueChanged) || errors.Is(err, ErrCueLength) || errors.Is(err, ErrCueStart) {
+			c.stale.Store(cue.CacheID, true)
+		}
+		return err
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil || info.Size() != size {
+		f.Close()
+		if err != nil {
+			return nil, err
+		}
+		os.Remove(path)
+		return nil, io.ErrUnexpectedEOF
+	}
+	return f, nil
+}

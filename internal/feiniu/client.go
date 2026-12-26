@@ -327,7 +327,7 @@ func (c *client) media(ctx context.Context, hc *http.Client, path string, q url.
 		if resp.StatusCode == http.StatusUnauthorized {
 			return nil, ErrAuth
 		}
-		return nil, fmt.Errorf("飞牛音乐返回 HTTP %d", resp.StatusCode)
+		return nil, &HTTPError{Status: resp.StatusCode}
 	}
 	return resp, nil
 }

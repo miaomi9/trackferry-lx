@@ -40,11 +40,16 @@ type converter struct {
 	junk   bool
 	kbps   int // the rate it converts to; 0: the one asked for
 
-	mu      sync.Mutex
-	asked   []string
-	quit    bool
-	started map[string]any
-	audio   bytes.Buffer
+	startError  bool
+	interrupted bool
+	raw         []byte
+	mu          sync.Mutex
+	starts      int
+	originals   int
+	asked       []string
+	quit        bool
+	started     map[string]any
+	audio       bytes.Buffer
 }
 
 func (f *converter) serve(t *testing.T) *Manager {
@@ -56,9 +61,26 @@ func (f *converter) serve(t *testing.T) *Manager {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /music/api/v1/track/transcode", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
+		f.starts++
 		json.NewDecoder(r.Body).Decode(&f.started)
 		f.mu.Unlock()
+		if f.startError {
+			json.NewEncoder(w).Encode(map[string]any{"code": 8192})
+			return
+		}
 		reply(w, map[string]any{"status": "success", "url": "/music/api/v1/track/hls/g1/preset.m3u8", "hlsTime": 2})
+	})
+	mux.HandleFunc("GET /music/api/v1/track/stream", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.originals++
+		f.mu.Unlock()
+		w.Write([]byte("fLaC whole album"))
+	})
+	mux.HandleFunc("GET /music/api/v1/lyric/list", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, map[string]any{"list": []map[string]string{{"content": "single lyric"}}})
+	})
+	mux.HandleFunc("GET /music/api/v1/track/list", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, map[string]any{"list": []Song{{GUID: "g1", Cue: true}}, "total": 1})
 	})
 	mux.HandleFunc("POST /music/api/v1/track/transcode/quit", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -85,6 +107,15 @@ func (f *converter) serve(t *testing.T) *Manager {
 		}
 		var i int
 		fmt.Sscanf(name, "%05d.m4s", &i)
+		if f.interrupted && i == 1 {
+			w.Header().Set("Content-Length", "8000")
+			w.Write([]byte("short"))
+			return
+		}
+		if f.raw != nil {
+			w.Write(f.raw)
+			return
+		}
 		if f.hang[i] {
 			<-r.Context().Done()
 			return
@@ -116,7 +147,7 @@ func (f *converter) serve(t *testing.T) *Manager {
 	})
 	s := httptest.NewTLSServer(mux)
 	t.Cleanup(s.Close)
-	return &Manager{cl: newClient(s.URL, "tok", "")}
+	return &Manager{cl: newClient(s.URL, "tok", ""), ses: &Session{Base: s.URL}, lyrics: make(map[string]string)}
 }
 
 func TestTranscodedPiecesBecomeOneMP3(t *testing.T) {

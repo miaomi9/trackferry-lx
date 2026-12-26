@@ -324,6 +324,9 @@ class PlaybackController(
         })
     }
 
+    private val editingTv = kotlinx.coroutines.flow.MutableStateFlow<Pair<String, Int>?>(null)
+    internal val tvQueueEdit: kotlinx.coroutines.flow.StateFlow<Pair<String, Int>?> = editingTv
+
     private fun editTvQueue(action: String, index: Int) {
         val network = activeNetworkRepository() ?: return
         val snapshot = tvSnapshot
@@ -331,10 +334,16 @@ class PlaybackController(
             store.setErrorMessage("正在等待电视同步队列")
             return
         }
+        if (!editingTv.compareAndSet(null, snapshot.device to index)) return
         scope.launch {
-            network.tvQueueCommand(snapshot, action, index)
-                .onFailure { store.setErrorMessage(it.message ?: "电视队列修改失败") }
-            refreshTv(network, snapshot.device)
+            try {
+                val failure = network.tvQueueCommand(snapshot, action, index).exceptionOrNull()
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                refreshTv(network, snapshot.device)
+                if (failure != null && store.state.value.outputTargetId == snapshot.device) {
+                    store.setErrorMessage(failure.message ?: "电视队列修改失败")
+                }
+            } finally { editingTv.value = null }
         }
     }
 
@@ -860,6 +869,34 @@ class PlaybackController(
         return next
     }
 
+    /** 记录卡片的重放必须等到播放确认。远端点歌由调用方直接发给指定设备。 */
+    internal suspend fun replayLocal(track: Track) {
+        check(store.state.value.outputTargetId == "local") { "请先将播放设备切回本机" }
+        playTrack(track)
+        awaitLocalTrack(track.id, playing = true)
+    }
+
+    private suspend fun awaitLocalTrack(id: String, playing: Boolean) {
+        val loading = loadJob ?: error("播放失败")
+        val ready = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+            loading.join()
+            while (loadJob === loading && !loading.isCancelled && store.state.value.outputTargetId == "local" &&
+                store.state.value.currentTrack?.id == id) {
+                val local = player ?: break
+                if (local.playerError != null || local.currentMediaItem?.mediaId != id) break
+                if (local.playbackState == Player.STATE_READY && (!playing || local.isPlaying)) return@withTimeoutOrNull true
+                if (local.playbackState == Player.STATE_IDLE || local.playbackState == Player.STATE_ENDED) break
+                delay(40L)
+            }
+            false
+        }
+        if (ready != true) {
+            val problem = store.state.value.notice?.takeIf { it.failed }
+            if (problem != null) store.dismissNotice(problem)
+            error(problem?.text ?: "本机未能播放这首歌")
+        }
+    }
+
     fun playTrack(track: Track, startFromMs: Long = 0L) {
         playRequest++
         activePlaylistId = null
@@ -1365,6 +1402,9 @@ class PlaybackController(
                 player?.pause()
                 seekTo(0L)
                 store.reconcileClock(0L, isPlaying = false)
+                // 暂停和归零可能在同一帧，状态订阅方未必能看到中间的 seek。
+                // 此后没有播放中的定期保存，按已归零的时钟再存一次。
+                listening.save()
                 pushWidgetState(force = true)
             } else {
                 selectQueueIndex(nextIdx)

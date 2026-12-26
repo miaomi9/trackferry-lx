@@ -280,15 +280,16 @@ fun TrackFerryRoot(
     var linkXiaomi by remember { mutableStateOf(false) }
     var hideVoiceHint by remember { mutableStateOf(app.preferences.loadHideVoiceHint()) }
     var moreVisits by remember { mutableIntStateOf(0) }
+    val sheetStack = remember { mutableStateListOf<SheetRoute>() }
+    val hasHistory = SheetRoute.History in sheetStack
     val voice = rememberVoiceStatus(
         app = app,
         allowed = isForeground && currentMe.canSettings && !listen,
-        home = activeTab == RootTab.Home,
+        home = activeTab == RootTab.Home || hasHistory,
         visit = activeTab to moreVisits,
     )
     val liveSnapshot by app.networkRepository.liveState.collectAsState()
     val openExperience by app.openExperienceSheet.collectAsState()
-    val sheetStack = remember { mutableStateListOf<SheetRoute>() }
     var lastRenderedRoute by remember { mutableStateOf<SheetRoute?>(null) }
     var stackTransitionDirection by remember { mutableIntStateOf(1) }
     val scope = rememberCoroutineScope()
@@ -312,6 +313,7 @@ fun TrackFerryRoot(
     }
 
     val currentSheetRoute = sheetStack.lastOrNull()
+    val historyState = remember(hasHistory) { HistoryState() }
     LaunchedEffect(openExperience) {
         if (openExperience && currentMe.userId > 0) {
             if (currentMe.canChangeMode || currentMe.experienceMode == "legacy") {
@@ -673,7 +675,7 @@ fun TrackFerryRoot(
                                     onOpenHistorySheet = { openRootSheet(SheetRoute.History) },
                                     onOpenFlowPage = {
                                         app.haptics.lightTick()
-                                        flowPick = null
+                                        flowPick = liveSnapshot.onDeck(activeOutput.id)?.flowKey()
                                         flowPickKey += 1
                                         pendingMoreSubPage = MoreSubPage.Flow
                                         activeTab = RootTab.More
@@ -712,6 +714,10 @@ fun TrackFerryRoot(
                                         }
                                     },
                                     onOpenSearch = { activeTab = RootTab.Search },
+                                    onOpenSay = {
+                                        pendingMoreSubPage = MoreSubPage.Say
+                                        activeTab = RootTab.More
+                                    },
                                     onOpenSearchQuery = { q ->
                                         if (q.isNotBlank()) pendingSearchQuery = q
                                         activeTab = RootTab.Search
@@ -1301,6 +1307,9 @@ fun TrackFerryRoot(
                                 is SheetRoute.History -> if (listen) ListeningHistory(app, close = ::popSheet,
                                     library = { clearSheets(); pendingLibraryRoute = LibraryRoute.Root; activeTab = RootTab.Library }) else HistorySheetContent(
                                     history = playHistory,
+                                    state = historyState,
+                                    targets = outputs,
+                                    voice = voice,
                                     liveSnapshot = liveSnapshot,
                                     onSelectEntry = { entry ->
                                         app.haptics.lightTick()
@@ -1310,39 +1319,22 @@ fun TrackFerryRoot(
 
                                 is SheetRoute.RecordDetail -> RecordDetailSheetContent(
                                     entry = route.entry,
-                                    activeOutputName = activeOutput.name,
-                                    onReplay = { entry ->
+                                    targets = outputs,
+                                    playback = playback,
+                                    liveSnapshot = liveSnapshot,
+                                    onReplay = { entry, target ->
                                         app.haptics.mediumClick()
-                                        scope.launch {
-                                            val existing = withContext(Dispatchers.IO) { app.repository.getTrack(entry.trackId) }
-                                            val replayTrack = existing ?: if (entry.onlineKey.isNotBlank() || entry.trackId.startsWith("online:")) {
-                                                val cleanKey = entry.onlineKey.ifBlank { entry.trackId.removePrefix("online:") }
-                                                val baseUrl = app.activeBaseUrl()
-                                                val streamUrl = if (baseUrl.isNotBlank()) {
-                                                    app.apiService.streamUrl(baseUrl, "online:$cleanKey", playback.qualityTier.key, entry.title, entry.artist)
-                                                } else null
-                                                Track(
-                                                    id = "online:$cleanKey",
-                                                    title = entry.title,
-                                                    artist = entry.artist,
-                                                    artistId = "",
-                                                    album = entry.album,
-                                                    albumId = "",
-                                                    durationMs = 180_000L,
-                                                    coverUrl = entry.coverUrl,
-                                                    artwork = entry.artwork,
-                                                    streamUrl = streamUrl,
-                                                    sourcePlatform = entry.sourceLabel,
-                                                    sourceKey = cleanKey.substringBefore(':', "online"),
-                                                )
-                                            } else null
-                                            if (replayTrack != null) app.playbackController.playTrack(replayTrack)
+                                        val track = withContext(Dispatchers.IO) { app.repository.getTrack(entry.trackId) }
+                                            ?: entry.replayTrack()
+                                        if (target.kind == OutputKind.Local) {
+                                            app.playbackController.replayLocal(track)
+                                        } else {
+                                            check(!app.switchingRepository.isSandboxMode()) { "无法连接到播放设备" }
+                                            check(app.networkRepository.handoffToRemote(target, listOf(track), 0, 0L, drift = true)
+                                                .getOrThrow()) { "播放设备没有确认" }
+                                            app.playbackStore.showSuccess("已送往 ${target.name}")
                                         }
-                                        clearSheets()
-                                    },
-                                    onChangeOutput = {
-                                        app.haptics.lightTick()
-                                        pushSheet(if (currentMe.isLocalPlayer) SheetRoute.Queue else SheetRoute.Output)
+                                        if (sheetStack.lastOrNull() == route) clearSheets()
                                     },
                                     onOpenFlow = if (!listen && currentMe.canSettings) { entry ->
                                         app.haptics.lightTick()

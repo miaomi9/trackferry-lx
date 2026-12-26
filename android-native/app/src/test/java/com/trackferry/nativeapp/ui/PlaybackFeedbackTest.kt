@@ -5,6 +5,9 @@ import com.trackferry.nativeapp.model.ArtworkPalette
 import com.trackferry.nativeapp.model.PlaybackNotice
 import com.trackferry.nativeapp.model.PlaybackSnapshot
 import com.trackferry.nativeapp.model.Track
+import com.trackferry.nativeapp.model.OutputKind
+import com.trackferry.nativeapp.model.OutputTarget
+import com.trackferry.nativeapp.network.LiveFlow
 import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,5 +35,37 @@ class PlaybackFeedbackTest {
     @Test(expected = CancellationException::class)
     fun cancellationIsNeverShownAsAnError() {
         playbackResult { throw CancellationException() }
+    }
+
+    @Test fun historyReadsAheadEvenWhenTheFilterOnlyMatchesOnePage() {
+        assertTrue(historyNeedsMore(0, 0, true))
+        assertTrue(historyNeedsMore(12, 0, true))
+        assertFalse(historyNeedsMore(13, 0, true))
+        assertTrue(historyNeedsMore(13, 1, true))
+        assertFalse(historyNeedsMore(0, 0, false))
+    }
+
+    @Test fun recordPrefersTheOriginalOnlineSpeakerById() {
+        val local = OutputTarget("local", "本机", "", OutputKind.Local)
+        val first = OutputTarget("first", "音箱", "", OutputKind.XiaoAi)
+        val second = first.copy(id = "second")
+        val targets = listOf(local, first, second, second.copy(id = "off", isOnline = false))
+        assertEquals("second", replayTargetId(targets, "second", "first"))
+        assertEquals("first", replayTargetId(targets, "off", "first"))
+        assertEquals("local", replayTargetId(targets, "off", "gone"))
+    }
+
+    @Test fun flowUsesTheCommandOrRunInsteadOfTheLiveEventNumber() {
+        val event = LiveFlow(id = 7, commandId = 15, runId = 31)
+        assertEquals("c15", event.flowKey())
+        assertEquals("r31", event.copy(commandId = 0).flowKey())
+        assertEquals("f7", event.copy(commandId = 0, runId = 0).flowKey())
+    }
+
+    @Test fun queryPreparationOnlyForOnlineSongs() {
+        assertEquals("", song.prepKey())
+        assertEquals("", song.copy(sourceKey = "emby").prepKey())
+        assertEquals("netease:1", song.copy(sourceKey = "netease").prepKey())
+        assertEquals("kuwo:2", song.copy(id = "online:kuwo:2").prepKey())
     }
 }

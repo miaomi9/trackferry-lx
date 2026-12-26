@@ -44,6 +44,8 @@ data class LiveFlow(
     val durationMs: Long = 0L,
     val source: String = "",
     val origin: String = "",
+    val commandId: Long = 0L,
+    val seek: Boolean? = null,
 )
 
 data class LivePulse(
@@ -277,6 +279,8 @@ class LiveEventClient(
             } else null
             return LiveFlow(
                 id = obj.optLong("id", 0L),
+                commandId = obj.optLong("command_id"),
+                seek = player?.takeIf { it.has("seek") }?.optBoolean("seek"),
                 kind = obj.optString("kind"),
                 deviceId = obj.optString("device_id"),
                 deviceName = obj.optString("device"),

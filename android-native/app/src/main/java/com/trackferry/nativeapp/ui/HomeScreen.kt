@@ -235,6 +235,7 @@ fun HomeScreen(
     onCommitScrub: (Long) -> Unit,
     onSeekToLyric: (Long) -> Unit,
     onOpenSearch: () -> Unit = {},
+    onOpenSay: () -> Unit = {},
     onOpenSearchQuery: (String) -> Unit = { onOpenSearch() },
     onOpenLibrary: () -> Unit = {},
     onOpenLibraryRoute: (LibraryRoute) -> Unit = { onOpenLibrary() },
@@ -771,12 +772,12 @@ fun HomeScreen(
                                     modifier = Modifier.clickable(onClick = if (available) onOpenLibrary else onOpenSearch).padding(DesignTokens.Layout.spaceMdDp))
                             }
                         } else Text(
-                            text = "去找歌",
+                            text = if (activeOutput.kind == OutputKind.XiaoAi) "看看都能怎么说" else "去找歌",
                             color = palette.ink2,
                             fontSize = DesignTokens.TypeSize.bodyLarge,
                             textDecoration = TextDecoration.Underline,
                             modifier = Modifier
-                                .clickable(role = Role.Button, onClick = onOpenSearch)
+                                .clickable(role = Role.Button, onClick = if (activeOutput.kind == OutputKind.XiaoAi) onOpenSay else onOpenSearch)
                                 .padding(vertical = DesignTokens.Layout.dockCapsulePaddingDp),
                         )
                     }
@@ -850,12 +851,12 @@ fun HomeScreen(
                                 modifier = Modifier.clickable(onClick = if (available) onOpenLibrary else onOpenSearch).padding(DesignTokens.Layout.spaceMdDp))
                         }
                     } else Text(
-                        text = "去找歌",
+                        text = if (activeOutput.kind == OutputKind.XiaoAi) "看看都能怎么说" else "去找歌",
                         color = palette.ink2,
                         fontSize = DesignTokens.TypeSize.bodyLarge,
                         textDecoration = TextDecoration.Underline,
                         modifier = Modifier
-                            .clickable(role = Role.Button, onClick = onOpenSearch)
+                            .clickable(role = Role.Button, onClick = if (activeOutput.kind == OutputKind.XiaoAi) onOpenSay else onOpenSearch)
                             .padding(vertical = DesignTokens.Layout.dockCapsulePaddingDp),
                     )
                 }

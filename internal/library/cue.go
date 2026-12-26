@@ -87,6 +87,10 @@ type cueCheck struct {
 // Never hold a scan, index or database lock while waiting for the NAS.
 // Publish the first result promptly, then batch index rebuilds for large libraries.
 func (l *Library) verifyCues(ctx context.Context, b *cueBatch) error {
+	if len(b.tracks) == 0 {
+		b.pending = nil
+		return nil
+	}
 	// Reuse only the measured audio. IDs, titles and other metadata come
 	// from the new listing. Transient failures always get a fresh attempt.
 	prior := make(map[string]cueCheck, len(b.pending))
@@ -96,8 +100,33 @@ func (l *Library) verifyCues(ctx context.Context, b *cueBatch) error {
 		}
 	}
 	b.pending = nil
+	todo := make([]store.TrackRow, 0, len(b.tracks))
+	for _, t := range b.tracks {
+		if old, ok := prior[t.GUID]; ok && cueFingerprint(old.track) == cueFingerprint(t) {
+			t.Cue, t.Size, t.DurationMS, t.SampleRate = old.track.Cue, old.track.Size, old.track.DurationMS, old.track.SampleRate
+			b.pending = append(b.pending, cueCheck{t, old.why})
+		} else {
+			todo = append(todo, t)
+		}
+	}
 	var last time.Time
-	for i, t := range b.tracks {
+	// 先发布上一轮已验过、可直接复用的结果，不排在慢的或会失败的歌后面。
+	if len(b.pending) > 0 {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if l.CueCache.Scope() != b.tracks[0].Cue.Source.Scope {
+			return feiniu.ErrNotLinked
+		}
+		if err := l.publishCues(ctx, b); err != nil {
+			return err
+		}
+		if len(b.pending) > 0 { // superseded while waiting for the scan lock
+			return nil
+		}
+		last = time.Now()
+	}
+	for i, t := range todo {
 		if ctx.Err() != nil || l.cueGeneration.Load() != b.generation {
 			return ctx.Err()
 		}
@@ -105,26 +134,21 @@ func (l *Library) verifyCues(ctx context.Context, b *cueBatch) error {
 			return feiniu.ErrNotLinked
 		}
 		why := ""
-		if old, ok := prior[t.GUID]; ok && cueFingerprint(old.track) == cueFingerprint(t) {
-			why = old.why
-			t.Cue, t.Size, t.DurationMS, t.SampleRate = old.track.Cue, old.track.Size, old.track.DurationMS, old.track.SampleRate
-		} else {
-			cue, size, got, err := l.CueCache.Verify(ctx, t.GUID, t.Cue.Source)
-			switch {
-			case ctx.Err() != nil:
-				return ctx.Err()
-			case errors.Is(err, feiniu.ErrCueStart):
-				why = cueBadStart
-			case errors.Is(err, feiniu.ErrCueLength):
-				why = cueBadLength
-			case err != nil:
-				why = cueUnavailable
-			default:
-				t.Cue, t.Size, t.DurationMS, t.SampleRate = cue, size, got.Duration.Round(time.Millisecond).Milliseconds(), got.SampleRate
-			}
+		cue, size, got, err := l.CueCache.Verify(ctx, t.GUID, t.Cue.Source)
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case errors.Is(err, feiniu.ErrCueStart):
+			why = cueBadStart
+		case errors.Is(err, feiniu.ErrCueLength):
+			why = cueBadLength
+		case err != nil:
+			why = cueUnavailable
+		default:
+			t.Cue, t.Size, t.DurationMS, t.SampleRate = cue, size, got.Duration.Round(time.Millisecond).Milliseconds(), got.SampleRate
 		}
 		b.pending = append(b.pending, cueCheck{t, why})
-		if i == 0 || i == len(b.tracks)-1 || len(b.pending) >= 256 || time.Since(last) >= 5*time.Minute {
+		if i == 0 || i == len(todo)-1 || len(b.pending) >= 256 || time.Since(last) >= 5*time.Minute {
 			if err := l.publishCues(ctx, b); err != nil {
 				return err
 			}
@@ -227,6 +251,9 @@ func (l *Library) cueAt(rel string) (store.TrackRow, bool) {
 	}
 	t := x.rows[i]
 	if t.Path == rel {
+		if orig, ok := x.stored[i]; ok {
+			t.Title, t.Artist = orig.Title, orig.Artist
+		}
 		return t, t.Cue != nil
 	}
 	for _, other := range x.twins[t.ID] {

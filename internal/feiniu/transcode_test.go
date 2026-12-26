@@ -40,19 +40,20 @@ type converter struct {
 	junk   bool
 	kbps   int // the rate it converts to; 0: the one asked for
 
-	startError  bool
-	interrupted bool
-	stallBody   bool
-	pause       chan struct{}
-	resume      chan struct{}
-	raw         []byte
-	mu          sync.Mutex
-	starts      int
-	originals   int
-	asked       []string
-	quit        bool
-	started     map[string]any
-	audio       bytes.Buffer
+	startError   bool
+	interrupted  bool
+	stallBody    bool
+	pause        chan struct{}
+	resume       chan struct{}
+	raw          []byte
+	mu           sync.Mutex
+	starts       int
+	startedGUIDs []string
+	originals    int
+	asked        []string
+	quit         bool
+	started      map[string]any
+	audio        bytes.Buffer
 }
 
 func (f *converter) serve(t *testing.T) *Manager {
@@ -65,7 +66,11 @@ func (f *converter) serve(t *testing.T) *Manager {
 	mux.HandleFunc("POST /music/api/v1/track/transcode", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.starts++
+		f.started = nil
 		json.NewDecoder(r.Body).Decode(&f.started)
+		if g, _ := f.started["guid"].(string); g != "" {
+			f.startedGUIDs = append(f.startedGUIDs, g)
+		}
 		f.mu.Unlock()
 		if f.startError {
 			json.NewEncoder(w).Encode(map[string]any{"code": 8192})

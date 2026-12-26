@@ -62,14 +62,19 @@ type MP3 struct {
 
 	mu      sync.Mutex
 	moved   atomic.Pointer[string]
+	tmpSeq  atomic.Uint64
 	running map[string]*conversion
 	slot    chan struct{} // one ffmpeg at a time: a small NAS is not to be swamped
 }
 
 type conversion struct {
-	done chan struct{}
-	path string
-	err  error
+	done      chan struct{}
+	path      string
+	err       error
+	waiters   int
+	started   bool
+	abandoned bool
+	cancel    context.CancelFunc // 非 nil 表示尚未开始且无人等待时可撤销排队
 }
 
 // NewMP3 prepares the converter; dir is created when needed.
@@ -230,7 +235,9 @@ func (m *MP3) Make(ctx context.Context, key string, fill func(ctx context.Contex
 		go func() {
 			c.path, c.err = m.make(key, fill)
 			m.mu.Lock()
-			delete(m.running, key)
+			if m.running[key] == c {
+				delete(m.running, key)
+			}
 			m.mu.Unlock()
 			close(c.done)
 		}()
@@ -246,18 +253,82 @@ func (m *MP3) Make(ctx context.Context, key string, fill func(ctx context.Contex
 	}
 }
 
+// MakeQueued 同 Make，但在任务调用 start() 拿到执行槽位前若已无任何等待者，会立即取消其 ctx
+// 并移出排队，避免切歌残留任务阻塞后续播放；一旦 start() 返回 true，即使无人等待仍照旧完成并缓存。
+func (m *MP3) MakeQueued(ctx context.Context, key string, fill func(ctx context.Context, start func() bool, tmp string) error) (string, error) {
+	if p, ok := m.Cached(key); ok {
+		return p, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	m.mu.Lock()
+	c, ok := m.running[key]
+	if !ok {
+		jobCtx, jobCancel := context.WithTimeout(context.Background(), m.Limit)
+		waitCtx, waitCancel := context.WithCancel(jobCtx)
+		c = &conversion{done: make(chan struct{}), waiters: 1, cancel: waitCancel}
+		m.running[key] = c
+		start := func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if c.abandoned {
+				return false
+			}
+			c.started = true
+			return true
+		}
+		go func() {
+			defer jobCancel()
+			defer waitCancel()
+			c.path, c.err = m.makeWithContext(waitCtx, key, func(tctx context.Context, tmp string) error {
+				return fill(tctx, start, tmp)
+			})
+			m.mu.Lock()
+			if m.running[key] == c {
+				delete(m.running, key)
+			}
+			m.mu.Unlock()
+			close(c.done)
+		}()
+	} else {
+		c.waiters++
+	}
+	m.mu.Unlock()
+	select {
+	case <-c.done:
+		return c.path, c.err
+	case <-ctx.Done():
+		m.mu.Lock()
+		c.waiters--
+		if c.waiters == 0 && !c.started && c.cancel != nil {
+			c.abandoned = true
+			if m.running[key] == c {
+				delete(m.running, key)
+			}
+			c.cancel()
+		}
+		m.mu.Unlock()
+		return "", ctx.Err()
+	}
+}
+
 func (m *MP3) make(key string, fill func(ctx context.Context, tmp string) error) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), m.Limit)
 	defer cancel()
+	return m.makeWithContext(ctx, key, fill)
+}
+
+func (m *MP3) makeWithContext(ctx context.Context, key string, fill func(ctx context.Context, tmp string) error) (string, error) {
 	if err := os.MkdirAll(m.Where(), 0o755); err != nil {
 		return "", err
 	}
 	out := m.pathOf(key)
-	tmp := out + ".part"
+	tmp := fmt.Sprintf("%s.%d.part", out, m.tmpSeq.Add(1))
 	os.Remove(tmp)
 	if err := fill(ctx, tmp); err != nil {
 		os.Remove(tmp)
-		if ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return "", fmt.Errorf("转码超过 %d 秒", int(m.Limit.Seconds()))
 		}
 		return "", err

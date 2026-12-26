@@ -210,3 +210,62 @@ func TestCueRescanWhileBatchPending(t *testing.T) {
 		t.Fatal(row, l.Size(), cache.verified)
 	}
 }
+
+// 7. 上一轮已验过、可直接复用的结果应先发布，不要排在慢的、会失败的歌后面反复错过。
+func TestCueVerifyPublishesReusablePriorBeforeSlowTrack(t *testing.T) {
+	l, _ := newLib(t, nil)
+	songs := makeSongs(2)
+	for i := range songs {
+		songs[i].Cue, songs[i].Duration = true, 3960
+	}
+	l.Servers = []Server{Feiniu{&fakeRemote{linked: true, songs: songs, total: len(songs)}}}
+
+	// 构造第二轮批次：g0 在前面且验证时阻塞，g1 已在上一轮验好、位于 b.pending 中可直接复用。
+	slowEntered := make(chan struct{})
+	slowRelease := make(chan struct{})
+	cache := &fakeCueCache{
+		onVerify: func(int) {
+			close(slowEntered)
+			<-slowRelease
+		},
+	}
+	l.CueCache = cache
+	ctx := t.Context()
+	if err := l.Scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	batch := <-l.cueJobs
+	priorTrack := batch.tracks[1]
+	priorTrack.Cue = &media.Cue{Source: priorTrack.Cue.Source, CacheID: "g1", Version: "g1-v1"}
+	priorTrack.Size = 120000
+	priorTrack.DurationMS = 3000
+	priorTrack.SampleRate = 48000
+	batch.pending = []cueCheck{{track: priorTrack}}
+
+	vctx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		done <- l.verifyCues(vctx, batch)
+	}()
+	select {
+	case <-slowEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("slow track did not start verify")
+	}
+	// 此时慢歌 g0 还没验完（随后被取消），可复用的 g1 必须已经发布进曲库，且未重复验证。
+	if _, ok := l.ByPath("fn:g1"); !ok {
+		cancel()
+		close(slowRelease)
+		<-done
+		t.Fatal("reusable prior track g1 was not published before slow track g0")
+	}
+	if cache.verified != 1 {
+		cancel()
+		close(slowRelease)
+		<-done
+		t.Fatalf("expected only g0 to call Verify, got %d", cache.verified)
+	}
+	cancel()
+	close(slowRelease)
+	<-done
+}

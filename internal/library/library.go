@@ -304,8 +304,16 @@ func (l *Library) ChangeMusicDir(ctx context.Context, override, dir string, move
 	settings := map[string]string{SettingFolderDir: override, settingIndexedRoot: rootSignature(dir)}
 	changed := filepath.Clean(dir) != filepath.Clean(l.Dir())
 	var next *index
+	var oldScope string
 	expected := int64(-1)
 	if changed {
+		if !move {
+			var err error
+			oldScope, err = l.listRoot(ctx, l.Dir())
+			if err != nil {
+				return err
+			}
+		}
 		sig := rootSignature(dir)
 		existing, err := l.st.Setting(ctx, rootAliasPrefix+sig)
 		if err != nil {
@@ -348,6 +356,12 @@ func (l *Library) ChangeMusicDir(ctx context.Context, override, dir string, move
 	published, err := l.st.SwitchMusicRoot(ctx, settings, changed, expected)
 	if err != nil {
 		return err
+	}
+	if changed && !move {
+		if err := l.st.ClearCueFrames(ctx, oldScope); err != nil {
+			return err
+		}
+		l.flacCache.clear()
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -951,6 +965,35 @@ func (l *Library) scan(ctx context.Context) (err error) {
 		if err := l.dropGone(ctx, rep, roots, len(entries) == 0, known, videos, started); err != nil {
 			return err
 		}
+	}
+	// 所有根扫完并完成挪动认回、缺失清理后，仅对已完整读完的作用域清理确认已删除的整轨资产与帧索引。
+	completeScopes := map[string]bool{}
+	extraByName := make(map[string]ExtraFolder, len(extras))
+	for _, f := range extras {
+		extraByName[f.Name] = f
+	}
+	l.mu.RLock()
+	mainEmptyHeld := !l.empty.IsZero()
+	l.mu.RUnlock()
+	mainComplete := mainErr == nil && len(clash) == 0 && !mainEmptyHeld
+	for i := range roots {
+		rr := &rep.Roots[i]
+		ok := !held[rr.Name] && rr.done && rr.Unreadable == 0 && rr.Error == ""
+		if ef, isExtra := extraByName[rr.Name]; isExtra {
+			if ok {
+				completeScopes[ef.scope()] = true
+			}
+		} else if !ok {
+			mainComplete = false
+		}
+	}
+	if mainComplete {
+		if scope, serr := l.listRoot(ctx, dir); serr == nil {
+			completeScopes[scope] = true
+		}
+	}
+	if err := l.pruneCueAssets(ctx, completeScopes); err != nil {
+		return err
 	}
 	if reread {
 		whole := true

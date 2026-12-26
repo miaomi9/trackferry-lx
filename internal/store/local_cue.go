@@ -32,10 +32,46 @@ func (s *Store) CueAsset(ctx context.Context, scope, path, fingerprint string) (
 	}
 	return
 }
-func (s *Store) CueFrames(ctx context.Context, id string) ([]byte, error) {
-	var data []byte
-	err := s.rd.QueryRowContext(ctx, "SELECT frames FROM cue_assets WHERE id=?", id).Scan(&data)
-	return data, err
+func (s *Store) CueFrames(ctx context.Context, id string) ([]byte, int64, int64, error) {
+	var raw, data []byte
+	err := s.rd.QueryRowContext(ctx, "SELECT description, frames FROM cue_assets WHERE id=?", id).Scan(&raw, &data)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	var a CueAsset
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return nil, 0, 0, err
+	}
+	return data, a.Size, a.Modified, nil
+}
+
+// ClearCueFrames 清空指定曲库作用域下缓存的帧索引（换曲库或移除额外目录后释放大 BLOB，保留描述以便切回认回编号）。
+func (s *Store) ClearCueFrames(ctx context.Context, scope string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE cue_assets SET frames=NULL WHERE scope=?", scope)
+	return err
+}
+
+// DropCueAssets 删除已确认不存在于磁盘的整轨资产记录及其帧索引。
+func (s *Store) DropCueAssets(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, "DELETE FROM cue_assets WHERE id=?")
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, id := range ids {
+		if _, err := stmt.ExecContext(ctx, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // PublishCue switches a group and its list references in the same transaction.

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"trackferry/internal/media"
 )
 
 // ErrNoSeek means a stream cannot be started from its middle.
@@ -96,6 +98,21 @@ func (h *Handle) Resume(ctx context.Context, at time.Duration) (*Handle, time.Du
 	it, s := h.it, h.srv
 	if it == nil || it.data != nil || it.head != nil || h.Duration <= 0 || at <= 0 || at >= h.Duration {
 		return nil, 0, ErrNoSeek
+	}
+	if m := it.media; m != nil && m.FLACLayout != nil {
+		prepare, cancel := context.WithTimeout(ctx, mediaOpenTimeout)
+		layout, err := m.FLACLayout(prepare)
+		cancel()
+		if err != nil {
+			return nil, 0, err
+		}
+		head, off, start, err := flacAtLayout(layout, m.Size, at)
+		if err != nil {
+			return nil, 0, err
+		}
+		n := &item{h: &Handle{Label: h.Label, Duration: h.Duration - start}, media: it.media, path: it.path, open: it.open, ctype: it.ctype, head: head, off: off, total: int64(len(head)) + m.Size - off}
+		nh, err := s.register(n, ".flac")
+		return nh, start, err
 	}
 	peek := it.peek
 	if m := it.media; m != nil {
@@ -264,6 +281,42 @@ func mp3Frame(b []byte) int {
 		rate /= 4
 	}
 	return 72000*v2[br]/rate + pad
+}
+
+// flacAtLayout 直接按虚拟 FLAC 的精确帧表定位，不走比例猜测与 64 KiB 帧头搜索。
+func flacAtLayout(layout *media.FLACLayout, total int64, at time.Duration) ([]byte, int64, time.Duration, error) {
+	if layout == nil || len(layout.StreamInfo) != 34 || len(layout.Sizes) == 0 || len(layout.Sizes) != len(layout.Samples) {
+		return nil, 0, 0, ErrNoSeek
+	}
+	info := bytes.Clone(layout.StreamInfo)
+	rate := int64(info[10])<<12 | int64(info[11])<<4 | int64(info[12])>>4
+	if rate <= 0 {
+		return nil, 0, 0, ErrNoSeek
+	}
+	wantSample := int64(at.Seconds() * float64(rate))
+	off := layout.AudioStart
+	var sample, gotOff, gotSample int64
+	found := false
+	for i, sz := range layout.Sizes {
+		if sz <= 0 || layout.Samples[i] <= 0 {
+			return nil, 0, 0, ErrNoSeek
+		}
+		if sample <= wantSample {
+			gotOff, gotSample, found = off, sample, true
+		}
+		off += sz
+		sample += layout.Samples[i]
+	}
+	if !found || off != total || gotOff <= 0 || gotOff >= total {
+		return nil, 0, 0, ErrNoSeek
+	}
+	// Unknown length and checksum: what follows is not the whole song.
+	info[13] &= 0xF0
+	for i := 14; i < 34; i++ {
+		info[i] = 0
+	}
+	head := append([]byte{'f', 'L', 'a', 'C', 0x80, 0, 0, 34}, info...)
+	return head, gotOff, time.Duration(float64(gotSample) / float64(rate) * float64(time.Second)), nil
 }
 
 // flacAt finds the frame playing at a time: every frame says which sample it starts with.

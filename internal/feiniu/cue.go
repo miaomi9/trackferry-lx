@@ -36,12 +36,12 @@ func (c *CueCache) Verify(ctx context.Context, guid string, src media.CueSource)
 	cue := &media.Cue{Source: src, CacheID: rand.Text()}
 	var result CueResult
 	var size int64
-	_, err := c.MP3.Make(ctx, cueKey(guid, cue), func(job context.Context, tmp string) error {
+	_, err := c.MP3.MakeQueued(ctx, cueKey(guid, cue), func(job context.Context, start func() bool, tmp string) error {
 		var err error
-		result, size, cue.Version, err = c.write(job, tmp, guid, src, true)
+		result, size, cue.Version, err = c.write(job, start, tmp, guid, src, true)
 		cue.MissingMS = result.MissingTail.Round(time.Millisecond).Milliseconds()
 		return err
-	}, nil)
+	})
 	if err != nil {
 		return nil, 0, CueResult{}, err
 	}
@@ -52,7 +52,7 @@ func cueKey(guid string, cue *media.Cue) string {
 	return "cue:mp3-320:" + cue.Source.Scope + ":" + guid + ":" + cue.CacheID
 }
 
-func (c *CueCache) write(ctx context.Context, tmp, guid string, src media.CueSource, background bool) (CueResult, int64, string, error) {
+func (c *CueCache) write(ctx context.Context, start func() bool, tmp, guid string, src media.CueSource, background bool) (CueResult, int64, string, error) {
 	if src.Scope == "" || src.Scope != c.Scope() {
 		return CueResult{}, 0, "", ErrNotLinked
 	}
@@ -60,6 +60,9 @@ func (c *CueCache) write(ctx context.Context, tmp, guid string, src media.CueSou
 		return CueResult{}, 0, "", err
 	}
 	defer c.Manager.cueSlot.release()
+	if start != nil && !start() {
+		return CueResult{}, 0, "", context.Canceled
+	}
 	f, err := os.Create(tmp)
 	if err != nil {
 		return CueResult{}, 0, "", err
@@ -91,8 +94,8 @@ func (c *CueCache) Open(ctx context.Context, guid string, cue *media.Cue, size i
 		return nil, ErrCueChanged
 	}
 	key := cueKey(guid, cue)
-	path, err := c.MP3.Make(ctx, key, func(job context.Context, tmp string) error {
-		_, n, version, err := c.write(job, tmp, guid, cue.Source, false)
+	path, err := c.MP3.MakeQueued(ctx, key, func(job context.Context, start func() bool, tmp string) error {
+		_, n, version, err := c.write(job, start, tmp, guid, cue.Source, false)
 		if err == nil && (n != size || version != cue.Version) {
 			err = ErrCueChanged
 		}
@@ -100,7 +103,7 @@ func (c *CueCache) Open(ctx context.Context, guid string, cue *media.Cue, size i
 			c.stale.Store(cue.CacheID, true)
 		}
 		return err
-	}, nil)
+	})
 	if err != nil {
 		return nil, err
 	}

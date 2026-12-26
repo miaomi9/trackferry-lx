@@ -8,8 +8,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 	mediaflac "trackferry/internal/media/flac"
 	"trackferry/internal/store"
 )
@@ -481,5 +483,244 @@ func TestLocalCueFLACLifecycle(t *testing.T) {
 	scan(t, lBad, 2)
 	if lBad.Status().Last.Skipped < 2 || !strings.Contains(fmt.Sprint(lBad.Status().Last.SkippedBy), "37:12") {
 		t.Fatalf("expected bad flac + oob cue warnings: %+v", lBad.Status().Last)
+	}
+}
+
+// 1. CUE 里 TITLE 写成“歌手 - 歌名”被索引精简后，播放重建 FLAC 标签仍须使用存下来的原值。
+func TestLocalCueFLACCreditedTitleOpens(t *testing.T) {
+	ctx := t.Context()
+	rawFLAC, origPCM := buildValidFLAC(8000, 2, 16, 1024, 24, nil)
+	creditedSheet := "TITLE 静夜\nPERFORMER 远山\nFILE disc.flac WAVE\nTRACK 01 AUDIO\nTITLE \"远山 - 初雪\"\nPERFORMER 远山\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE \"远山 - 晨光\"\nPERFORMER 远山\nINDEX 01 00:01:00\n"
+	l, _ := newLib(t, map[string][]byte{"A/disc.flac": rawFLAC, "A/disc.cue": []byte(creditedSheet)})
+	scan(t, l, 2)
+
+	rows := l.index().rows
+	if len(rows) != 2 || rows[0].Title != "初雪" || rows[1].Title != "晨光" {
+		t.Fatalf("expected credited titles in index, got %+v", rows)
+	}
+	joined := make([][]int64, 2)
+	for _, r := range rows {
+		m := l.Media(r.Path)
+		if m == nil {
+			t.Fatalf("missing media for %+v", r)
+		}
+		rd, err := m.Open(ctx)
+		if err != nil {
+			t.Fatalf("open credited flac track %s: %v", r.Title, err)
+		}
+		b, err := io.ReadAll(m.View(rd, nil, 0))
+		rd.Close()
+		if err != nil || int64(len(b)) != r.Size {
+			t.Fatalf("read credited flac track %s: len=%d want=%d err=%v", r.Title, len(b), r.Size, err)
+		}
+		_, subPCM, err := mediaflac.DecodeAll(bytes.NewReader(b), int64(len(b)))
+		if err != nil {
+			t.Fatalf("decode %s: %v", r.Title, err)
+		}
+		for ch := range 2 {
+			joined[ch] = append(joined[ch], subPCM[ch]...)
+		}
+	}
+	for ch := range 2 {
+		if !slices.Equal(joined[ch], origPCM[ch]) {
+			t.Fatalf("ch %d pcm mismatch", ch)
+		}
+	}
+}
+
+// 2. 连续微调起点（[0,100,200,300] -> [0,110,200,300] -> [0,90,100,200]）不得产出重复虚拟路径；
+// 冲突时，起点真正等于该路径的那首优先使用它。
+func TestLocalCueNoDuplicateVirtualPaths(t *testing.T) {
+	makeSheet := func(t1, t2, t3, t4 string) []byte {
+		return []byte(fmt.Sprintf(
+			"TITLE 辑\nFILE disc.wav WAVE\nTRACK 01 AUDIO\nTITLE 一\nINDEX 01 %s\nTRACK 02 AUDIO\nTITLE 二\nINDEX 01 %s\nTRACK 03 AUDIO\nTITLE 三\nINDEX 01 %s\nTRACK 04 AUDIO\nTITLE 四\nINDEX 01 %s\n",
+			t1, t2, t3, t4,
+		))
+	}
+	l, d := newLib(t, map[string][]byte{
+		"A/disc.wav": wave(5),
+		"A/disc.cue": makeSheet("00:00:00", "00:01:00", "00:02:00", "00:03:00"),
+	})
+	scan(t, l, 4)
+
+	// 第二轮把第 2 首从 00:01:00 微调到 00:01:10，第 2 首沿用旧路径 @8000.wav。
+	put(t, d, "A/disc.cue", makeSheet("00:00:00", "00:01:10", "00:02:00", "00:03:00"))
+	scan(t, l, 4)
+
+	// 第三轮改为 [00:00:00, 00:00:65, 00:01:00, 00:02:00]：第 3 首真实起点就是 00:01:00（8000 采样），
+	// 第 2 首不得再沿用 @8000.wav 造成与第 3 首冲突覆盖。
+	put(t, d, "A/disc.cue", makeSheet("00:00:00", "00:00:65", "00:01:00", "00:02:00"))
+	scan(t, l, 4)
+
+	rows := l.index().rows
+	if len(rows) != 4 {
+		t.Fatalf("expected 4 tracks without overwrite, got %d: %+v", len(rows), rows)
+	}
+	seen := map[string]bool{}
+	var thirdPath string
+	for _, r := range rows {
+		if seen[r.Path] {
+			t.Fatalf("duplicate virtual path %q", r.Path)
+		}
+		seen[r.Path] = true
+		if r.TrackNo == 3 {
+			thirdPath = r.Path
+		}
+	}
+	if !strings.HasSuffix(thirdPath, "/8000.wav") {
+		t.Fatalf("track 3 with actual start 8000 should own /8000.wav, got %q", thirdPath)
+	}
+}
+
+// 3. loadFLACIndex 读出旧帧表期间扫描发布了新帧表，旧请求回写缓存不得盖掉新表。
+func TestLocalCueFLACCacheStaleReadDoesNotOverwriteNew(t *testing.T) {
+	ctx := t.Context()
+	raw1, _ := buildValidFLAC(8000, 2, 16, 1024, 24, nil)
+	raw2, pcm2 := buildValidFLAC(8000, 2, 16, 1024, 30, nil)
+	flacSheet := "TITLE 静夜\nFILE disc.flac WAVE\nTRACK 01 AUDIO\nTITLE 初雪\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE 晨光\nINDEX 01 00:01:00\n"
+
+	l, d := newLib(t, map[string][]byte{"A/disc.flac": raw1, "A/disc.cue": []byte(flacSheet)})
+	scan(t, l, 2)
+	oldRow := l.index().rows[0]
+	assetID := oldRow.Cue.CacheID
+	oldSize, oldMod := oldRow.Cue.Local.Size, oldRow.Cue.Local.Modified
+	l.flacCache = flacIndexCache{}
+
+	readOld := make(chan struct{})
+	releaseOld := make(chan struct{})
+	oldDone := make(chan error, 1)
+	go func() {
+		_, err := l.loadFLACIndexWith(ctx, assetID, oldSize, oldMod, func(c context.Context, id string) ([]byte, int64, int64, error) {
+			raw, sz, mod, err := l.st.CueFrames(c, id)
+			close(readOld)
+			<-releaseOld
+			return raw, sz, mod, err
+		})
+		oldDone <- err
+	}()
+	<-readOld
+
+	// 替换整轨为新版（大小和修改时间均不同），扫描发布新帧表到数据库和缓存。
+	put(t, d, "A/disc.flac", raw2)
+	later := time.Now().Add(5 * time.Second)
+	if err := os.Chtimes(filepath.Join(d, "A/disc.flac"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	scan(t, l, 2)
+
+	// 放行旧请求完成回写。
+	close(releaseOld)
+	if err := <-oldDone; err != nil {
+		t.Fatalf("stale loadFLACIndexWith: %v", err)
+	}
+
+	// 新版本两首单曲必须都能打开且解码 PCM 与 raw2 完全一致。
+	joined := make([][]int64, 2)
+	for _, r := range l.index().rows {
+		m := l.Media(r.Path)
+		rd, err := m.Open(ctx)
+		if err != nil {
+			t.Fatalf("open new flac track after stale cache put: %v", err)
+		}
+		b, err := io.ReadAll(m.View(rd, nil, 0))
+		rd.Close()
+		if err != nil || int64(len(b)) != r.Size {
+			t.Fatalf("read new flac track: len=%d want=%d err=%v", len(b), r.Size, err)
+		}
+		_, subPCM, err := mediaflac.DecodeAll(bytes.NewReader(b), int64(len(b)))
+		if err != nil {
+			t.Fatalf("decode new flac track: %v", err)
+		}
+		for ch := range 2 {
+			joined[ch] = append(joined[ch], subPCM[ch]...)
+		}
+	}
+	for ch := range 2 {
+		if !slices.Equal(joined[ch], pcm2[ch]) {
+			t.Fatalf("ch %d pcm mismatch with new flac", ch)
+		}
+	}
+}
+
+// 9. 整轨删除后在完整读完对应作用域时清理 cue_assets；挪动先认后清；目录读不全不清；换曲库清帧索引。
+func TestLocalCueAssetCleanupAndSwitchRoot(t *testing.T) {
+	ctx := t.Context()
+	rawFLAC, _ := buildValidFLAC(8000, 2, 16, 1024, 24, nil)
+	flacSheet := "TITLE 静夜\nFILE disc.flac WAVE\nTRACK 01 AUDIO\nTITLE 初雪\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE 晨光\nINDEX 01 00:01:00\n"
+
+	l, d := newLib(t, map[string][]byte{
+		"A/disc.flac": rawFLAC,
+		"A/disc.cue":  []byte(flacSheet),
+		"B/keep.wav":  wave(1),
+	})
+	scan(t, l, 3)
+	firstID := l.index().rows[0].ID
+	assetID := l.index().rows[0].Cue.CacheID
+	if frames, _, _, err := l.st.CueFrames(ctx, assetID); err != nil || len(frames) == 0 {
+		t.Fatalf("expected persisted frames, got len=%d err=%v", len(frames), err)
+	}
+
+	// 挪动文件夹 A -> C：必须先认回编号，不能先清后认。
+	if err := os.Rename(filepath.Join(d, "A"), filepath.Join(d, "C")); err != nil {
+		t.Fatal(err)
+	}
+	scan(t, l, 3)
+	if moved, ok := l.Track(firstID); !ok || moved.Cue == nil || moved.Cue.CacheID != assetID {
+		t.Fatalf("move lost asset id: %+v", moved)
+	}
+
+	// 删掉整轨目录 C，但同时制造根 B 读不全：此时不得清理 cue_assets。
+	if err := os.RemoveAll(filepath.Join(d, "C")); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() != 0 {
+		locked := filepath.Join(d, "B", "locked")
+		if err := os.MkdirAll(locked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(locked, 0o755) })
+		if err := l.Scan(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if albums, err := l.st.CueAlbums(ctx); err != nil || len(albums) != 1 {
+			t.Fatalf("unreadable root must not prune cue_assets: %+v %v", albums, err)
+		}
+		if err := os.Chmod(locked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(locked); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 完整读完后，确认已删除的整轨资产与帧索引一起清掉。
+	scan(t, l, 1)
+	if albums, err := l.st.CueAlbums(ctx); err != nil || len(albums) != 0 {
+		t.Fatalf("deleted album cue_assets not pruned: %+v %v", albums, err)
+	}
+
+	// 换曲库（SwitchDir）：旧曲库的帧索引应被清空。
+	put(t, d, "D/disc.flac", rawFLAC)
+	put(t, d, "D/disc.cue", []byte(flacSheet))
+	scan(t, l, 3)
+	var dAssetID string
+	for _, r := range l.index().rows {
+		if r.Cue != nil {
+			dAssetID = r.Cue.CacheID
+			break
+		}
+	}
+	if frames, _, _, err := l.st.CueFrames(ctx, dAssetID); err != nil || len(frames) == 0 {
+		t.Fatalf("expected frames before SwitchDir: len=%d err=%v", len(frames), err)
+	}
+	other := t.TempDir()
+	if err := l.SwitchDir(ctx, other, other, nil); err != nil {
+		t.Fatal(err)
+	}
+	if frames, _, _, err := l.st.CueFrames(ctx, dAssetID); err != nil || len(frames) != 0 {
+		t.Fatalf("SwitchDir should clear old scope cue frames, got len=%d err=%v", len(frames), err)
 	}
 }

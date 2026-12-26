@@ -745,7 +745,7 @@ func serve() error {
 	}
 	dispatcher.Next = router.Next
 	dispatcher.WarmCue = func(id int64) {
-		if t, ok := lib.Track(id); ok && t.Cue != nil {
+		if t, ok := lib.Track(id); ok && t.Cue != nil && t.Cue.Local == nil {
 			streams.WarmMP3(t.Path)
 		}
 	}

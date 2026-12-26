@@ -12,6 +12,13 @@ import (
 
 const indexMagic = "TFFI\x01"
 
+// maxIndexFrames 统一约束建表与反序列化的帧数上限（约 25 小时 CD 或 6 小时 192kHz 整轨），
+// 防止异常文件在扫描时放行、重启后反序列化失败或耗尽内存。
+var maxIndexFrames = 1_000_000
+
+// ErrTooManyFrames 表示 FLAC 帧数超过索引上限，不拆轨并保留整轨。
+var ErrTooManyFrames = errors.New("FLAC 帧数过多")
+
 // Frame 记录原 FLAC 文件中单帧的位置、长度、采样数和原编号字节数。
 type Frame struct {
 	Offset     int64
@@ -114,6 +121,9 @@ func BuildIndex(ctx context.Context, r io.ReaderAt, size int64) (*Index, error) 
 				return nil, ErrInvalid
 			}
 		}
+		if len(frames) >= maxIndexFrames {
+			return nil, ErrTooManyFrames
+		}
 		frames = append(frames, Frame{
 			Offset:     frameOff,
 			Length:     uint32(frameLen),
@@ -208,7 +218,7 @@ func UnmarshalIndex(raw []byte) (*Index, error) {
 	audioStart, ok1 := readVar()
 	totalSamples, ok2 := readVar()
 	count, ok3 := readVar()
-	if !ok1 || !ok2 || !ok3 || count == 0 || count > 10_000_000 {
+	if !ok1 || !ok2 || !ok3 || count == 0 || count > uint64(maxIndexFrames) {
 		return nil, ErrInvalid
 	}
 	frames := make([]Frame, count)

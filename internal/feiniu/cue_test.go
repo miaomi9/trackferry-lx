@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -221,4 +222,130 @@ func TestCuePlaybackPassesWaitingScan(t *testing.T) {
 			t.Fatal(first, second)
 		}
 	})
+}
+
+// 6. 连续切歌时，还没拿到槽位且已无任何等待者的飞牛转码任务应立即撤掉，不挡住真正要放的那首。
+func TestCueCancelledQueuedJobDoesNotBlockNext(t *testing.T) {
+	f := &converter{rate: 44100, pieces: []int{77, 76, 20}}
+	c, src := testCueCache(t, f, 4520)
+	ctx := t.Context()
+
+	// 先验好三首歌并清掉磁盘缓存，模拟播放时按需重建。
+	var cues [3]*media.Cue
+	var sizes [3]int64
+	guids := [3]string{"gA", "gB", "gC"}
+	for i, g := range guids {
+		var err error
+		cues[i], sizes[i], _, err = c.Verify(ctx, g, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, ok := c.MP3.Cached(cueKey(g, cues[i])); ok {
+			_ = os.Remove(p)
+		}
+	}
+	f.mu.Lock()
+	f.startedGUIDs = nil
+	f.mu.Unlock()
+
+	// A 先拿到槽位并停在转码中。
+	f.pause, f.resume = make(chan struct{}, 4), make(chan struct{})
+	aDone := make(chan error, 1)
+	go func() {
+		h, err := c.Open(ctx, "gA", cues[0], sizes[0])
+		if err == nil {
+			h.Close()
+		}
+		aDone <- err
+	}()
+	select {
+	case <-f.pause:
+	case err := <-aDone:
+		t.Fatalf("gA exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("gA did not start")
+	}
+
+	// B 排队等待槽位，随后用户切歌取消 B。
+	ctxB, cancelB := context.WithCancel(ctx)
+	bDone := make(chan error, 1)
+	go func() {
+		_, err := c.Open(ctxB, "gB", cues[1], sizes[1])
+		bDone <- err
+	}()
+	// 等 B 进入 cueSlot.take 排队。
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		c.Manager.cueSlot.mu.Lock()
+		fg := c.Manager.cueSlot.foreground
+		c.Manager.cueSlot.mu.Unlock()
+		if fg > 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancelB()
+	if err := <-bDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected gB canceled, got %v", err)
+	}
+	// 等 B 撤掉并退还 foreground 计数。
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		c.Manager.cueSlot.mu.Lock()
+		fg := c.Manager.cueSlot.foreground
+		c.Manager.cueSlot.mu.Unlock()
+		if fg == 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// 启动真正要放的 C，然后放行 A 与 C。
+	cDone := make(chan error, 1)
+	go func() {
+		h, err := c.Open(ctx, "gC", cues[2], sizes[2])
+		if err == nil {
+			h.Close()
+		}
+		cDone <- err
+	}()
+	close(f.resume)
+
+	if err := <-aDone; err != nil {
+		t.Fatalf("gA failed: %v", err)
+	}
+	if err := <-cDone; err != nil {
+		t.Fatalf("gC failed: %v", err)
+	}
+	f.mu.Lock()
+	got := slices.Clone(f.startedGUIDs)
+	f.mu.Unlock()
+	if slices.Contains(got, "gB") {
+		t.Fatalf("abandoned queued track gB should never start transcode, started=%v", got)
+	}
+	if !slices.Equal(got, []string{"gA", "gC"}) {
+		t.Fatalf("expected transcode order [gA gC], got %v", got)
+	}
+}
+
+// 10. 重新列举到同一 GUID 已不是整轨时，markCue 应去掉整轨标记。
+func TestFeiniuMarkCueClearsWhenNoLongerCue(t *testing.T) {
+	f := &converter{rate: 44100, pieces: []int{77}}
+	m := f.serve(t)
+	m.markCue(m.cl, []Song{{GUID: "g1", Cue: true}})
+	if !m.isCue("g1") {
+		t.Fatal("expected g1 marked as cue")
+	}
+	if _, err := m.Open(t.Context(), "g1", ""); !errors.Is(err, ErrCue) {
+		t.Fatalf("expected ErrCue, got %v", err)
+	}
+	m.markCue(m.cl, []Song{{GUID: "g1", Cue: false}})
+	if m.isCue("g1") {
+		t.Fatal("expected g1 cue mark cleared")
+	}
+	resp, err := m.Open(t.Context(), "g1", "")
+	if err != nil {
+		t.Fatalf("open non-cue g1 failed: %v", err)
+	}
+	resp.Body.Close()
 }

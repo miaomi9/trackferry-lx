@@ -301,6 +301,7 @@ func (l *Library) RemoveFolder(ctx context.Context, name string) error {
 	if i < 0 {
 		return ErrSourceRule("这个文件夹已经移除了，刷新后再看。")
 	}
+	removed := extras[i]
 	extras = slices.Delete(extras, i, i+1)
 	if err := l.saveJSON(ctx, settingExtraFolders, extras); err != nil {
 		return err
@@ -319,6 +320,10 @@ func (l *Library) RemoveFolder(ctx context.Context, name string) error {
 	if err := l.st.DropVideoRoot(ctx, name); err != nil {
 		return err
 	}
+	if err := l.st.ClearCueFrames(ctx, removed.scope()); err != nil {
+		return err
+	}
+	l.flacCache.clear()
 	return l.Load(ctx)
 }
 

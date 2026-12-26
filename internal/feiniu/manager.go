@@ -439,12 +439,17 @@ func (m *Manager) markCue(c *client, songs []Song) {
 		return
 	}
 	for _, s := range songs {
-		if s.Cue && s.GUID != "" {
+		if s.GUID == "" {
+			continue
+		}
+		if s.Cue {
 			if m.cue == nil {
 				m.cue = make(map[string]bool)
 			}
 			m.cue[s.GUID] = true
 			delete(m.lyrics, s.GUID)
+		} else {
+			delete(m.cue, s.GUID)
 		}
 	}
 }

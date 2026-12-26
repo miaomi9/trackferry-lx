@@ -39,6 +39,30 @@ type flacIndexCache struct {
 	m  map[string]*flacIndexEntry
 }
 
+func flacCacheKey(assetID string, size, modified int64) string {
+	return fmt.Sprintf("%s/%d/%d", assetID, size, modified)
+}
+
+func (c *flacIndexCache) clear() {
+	c.mu.Lock()
+	clear(c.m)
+	c.mu.Unlock()
+}
+
+func (c *flacIndexCache) dropAsset(assetID string) {
+	if assetID == "" {
+		return
+	}
+	prefix := assetID + "/"
+	c.mu.Lock()
+	for k := range c.m {
+		if strings.HasPrefix(k, prefix) {
+			delete(c.m, k)
+		}
+	}
+	c.mu.Unlock()
+}
+
 func (c *flacIndexCache) get(id string) *mediaflac.Index {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -332,7 +356,7 @@ func (s *cueScan) folder(dir string, entries []fs.DirEntry) error {
 			return err
 		}
 		if flacIdx != nil && change.Asset != nil {
-			s.l.flacCache.put(change.Asset.ID, flacIdx)
+			s.l.flacCache.put(flacCacheKey(change.Asset.ID, change.Asset.Size, change.Asset.Modified), flacIdx)
 		}
 		s.record(rel, len(change.Rows), len(change.Rows), len(change.Drop))
 	}
@@ -440,9 +464,10 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 			}
 		}
 		if a.ID != "" && a.Size == fi.Size() && a.Modified == fi.ModTime().UnixNano() {
-			if cached := s.l.flacCache.get(a.ID); cached != nil && cached.AudioStart == audioStart && cached.Info == info {
+			cacheKey := flacCacheKey(a.ID, a.Size, a.Modified)
+			if cached := s.l.flacCache.get(cacheKey); cached != nil && cached.AudioStart == audioStart && cached.Info == info {
 				flacIdx = cached
-			} else if raw, err := s.l.st.CueFrames(s.ctx, a.ID); err == nil && len(raw) > 0 {
+			} else if raw, gotSize, gotMod, err := s.l.st.CueFrames(s.ctx, a.ID); err == nil && len(raw) > 0 && gotSize == a.Size && gotMod == a.Modified {
 				if parsed, uerr := mediaflac.UnmarshalIndex(raw); uerr == nil && parsed.AudioStart == audioStart && parsed.Info == info {
 					flacIdx = parsed
 				}
@@ -506,13 +531,25 @@ func (s *cueScan) album(f *os.File, fi fs.FileInfo, rel string, g cue.File, name
 		oldStarts = oldStarts[:len(a.Members)]
 	}
 	newStarts := starts[:len(g.Tracks)]
+	basePaths := make([]string, len(g.Tracks))
+	baseSet := make(map[string]bool, len(g.Tracks))
+	for i := range g.Tracks {
+		bp := path.Join(parent, "@cue", a.ID, fmt.Sprintf("%d%s", starts[i], ext))
+		basePaths[i] = bp
+		baseSet[bp] = true
+	}
+	picked := make(map[string]bool, len(g.Tracks))
 	for i, tr := range g.Tracks {
 		start, end := starts[i], starts[i+1]
-		p := path.Join(parent, "@cue", a.ID, fmt.Sprintf("%d%s", start, ext))
+		p := basePaths[i]
 		// Keep a corrected cut's identity when the same ordinal is unambiguous.
+		// 若旧路径恰好等于某首新曲的真实起点路径，优先让起点等于该路径的那首使用，避免同一张专辑里路径重复覆盖。
 		if len(a.Members) == len(g.Tracks) && len(oldStarts) == len(g.Tracks) && virtual(a.Members[i]) && !slices.Contains(oldStarts, start) && !slices.Contains(newStarts, oldStarts[i]) {
-			p = a.Members[i]
+			if cand := a.Members[i]; !baseSet[cand] && !picked[cand] {
+				p = cand
+			}
 		}
+		picked[p] = true
 		title := cmp.Or(tr.Title, fmt.Sprintf("第 %02d 轨", tr.No))
 		artist := cmp.Or(tr.Artist, g.Artist, meta.Artist)
 		t := store.TrackRow{Path: p, Root: whole.Root, Format: formats[ext], Title: title, Artist: artist, Album: album, TrackNo: tr.No, DiscNo: cmp.Or(g.Disc, meta.DiscNo), Tagged: tr.Title != "", Cover: cover, SampleRate: rate, Bits: bits, DurationMS: ((end-start)*1000 + int64(rate)/2) / int64(rate), MTimeMS: fi.ModTime().UnixMilli(), AddedMS: min(fi.ModTime().UnixMilli(), time.Now().UnixMilli())}
@@ -640,20 +677,58 @@ func (s *cueScan) finish() error {
 	return nil
 }
 
-func (l *Library) loadFLACIndex(ctx context.Context, assetID string) (*mediaflac.Index, error) {
-	if idx := l.flacCache.get(assetID); idx != nil {
+func (l *Library) loadFLACIndex(ctx context.Context, assetID string, size, modified int64) (*mediaflac.Index, error) {
+	return l.loadFLACIndexWith(ctx, assetID, size, modified, l.st.CueFrames)
+}
+
+func (l *Library) loadFLACIndexWith(ctx context.Context, assetID string, size, modified int64, read func(context.Context, string) ([]byte, int64, int64, error)) (*mediaflac.Index, error) {
+	key := flacCacheKey(assetID, size, modified)
+	if idx := l.flacCache.get(key); idx != nil {
 		return idx, nil
 	}
-	raw, err := l.st.CueFrames(ctx, assetID)
+	raw, gotSize, gotMod, err := read(ctx, assetID)
 	if err != nil {
 		return nil, err
+	}
+	if gotSize != size || gotMod != modified {
+		return nil, errors.New("整轨已变更，请重新扫描")
 	}
 	idx, err := mediaflac.UnmarshalIndex(raw)
 	if err != nil {
 		return nil, err
 	}
-	l.flacCache.put(assetID, idx)
+	l.flacCache.put(key, idx)
 	return idx, nil
+}
+
+// pruneCueAssets 在对应作用域已完整读完后，清理确认已从磁盘消失的整轨资产及其帧索引。
+func (l *Library) pruneCueAssets(ctx context.Context, completeScopes map[string]bool) error {
+	if len(completeScopes) == 0 {
+		return nil
+	}
+	albums, err := l.st.CueAlbums(ctx)
+	if err != nil || len(albums) == 0 {
+		return err
+	}
+	var drop []string
+	for _, a := range albums {
+		if !completeScopes[a.Scope] {
+			continue
+		}
+		if _, err := os.Stat(l.File(a.Path)); errors.Is(err, fs.ErrNotExist) {
+			drop = append(drop, a.ID)
+		}
+	}
+	if len(drop) == 0 {
+		return nil
+	}
+	if err := l.st.DropCueAssets(ctx, drop); err != nil {
+		return err
+	}
+	for _, id := range drop {
+		l.flacCache.dropAsset(id)
+	}
+	return nil
 }
 
 func (l *Library) openLocalFile(ctx context.Context, t store.TrackRow) (*os.File, error) {
@@ -687,7 +762,7 @@ func (l *Library) openLocalFLACTrack(ctx context.Context, t store.TrackRow) (*me
 	if loc == nil || loc.FLAC == nil {
 		return nil, nil, errors.New("不是 FLAC 分轨")
 	}
-	idx, err := l.loadFLACIndex(ctx, t.Cue.CacheID)
+	idx, err := l.loadFLACIndex(ctx, t.Cue.CacheID, loc.Size, loc.Modified)
 	if err != nil {
 		return nil, nil, err
 	}

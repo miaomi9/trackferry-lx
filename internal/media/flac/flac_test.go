@@ -620,3 +620,29 @@ func TestFLACRejectCorruptFiles(t *testing.T) {
 		t.Fatal("expected error for trailing garbage")
 	}
 }
+
+func TestFLACFrameLimitMatchesUnmarshal(t *testing.T) {
+	old := maxIndexFrames
+	t.Cleanup(func() { maxIndexFrames = old })
+
+	raw4, _ := synthFLAC(t, synthSpec{
+		rate: 44100, channels: 2, bps: 16, variable: false, chAssign: 1,
+		sizes:    []int{256, 256, 256, 256},
+		subModes: []string{"fixed1", "fixed1", "fixed1", "fixed1"},
+	})
+	maxIndexFrames = 3
+	if _, err := BuildIndex(context.Background(), bytes.NewReader(raw4), int64(len(raw4))); err != ErrTooManyFrames {
+		t.Fatalf("expected ErrTooManyFrames, got %v", err)
+	}
+
+	maxIndexFrames = 4
+	idx, err := BuildIndex(context.Background(), bytes.NewReader(raw4), int64(len(raw4)))
+	if err != nil {
+		t.Fatalf("BuildIndex at limit: %v", err)
+	}
+	blob := idx.Marshal()
+	maxIndexFrames = 3
+	if _, err := UnmarshalIndex(blob); err == nil {
+		t.Fatal("UnmarshalIndex should enforce the same maxIndexFrames limit")
+	}
+}

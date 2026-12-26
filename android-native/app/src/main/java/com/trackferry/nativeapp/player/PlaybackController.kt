@@ -35,6 +35,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -890,38 +891,24 @@ class PlaybackController(
         }
         check(unchanged()) { "等这首开始播放后才能换。" }
         if (output.kind == OutputKind.Local) {
-            val position = store.currentPositionMs().coerceAtMost(next.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE)
-            val playing = before.isPlaying
-            val swap = ++playRequest
-            store.replaceCurrentTrack(next)
-            store.reconcileClock(position, next.durationMs, playing)
-            if (playing) ensureServiceStarted()
-            prepareAndPlay(next, position, autoPlay = playing)
+            // 抽屉中途关掉也要换完或退回；那时失败改用底部提示。
+            val swap = scope.async { switchLocalVersion(base, next) }
             try {
-                awaitLocalTrack(next.id, playing)
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                // 失败不自动恢复出声，避免盖掉用户在取流期间的暂停或切歌。
-                if (playRequest == swap && store.state.value.currentTrack?.id == next.id && store.state.value.outputTargetId == "local") {
-                    loadJob?.cancel()
-                    player?.pause()
-                    store.replaceCurrentTrack(base)
-                    store.reconcileClock(position, base.durationMs, false)
-                    store.setBuffering(false)
-                }
-                throw failure
+                swap.await()
+            } catch (closed: kotlinx.coroutines.CancellationException) {
+                scope.launch { runCatching { swap.await() }.onFailure { store.setErrorMessage(it.message) } }
+                throw closed
             }
             return
         }
         val network = checkNotNull(activeNetworkRepository()) { "无法连接到播放设备" }
         val speaker = if (output.kind == OutputKind.XiaoAi) network.takeSpeakerSnapshot(output.id, before.qualityTier.key).getOrThrow() else null
         val tv = if (speaker == null) network.takeTvSnapshot(output.id).getOrThrow() else null
+        if (!unchanged()) return // 用户已经换了别的
         val tracks = speaker?.tracks ?: checkNotNull(tv).tracks
         val index = speaker?.index ?: checkNotNull(tv).index
         check(tracks.getOrNull(index)?.id?.removePrefix("online:") == base.id.removePrefix("online:")) { "那边已经不在放这首了" }
         check(tv?.phase != "buffering") { "电视还没有可接续的播放" }
-        check(unchanged()) { "播放状态已变化" }
         val playlist = speaker?.playlistId ?: tv?.playlistId
         val items = speaker?.items?.takeIf { it.size == tracks.size }?.toMutableList()?.apply {
             this[index] = com.trackferry.nativeapp.network.HandoffRefItem(
@@ -937,27 +924,51 @@ class PlaybackController(
             listName = speaker?.listName ?: tv?.list, drift = speaker?.drift ?: tv?.drift,
             sessionMs = if (playlist == null) 0L else System.currentTimeMillis(), explicitItems = items,
         ).getOrThrow()) { "播放设备没有确认" }
+        before.notice?.let(store::dismissNotice) // 只清换之前留下的，途中新出的照样显示
     }
 
-    private suspend fun awaitLocalTrack(id: String, playing: Boolean) {
-        val loading = loadJob ?: error("播放失败")
+    /** 同 here.ts 的 swap 和 broken：换不成就退回原来的版本和位置，放不放照用户最后的意思。 */
+    private suspend fun switchLocalVersion(base: Track, next: Track) {
+        val at = store.currentPositionMs()
+        val position = if (next.durationMs > 0L) withinTrack(at, next.durationMs) else at
+        val playing = store.state.value.isPlaying
+        // 出错停下的播放器还留着播放意图，先收掉，免得装新版本时把自己的加载取消。
+        if (!playing) player?.pause()
+        playRequest++
+        store.replaceCurrentTrack(next)
+        store.reconcileClock(position, next.durationMs, playing)
+        if (playing) ensureServiceStarted()
+        prepareAndPlay(next, position, autoPlay = playing)
+        var loading = loadJob
+        // 有了别的加载，或歌、输出变了：用户已经换了别的，不再管这次。
+        fun replaced() = loadJob !== loading || store.state.value.let {
+            it.outputTargetId != "local" || it.currentTrack?.id != next.id
+        }
         val ready = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
-            loading.join()
-            while (loadJob === loading && !loading.isCancelled && store.state.value.outputTargetId == "local" &&
-                store.state.value.currentTrack?.id == id) {
-                val local = player ?: break
-                if (local.playerError != null || local.currentMediaItem?.mediaId != id) break
-                if (local.playbackState == Player.STATE_READY && (!playing || local.isPlaying)) return@withTimeoutOrNull true
-                if (local.playbackState == Player.STATE_IDLE || local.playbackState == Player.STATE_ENDED) break
+            while (!replaced()) {
+                if (loading?.isCancelled == true) {
+                    // 还没装进播放器就按了暂停：照样装好，停着。
+                    prepareAndPlay(next, store.currentPositionMs(), autoPlay = false)
+                    loading = loadJob
+                } else if (loading?.isCompleted == true) {
+                    val local = player
+                    if (local == null || local.playerError != null || local.currentMediaItem?.mediaId != next.id) return@withTimeoutOrNull false
+                    if (local.playbackState == Player.STATE_READY || local.playbackState == Player.STATE_IDLE) break
+                }
                 delay(40L)
             }
-            false
-        }
-        if (ready != true) {
-            val problem = store.state.value.notice?.takeIf { it.failed }
-            if (problem != null) store.dismissNotice(problem)
-            error(problem?.text ?: "本机未能播放这首歌")
-        }
+            true
+        } == true
+        if (ready || replaced()) return
+        store.state.value.notice?.takeIf { it.failed }?.let(store::dismissNotice)
+        // 出错不会改播放意图，用户暂停才会：取流期间停下的，退回后也不出声。
+        val resume = player?.playWhenReady == true
+        playRequest++
+        store.replaceCurrentTrack(base)
+        store.reconcileClock(at, base.durationMs, resume)
+        prepareAndPlay(base, at, autoPlay = resume)
+        loadJob?.join()
+        error("这个版本暂时放不了，已回到原来的版本")
     }
 
     fun playTrack(track: Track, startFromMs: Long = 0L) {
@@ -1124,6 +1135,9 @@ class PlaybackController(
         selectQueueIndex(prevIdx)
     }
 
+    /** 结尾留一点余量，免得一跳过去就算播完。 */
+    private fun withinTrack(ms: Long, durationMs: Long) = ms.coerceIn(0L, durationMs.coerceAtLeast(100L) - 50L)
+
     fun seekTo(targetMs: Long) {
         store.commitScrub(targetMs)
         if (store.state.value.outputTargetId != "local" && !isSandboxMode()) {
@@ -1137,8 +1151,7 @@ class PlaybackController(
             val synthDur = exoDur ?: 12_000L
             (targetMs % synthDur).coerceIn(0L, (synthDur - 50L).coerceAtLeast(0L))
         } else {
-            val maxDur = (exoDur ?: track.durationMs).coerceAtLeast(100L)
-            targetMs.coerceIn(0L, (maxDur - 50L).coerceAtLeast(0L))
+            withinTrack(targetMs, exoDur ?: track.durationMs)
         }
         exo.seekTo(mappedMs)
     }

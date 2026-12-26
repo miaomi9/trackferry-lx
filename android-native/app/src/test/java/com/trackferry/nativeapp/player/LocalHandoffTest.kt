@@ -54,6 +54,7 @@ import org.robolectric.annotation.Config
 import java.net.ConnectException
 import java.time.Duration
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -65,6 +66,8 @@ class LocalHandoffTest {
     private val writes = ConcurrentLinkedQueue<JSONObject>()
     private val handoffs = ConcurrentLinkedQueue<JSONObject>()
     @Volatile private var tvPhase = "playing"
+    /** 关着时 missing 一直取不到流，打开才报错。 */
+    @Volatile private var fetching = CountDownLatch(0)
     private val api = ClientApiService(OkHttpClient.Builder().addInterceptor { chain ->
         val body = when (chain.request().url.pathSegments.last()) {
             "outputs" -> """{"tvs":[{"id":"tv","online":true}],"speakers":[{"id":"speaker","online":true}]}"""
@@ -102,13 +105,14 @@ class LocalHandoffTest {
     // 静音源由 ExoPlayer 自己计时，保留真实的准备、播完、清空和错误回调。
     private fun player(): ExoPlayer {
         shadowOf(context).declareComponentUnbindable(ComponentName(context, TrackFerryPlaybackService::class.java))
-        val offline = OkHttpClient.Builder().addInterceptor { throw ConnectException() }.build()
+        val offline = OkHttpClient.Builder().addInterceptor { fetching.await(); throw ConnectException() }.build()
         val network = DefaultMediaSourceFactory(OkHttpDataSource.Factory(offline))
             .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(0))
         val sources = object : MediaSource.Factory by network {
             override fun createMediaSource(mediaItem: MediaItem): MediaSource {
                 if (mediaItem.localConfiguration?.uri?.lastPathSegment == "missing") return network.createMediaSource(mediaItem)
-                return SilenceMediaSource(200_000_000L).apply { updateMediaItem(mediaItem) }
+                val short = mediaItem.localConfiguration?.uri?.lastPathSegment == "short"
+                return SilenceMediaSource(if (short) 10_000_000L else 200_000_000L).apply { updateMediaItem(mediaItem) }
             }
         }
         return ExoPlayer.Builder(context).setMediaSourceFactory(sources).build().apply {
@@ -258,12 +262,14 @@ class LocalHandoffTest {
             phone.selectOutputForControl(id)
             val base = FakeMvHost.track("99")
             phone.store.setQueue(listOf(base), autoPlay = false)
+            phone.store.setErrorMessage("之前的失败")
             phone.switchVersion(base, base.copy(id = "13"), OutputTarget(id, "那台", "", kind))
             val sent = handoffs.single()
             val items = sent.getJSONArray("items")
             assertEquals(listOf(13L, 98L), List(items.length()) { items.getJSONObject(it).getLong("id") })
             assertEquals(0, sent.getInt("index"))
             assertEquals(81_000L, sent.getLong("position_ms"))
+            assertEquals(null, phone.store.state.value.notice)
         } finally { phone.release() }
     }
 
@@ -296,6 +302,116 @@ class LocalHandoffTest {
             assertEquals(23_000L, exo.currentPosition)
             assertEquals(listOf("13", "12"), phone.store.state.value.queue.map { it.id })
             assertEquals("list", phone.playlist)
+        } finally { phone.release() }
+    }
+
+    /** 在放的 11 停在 23 秒附近，换成 next；during 在取流途中做，做完才让取流有结果。 */
+    private fun switching(
+        path: String, durationMs: Long = 180_000L,
+        during: suspend (PlaybackController, ExoPlayer, Job) -> Unit = { _, _, _ -> },
+        after: suspend (PlaybackController, ExoPlayer, Throwable?) -> Unit,
+    ) = runBlocking {
+        val phone = controller()
+        val exo = player()
+        phone.attachExternalPlayer(exo)
+        fetching = CountDownLatch(1)
+        try {
+            val first = FakeMvHost.track("11").copy(streamUrl = "$base/first", durationMs = 180_000L)
+            val second = first.copy(id = "12", streamUrl = "$base/second")
+            phone.playQueue(listOf(first, second), startFromMs = 23_000L)
+            waitForPlayer { exo.isPlaying }
+            var failure: Throwable? = null
+            val switch = launch {
+                try {
+                    phone.switchVersion(first, first.copy(id = "13", streamUrl = "$base/$path", durationMs = durationMs),
+                        OutputTarget("local", "本机", "", OutputKind.Local))
+                } catch (e: IllegalStateException) { if (e !is kotlinx.coroutines.CancellationException) failure = e }
+            }
+            waitForPlayer { exo.currentMediaItem?.mediaId == "13" }
+            during(phone, exo, switch)
+            fetching.countDown()
+            waitForPlayer { switch.isCompleted }
+            after(phone, exo, failure)
+        } finally {
+            fetching.countDown()
+            phone.release()
+        }
+    }
+
+    @Test fun failedVersionGoesBackToTheOldOneAndKeepsPlaying() = switching("missing") { phone, exo, failure ->
+        assertTrue(failure != null)
+        waitForPlayer { exo.isPlaying }
+        assertEquals("11", exo.currentMediaItem?.mediaId)
+        assertEquals(listOf("11", "12"), phone.store.state.value.queue.map { it.id })
+        assertTrue(phone.store.state.value.isPlaying)
+        assertTrue(exo.currentPosition in 23_000L..30_000L)
+    }
+
+    @Test fun pausingWhileFetchingKeepsAFailedVersionSilent() = switching("missing", during = { phone, exo, _ ->
+        phone.togglePlayPause()
+        exo.addListener(object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = assertFalse(playWhenReady)
+        })
+    }) { phone, exo, failure ->
+        assertTrue(failure != null)
+        waitForPlayer { exo.playbackState == Player.STATE_READY }
+        assertEquals("11", exo.currentMediaItem?.mediaId)
+        assertFalse(exo.playWhenReady)
+        assertFalse(phone.store.state.value.isPlaying)
+        assertTrue(phone.store.currentPositionMs() in 23_000L..30_000L)
+    }
+
+    @Test fun pausingWhileFetchingStillFinishesTheVersion() = switching("other", during = { phone, _, _ ->
+        phone.pauseFromSession()
+    }) { phone, exo, failure ->
+        assertEquals(null, failure)
+        assertEquals("13", exo.currentMediaItem?.mediaId)
+        assertEquals(Player.STATE_READY, exo.playbackState)
+        assertFalse(exo.playWhenReady)
+        assertEquals("13", phone.store.state.value.currentTrack?.id)
+        assertFalse(phone.store.state.value.isPlaying)
+    }
+
+    @Test fun choosingAnotherSongWhileFetchingEndsTheSwitchQuietly() = switching("missing", during = { phone, _, switch ->
+        phone.selectQueueIndex(1)
+        waitForPlayer { switch.isCompleted }
+        phone.store.setErrorMessage("新歌自己的失败")
+    }) { phone, exo, failure ->
+        assertEquals(null, failure)
+        waitForPlayer { exo.isPlaying }
+        assertEquals("12", exo.currentMediaItem?.mediaId)
+        assertEquals("新歌自己的失败", phone.store.state.value.notice?.text)
+    }
+
+    @Test fun closingTheSheetStillRecoversAndSaysSo() = switching("missing", during = { _, _, switch ->
+        switch.cancel()
+    }) { phone, exo, _ ->
+        waitForPlayer { exo.isPlaying && phone.store.state.value.notice?.failed == true }
+        assertEquals("11", exo.currentMediaItem?.mediaId)
+    }
+
+    @Test fun shorterVersionDoesNotEndAtOnce() = switching("short", durationMs = 10_000L) { phone, exo, failure ->
+        assertEquals(null, failure)
+        assertEquals("13", phone.store.state.value.currentTrack?.id)
+        assertTrue(exo.currentPosition in 9_950L until 10_000L)
+    }
+
+    @Test fun pausedFailedSongCanStillChangeVersion() = runBlocking {
+        val phone = controller()
+        val exo = player()
+        phone.attachExternalPlayer(exo)
+        try {
+            val broken = FakeMvHost.track("11").copy(streamUrl = "$base/missing")
+            phone.playQueue(listOf(broken))
+            waitForPlayer { exo.playerError != null }
+            val switch = launch {
+                phone.switchVersion(broken, broken.copy(id = "13", streamUrl = "$base/other"),
+                    OutputTarget("local", "本机", "", OutputKind.Local))
+            }
+            waitForPlayer { switch.isCompleted }
+            assertEquals("13", exo.currentMediaItem?.mediaId)
+            assertEquals(Player.STATE_READY, exo.playbackState)
+            assertFalse(exo.playWhenReady)
         } finally { phone.release() }
     }
 

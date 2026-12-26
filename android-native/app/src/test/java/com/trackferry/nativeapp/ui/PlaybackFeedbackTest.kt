@@ -2,6 +2,7 @@ package com.trackferry.nativeapp.ui
 
 import androidx.compose.ui.graphics.Color
 import com.trackferry.nativeapp.model.ArtworkPalette
+import com.trackferry.nativeapp.model.PlayHistoryEntry
 import com.trackferry.nativeapp.model.PlaybackNotice
 import com.trackferry.nativeapp.model.PlaybackSnapshot
 import com.trackferry.nativeapp.model.Track
@@ -90,13 +91,27 @@ class PlaybackFeedbackTest {
         assertEquals("kuwo:2", song.copy(id = "online:kuwo:2").prepKey())
     }
 
-    @Test fun bufferingAndUnavailableSeekHaveDifferentReasons() {
+    @Test fun seekableSongsCanBeDraggedEvenWhileBuffering() {
         val tv = OutputKind.Tv
-        assertNull(seekBlockReason(tv, false, 1000L, true))
-        assertNotNull(seekBlockReason(tv, true, 1000L, true))
-        assertNotNull(seekBlockReason(OutputKind.Local, false, 0L, null))
-        assertNotNull(seekBlockReason(OutputKind.XiaoAi, false, 1000L, false))
+        for (waiting in listOf(false, true)) {
+            assertNull(seekBlockReason(tv, waiting, 1000L, true))
+            assertNull(seekBlockReason(OutputKind.XiaoAi, waiting, 1000L, true))
+            assertNull(seekBlockReason(OutputKind.Local, waiting, 1000L, null)) // 播放器还没就绪
+            assertNotNull(seekBlockReason(tv, waiting, 1000L, null)) // 电视没报
+            assertNotNull(seekBlockReason(OutputKind.Local, waiting, 0L, null))
+        }
+        // 本来就不能拖的，缓冲时也说真正的原因；电视缓冲中同网页，先说在缓冲
+        for (kind in listOf(OutputKind.Local, OutputKind.XiaoAi))
+            assertEquals(seekBlockReason(kind, false, 1000L, false), seekBlockReason(kind, true, 1000L, false))
         assertTrue(seekBlockReason(tv, false, 1000L, false) != seekBlockReason(tv, true, 1000L, false))
+    }
+
+    @Test fun replayKeepsTheRecordedSourceAndNeverCallsNameASource() {
+        val entry = PlayHistoryEntry("cmd-1", "", "歌", "", "", "", "", 0L, song.artwork, onlineKey = "name:abc")
+        assertEquals("online", entry.replayTrack().sourceKey)
+        assertEquals("kuwo", entry.copy(sourceKey = "kuwo").replayTrack().sourceKey)
+        assertEquals("netease", entry.copy(onlineKey = "netease:1", sourceKey = "library").replayTrack().sourceKey)
+        assertEquals("library", entry.copy(trackId = "7").replayTrack().sourceKey)
     }
 
     @Test fun commentAttributionNamesOnlyTheMatchedCoverSinger() {

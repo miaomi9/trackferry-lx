@@ -655,7 +655,7 @@ fun TrackFerryRoot(
                                     },
                                     playback = playback,
                                     lyrics = lyrics,
-                                    lyricSource = words?.from.orEmpty().ifBlank { if (words?.origin == "builtin") "内置歌词" else "" },
+                                    lyricSource = words?.from.orEmpty(),
                                     lyricChosen = words != null && words.choice != "auto",
                                     lyricFailed = currentTrack != null && app.networkRepository.lyricsFailed(currentTrack.id),
                                     offsetFailed = currentTrack != null && app.networkRepository.offsetFailed(currentTrack.id),

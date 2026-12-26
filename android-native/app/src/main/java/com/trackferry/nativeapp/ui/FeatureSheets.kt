@@ -25,6 +25,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import com.trackferry.nativeapp.design.spec
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -788,6 +790,73 @@ internal fun LyricsPickerDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun PlaylistToolsDialog(app: TrackFerryApp?, canExport: Boolean, onImport: () -> Unit, onDismiss: () -> Unit) {
+    val session = LocalListSession.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var archive by remember { mutableStateOf<java.io.File?>(null) }
+    DisposableEffect(session) { onDispose { archive?.delete(); archive = null } }
+    fun finish() {
+        archive?.delete()
+        archive = null
+        busy = false
+    }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val file = archive
+        if (uri == null || file == null || session?.current() != true) finish() else scope.launch {
+            val result = playbackResult {
+                withContext(Dispatchers.IO) {
+                    session.checkCurrent()
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                        file.inputStream().use { it.copyTo(output) }
+                    } ?: error("打不开这个位置")
+                }
+            }
+            finish()
+            if (session.current()) result.onSuccess { onDismiss() }.onFailure { error = it.message ?: "保存歌单失败" }
+        }
+    }
+    UpdateDialog("歌单工具", onDismiss) {
+        PlaylistToolRow(TfIcon.AddToPlaylist, "导入歌单", "支持 M3U8、TrackFerry JSON、CSV 或粘贴文本", !busy, onImport)
+        if (canExport && session != null && app != null) {
+            PlaylistToolRow(TfIcon.Download, if (busy) "正在导出…" else "导出全部歌单（ZIP）", "打包所有自建歌单与收藏，自动脱敏备份", !busy) {
+                if (busy || !session.current()) return@PlaylistToolRow
+                busy = true
+                error = null
+                scope.launch {
+                    playbackResult {
+                        // 服务端先成功返回 ZIP，再打开系统保存框，失败时不在用户目录留下空文件。
+                        val file = java.io.File.createTempFile("playlist-", ".zip", app.cacheDir)
+                        archive = file
+                        session.downloadPlaylistZip(file)
+                        session.checkCurrent()
+                        val stamp = java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
+                        save.launch("trackferry-playlists-$stamp.zip")
+                    }.onFailure { finish(); error = it.message ?: "导出歌单失败" }
+                }
+            }
+        }
+        error?.let { Text(it, color = LocalPalette.current.bad, fontSize = DesignTokens.TypeSize.caption) }
+    }
+}
+
+@Composable
+private fun PlaylistToolRow(icon: TfIcon, title: String, detail: String, enabled: Boolean, click: () -> Unit) {
+    val palette = LocalPalette.current
+    SheetOptionRow(onClick = click.takeIf { enabled }, modifier = Modifier.spec("lists.tool")) {
+        TfVectorIcon(icon, palette.ink2, size = DesignTokens.Layout.chipRadiusDp)
+        Column(Modifier.weight(1f).padding(horizontal = DesignTokens.Layout.spaceXlDp),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXsDp)) {
+            Text(title, color = palette.ink, fontWeight = FontWeight.SemiBold, fontSize = DesignTokens.TypeSize.body)
+            Text(detail, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+        }
+        TfVectorIcon(TfIcon.ChevronRight, palette.ink3, size = DesignTokens.Layout.gutterDp)
     }
 }
 

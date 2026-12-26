@@ -1058,7 +1058,7 @@ fun TrackFerryRoot(
                     is SheetRoute.History -> if (listen) "最近播放" else "点歌记录"
                     is SheetRoute.TrackMenu -> displayRoute.track.title
                     is SheetRoute.AddToPlaylist -> displayRoute.write.title ?: "把《${displayRoute.track.title}》加入"
-                    is SheetRoute.CreatePlaylist -> "新建本地歌单"
+                    is SheetRoute.CreatePlaylist -> createPlaylistTitle(library.playlistSources)
                     is SheetRoute.RecordDetail -> "这条点歌"
                     null -> ""
                 }
@@ -1067,7 +1067,6 @@ fun TrackFerryRoot(
                         displayRoute.track.artist,
                         formatTrackDurationText(displayRoute.track.durationMs),
                     ).filter { it.isNotBlank() }.joinToString("　")
-                    is SheetRoute.CreatePlaylist -> "保存在 TrackFerry 本地。"
                     else -> null
                 }
                 val sheetHeaderAction: (@Composable () -> Unit)? = if (displayRoute is SheetRoute.Eq) {
@@ -1468,22 +1467,19 @@ fun TrackFerryRoot(
                                     },
                                 )
 
-                                is SheetRoute.CreatePlaylist -> CreatePlaylistSheetContent(
-                                    resetKey = route,
-                                    onCancel = {
-                                        app.haptics.lightTick()
-                                        popSheet()
-                                    },
-                                    onCreate = { name, desc ->
-                                        app.haptics.lightTick()
-                                        scope.launch {
-                                            val created = runCatching { app.repository.createPlaylist(name, desc) }.getOrElse {
-                                                app.playbackStore.setErrorMessage(it.message ?: "创建歌单失败")
-                                                return@launch
-                                            }
-                                            clearSheets()
-                                            route.pendingTrack?.let { track ->
-                                                runCatching { app.repository.addTrackToPlaylist(created.id, track.id) }
+                                is SheetRoute.CreatePlaylist -> NewPlaylistForm(
+                                    sources = library.playlistSources,
+                                    adding = route.pendingTrack != null,
+                                    isOpen = { sheetStack.lastOrNull() === route },
+                                    onCancel = { app.haptics.lightTick(); popSheet() },
+                                    onCreated = { created ->
+                                        clearSheets()
+                                        if (route.pendingTrack == null) {
+                                            pendingLibraryRoute = LibraryRoute.PlaylistDetail(created.id)
+                                        } else {
+                                            // 仅沙盒从加歌页另开新建抽屉。联网时表单直接复用上层的写入结果。
+                                            entryScope.launch {
+                                                playbackResult { app.sandboxRepository.addTrackToPlaylist(created.id, route.pendingTrack.id) }
                                                     .onFailure { app.playbackStore.setErrorMessage("歌单已创建，加歌失败。${it.message.orEmpty()}") }
                                             }
                                         }

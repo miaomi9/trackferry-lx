@@ -16,6 +16,7 @@ import com.trackferry.nativeapp.model.OutputKind
 import com.trackferry.nativeapp.model.OutputTarget
 import com.trackferry.nativeapp.model.PairingSession
 import com.trackferry.nativeapp.model.Playlist
+import com.trackferry.nativeapp.model.PlaylistSource
 import com.trackferry.nativeapp.model.SyncedPlaylistSummary
 import com.trackferry.nativeapp.model.Track
 import kotlinx.coroutines.Dispatchers
@@ -2327,7 +2328,13 @@ class ClientApiService(
             }
         }
 
-        private fun parsePlaylistObject(obj: JSONObject, baseUrl: String = ""): Playlist {
+        internal fun playlistSources(root: JSONObject): List<PlaylistSource> = root.optJSONArray("sources").objects()
+            .mapNotNull { item ->
+                val id = item.optString("id").ifBlank { return@mapNotNull null }
+                PlaylistSource(id, item.optString("name").ifBlank { id }, item.optBoolean("can_create", id == "local"))
+            }.distinctBy { it.id }.ifEmpty { listOf(PlaylistSource.Local) }
+
+        internal fun parsePlaylistObject(obj: JSONObject, baseUrl: String = ""): Playlist {
             val id = obj.optString("id").ifBlank { obj.optString("guid").ifBlank { "pl-${abs(obj.toString().hashCode())}" } }
             val guid = obj.optString("guid").ifBlank { id }
             val name = obj.optString("name", "未命名歌单")

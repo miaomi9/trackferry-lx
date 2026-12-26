@@ -365,11 +365,14 @@ fun LibraryScreen(
                         onPlayFromIndex = { list, idx -> onPlayQueue(list, idx) },
                         onToggleFavorite = onToggleFavorite,
                         onOpenTrackMenu = openMenu,
-                        onRenamePlaylist = { nextName -> actions?.renamePlaylist(pl.id, nextName) },
-                        onDeletePlaylist = { actions?.deletePlaylist(pl.id) },
+                        onRenamePlaylist = { nextName -> checkNotNull(actions).renamePlaylist(pl.guid.ifBlank { pl.id }, nextName) },
+                        onDeletePlaylist = {
+                            checkNotNull(actions).deletePlaylist(pl.guid.ifBlank { pl.id })
+                            if (route == r) route = LibraryRoute.PlaylistsCatalog
+                        },
                     )
-                } else {
-                    route = LibraryRoute.Root
+                } else if (route == r) {
+                    route = LibraryRoute.PlaylistsCatalog
                 }
             }
 
@@ -1042,7 +1045,7 @@ private fun LibraryHomeContent(
                         specId = "library.shelfTitle",
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp)) {
-                        ShelfQuietButton("新建本地歌单", onOpenCreatePlaylist)
+                        ShelfQuietButton(createPlaylistTitle(library.playlistSources), onOpenCreatePlaylist)
                         ShelfQuietButton("导入") { importOpen = true }
                     }
                 }

@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.trackferry.nativeapp.data.SandboxRepository
@@ -131,6 +132,25 @@ class SpecParityTest {
         rule.onNodeWithText("已选 0 首").assertIsDisplayed()
         rule.onNodeWithText("取消").performClick()
         bar.assertDoesNotExist()
+    }
+
+    @Test
+    fun playlistNameKeepsItsValueAcrossDestinationLimits() {
+        val sources = listOf(com.trackferry.nativeapp.model.PlaylistSource.Local,
+            com.trackferry.nativeapp.model.PlaylistSource("feiniu", "乙", true),
+            com.trackferry.nativeapp.model.PlaylistSource("other", "丙", false))
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                com.trackferry.nativeapp.ui.NewPlaylistForm(sources, isOpen = { true }, onCancel = {}, onCreated = {})
+            }
+        }
+        rule.onNodeWithText("丙").assertDoesNotExist()
+        rule.onNodeWithTag("lists.name").performTextInput("歌".repeat(40))
+        rule.onNodeWithText("创建歌单").assertIsEnabled()
+        rule.onNodeWithText("乙").performClick()
+        rule.onNodeWithText("创建歌单").assertIsNotEnabled()
+        rule.onNodeWithText(sources.first().name).performClick()
+        rule.onNodeWithText("创建歌单").assertIsEnabled()
     }
 
     @Test

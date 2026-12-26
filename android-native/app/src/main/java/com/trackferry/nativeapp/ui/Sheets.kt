@@ -117,6 +117,10 @@ import com.trackferry.nativeapp.model.OutputTarget
 import com.trackferry.nativeapp.model.PlayHistoryEntry
 import com.trackferry.nativeapp.model.PlaybackSnapshot
 import com.trackferry.nativeapp.model.Playlist
+import com.trackferry.nativeapp.model.PlaylistSource
+import com.trackferry.nativeapp.design.spec
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import com.trackferry.nativeapp.model.QualityTier
 import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.player.EqState
@@ -155,7 +159,7 @@ sealed interface SheetRoute {
     class AddToPlaylist(val track: Track) : SheetRoute {
         internal val write = PlaylistWriteState()
     }
-    data class CreatePlaylist(val pendingTrack: Track? = null) : SheetRoute
+    class CreatePlaylist(val pendingTrack: Track? = null) : SheetRoute
     data class RecordDetail(val entry: PlayHistoryEntry) : SheetRoute
 }
 
@@ -2927,109 +2931,90 @@ private fun RecordFactRow(
     }
 }
 
-/**
- * 6. 新建本地歌单抽屉（严格对齐 `AddTo.tsx` `NewList`）
- */
+internal fun createPlaylistTitle(sources: List<PlaylistSource>) =
+    if (sources.count { it.canCreate } > 1) "新建歌单" else "新建本地歌单"
+
 @Composable
-fun CreatePlaylistBottomSheet(
-    visible: Boolean,
-    onDismiss: () -> Unit,
-    showBack: Boolean = false,
-    onBack: (() -> Unit)? = null,
-    onCancel: () -> Unit = onDismiss,
-    onCreate: (name: String, description: String) -> Unit,
-) {
-    GlassBottomSheet(
-        visible = visible,
-        title = "新建本地歌单",
-        subtitle = "保存在 TrackFerry 本地。",
-        onDismiss = onDismiss,
-        showBack = showBack,
-        onBack = onBack,
+private fun PlaylistSourceChips(chips: List<PlaylistSource>, selected: String, busy: Boolean, onSelect: (String) -> Unit) {
+    val palette = LocalPalette.current
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        CreatePlaylistSheetContent(
-            resetKey = visible,
-            onCancel = onCancel,
-            onCreate = onCreate,
-        )
+        keyedItems(chips, key = { it.id }) { src ->
+            val on = selected == src.id
+            Text(
+                text = src.name,
+                color = if (on) palette.inkBright else palette.ink2,
+                fontSize = DesignTokens.TypeSize.micro,
+                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (on) palette.ink.copy(alpha = 0.14f) else palette.ink.copy(alpha = 0.06f))
+                    .clickable(enabled = !busy) { onSelect(src.id) }
+                    .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
+            )
+        }
     }
 }
 
+/** 曲库、全部歌单与加歌抽屉共用同一个 NewList。切换来源时保留已经输入的名字。 */
 @Composable
-internal fun CreatePlaylistSheetContent(
-    resetKey: Any?,
-    onCancel: () -> Unit,
-    onCreate: (name: String, description: String) -> Unit,
+internal fun NewPlaylistForm(
+    sources: List<PlaylistSource>, initial: String = "local", adding: Boolean = false,
+    write: PlaylistWriteState = remember { PlaylistWriteState() },
+    scope: kotlinx.coroutines.CoroutineScope = rememberCoroutineScope(),
+    isOpen: () -> Boolean, onCancel: () -> Unit, onCreated: (Playlist) -> Unit,
 ) {
+    val app = LocalContext.current.applicationContext as? TrackFerryApp
+    val session = LocalListSession.current
     val palette = LocalPalette.current
-    var name by remember(resetKey) { mutableStateOf("") }
-    val canSubmit = name.trim().isNotEmpty()
-    val glassHiBg = if (palette.isDark) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.80f)
-    val glassHiRim = if (palette.isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.95f)
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        val fieldColors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = palette.inkBright,
-            unfocusedTextColor = palette.ink,
-            focusedBorderColor = palette.stone,
-            unfocusedBorderColor = palette.line,
-            focusedLabelColor = palette.stone,
-            unfocusedLabelColor = palette.ink3,
-            cursorColor = palette.stone,
-        )
-
-        OutlinedTextField(
-            value = name,
-            onValueChange = { if (it.length <= 32) name = it },
-            label = { Text("歌单名称") },
-            placeholder = { Text("输入歌单名称（最多 32 字）", color = palette.ink3) },
-            singleLine = true,
-            colors = fieldColors,
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Spacer(Modifier.height(16.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(52.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(glassHiBg)
-                    .border(1.dp, glassHiRim, RoundedCornerShape(20.dp))
-                    .clickable(onClick = onCancel),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "取消",
-                    color = palette.ink,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(52.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(if (canSubmit) palette.ink else palette.elevated)
-                    .clickable(enabled = canSubmit) {
-                        onCreate(name.trim(), "")
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "创建歌单",
-                    color = if (canSubmit) palette.inkInv else palette.ink3,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
+    var name by remember { mutableStateOf("") }
+    var source by remember { mutableStateOf(initial) }
+    var busy by write.busy
+    var error by write.error
+    val creatable = sources.filter { it.canCreate }.ifEmpty { listOf(PlaylistSource.Local) }
+    val destination = creatable.firstOrNull { it.id == source } ?: creatable.firstOrNull { it.id == "local" } ?: creatable.first()
+    val limit = if (destination.id == "feiniu") 32 else 40
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceLgDp)) {
+        OutlinedTextField(value = name, onValueChange = {
+            if (it.length <= limit || it.length < name.length) { name = it; error = null }
+        }, label = { Text("歌单名称") }, placeholder = { Text("输入歌单名称") }, singleLine = true, enabled = !busy,
+            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = palette.inkBright, unfocusedTextColor = palette.ink,
+                focusedBorderColor = palette.stone, unfocusedBorderColor = palette.line, focusedLabelColor = palette.stone,
+                unfocusedLabelColor = palette.ink3, cursorColor = palette.stone),
+            modifier = Modifier.fillMaxWidth().spec("lists.name").focusRequester(focus))
+        if (creatable.size > 1) {
+            Text("保存到", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+            PlaylistSourceChips(creatable, destination.id, busy) { source = it; error = null }
+        } else Text("保存在 ${destination.name}。", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+        error?.let { Text(it, color = palette.bad, fontSize = DesignTokens.TypeSize.caption) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            PwaButton("取消", kind = PwaBtnKind.Quiet, small = true, enabled = !busy, onClick = onCancel)
+            Spacer(Modifier.width(DesignTokens.Layout.spaceMdDp))
+            PwaButton(when { !busy -> "创建歌单"; adding -> "正在新建并加入"; else -> "正在新建" },
+                kind = PwaBtnKind.Primary, small = true, enabled = !busy && name.isNotBlank() && name.length <= limit,
+                onClick = {
+                    if (busy || !isOpen() || name.isBlank() || name.length > limit) return@PwaButton
+                    if (app == null || session == null || !session.current()) {
+                        error = "未连接到 TrackFerry 服务端"
+                        return@PwaButton
+                    }
+                    app.haptics.lightTick()
+                    busy = true
+                    error = null
+                    scope.launch {
+                        val result = playbackResult {
+                            if (app.serverConfig.value.isSandboxMode) app.repository.createPlaylist(name.trim())
+                            else app.networkRepository.createPlaylistAt(session, name, destination.id)
+                        }
+                        busy = false
+                        if (isOpen() && session.current()) result.onSuccess(onCreated).onFailure { error = it.message ?: "新建歌单失败" }
+                    }
+                })
         }
     }
 }
@@ -4503,12 +4488,6 @@ fun AddToPlaylistBottomSheet(
     }
 }
 
-private data class RemoteAddPlaylistSource(
-    val id: String,
-    val name: String,
-    val canCreate: Boolean,
-)
-
 private data class RemoteAddPlaylistItem(
     val guid: String,
     val name: String,
@@ -4552,9 +4531,7 @@ internal fun AddToPlaylistSheetContent(
     var canRemoteAcquire by remember(track?.id) { mutableStateOf(false) }
     var selectedSource by remember(track?.id) { mutableStateOf("all") }
     var makingNew by remember(track?.id) { mutableStateOf(false) }
-    var newListName by remember(track?.id) { mutableStateOf("") }
-    var newListDest by remember(track?.id) { mutableStateOf("local") }
-    var remoteSources by remember(track?.id) { mutableStateOf<List<RemoteAddPlaylistSource>>(emptyList()) }
+    var remoteSources by remember(track?.id) { mutableStateOf<List<PlaylistSource>>(emptyList()) }
     var remotePlaylists by remember(track?.id) { mutableStateOf<List<RemoteAddPlaylistItem>>(emptyList()) }
     var unavailableNames by remember(track?.id) { mutableStateOf<List<String>>(emptyList()) }
 
@@ -4578,23 +4555,7 @@ internal fun AddToPlaylistSheetContent(
             if (it.isFailure && isOnlineTrack) playbackResult { session.request("GET", "/api/library/playlists?source=local") } else it
         }
         plRes.onSuccess { root ->
-            val srcArr = root.optJSONArray("sources")
-            val parsedSrc = buildList {
-                if (srcArr != null) {
-                    for (i in 0 until srcArr.length()) {
-                        val o = srcArr.optJSONObject(i) ?: continue
-                        val sid = o.optString("id").ifBlank { continue }
-                        add(
-                            RemoteAddPlaylistSource(
-                                id = sid,
-                                name = o.optString("name").ifBlank { sid },
-                                canCreate = o.optBoolean("can_create", sid == "local"),
-                            ),
-                        )
-                    }
-                }
-            }.ifEmpty { listOf(RemoteAddPlaylistSource("local", "TrackFerry 本地", true)) }
-
+            val parsedSrc = com.trackferry.nativeapp.network.ClientApiService.playlistSources(root)
             val plArr = root.optJSONArray("playlists")
             val parsedPl = buildList {
                 if (plArr != null) {
@@ -4729,7 +4690,7 @@ internal fun AddToPlaylistSheetContent(
         return
     }
 
-    val locations = remoteSources.ifEmpty { listOf(RemoteAddPlaylistSource("local", "TrackFerry 本地", true)) }
+    val locations = remoteSources.ifEmpty { listOf(PlaylistSource.Local) }
     val filtered = remember(remotePlaylists, selectedSource) {
         remotePlaylists.filter { item ->
             !item.readOnly && (selectedSource == "all" || selectedSource == (if (item.local) "local" else item.guid.substringBefore('~')))
@@ -4748,7 +4709,7 @@ internal fun AddToPlaylistSheetContent(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
     ) {
-        if (!errorMsg.isNullOrBlank()) {
+        if (!makingNew && !errorMsg.isNullOrBlank()) {
             Text(text = errorMsg.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
         }
         if (isOnlineTrack) {
@@ -4767,26 +4728,7 @@ internal fun AddToPlaylistSheetContent(
         }
         // 多来源歌单筛选胶囊（对齐 AddTo.tsx:149 ListSourcePicker）
         if ((!isOnlineTrack || canRemoteAcquire) && locations.size > 1 && !makingNew) {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                val chips = listOf(RemoteAddPlaylistSource("all", "全部歌单", false)) + locations
-                keyedItems(chips, key = { it.id }) { src ->
-                    val on = selectedSource == src.id
-                    Text(
-                        text = src.name,
-                        color = if (on) palette.inkBright else palette.ink2,
-                        fontSize = DesignTokens.TypeSize.micro,
-                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (on) palette.ink.copy(alpha = 0.14f) else palette.ink.copy(alpha = 0.06f))
-                            .clickable(enabled = !busy) { selectedSource = src.id }
-                            .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
-                    )
-                }
-            }
+            PlaylistSourceChips(listOf(PlaylistSource("all", "全部歌单", false)) + locations, selectedSource, busy) { selectedSource = it }
         }
 
         if (loading) {
@@ -4797,75 +4739,9 @@ internal fun AddToPlaylistSheetContent(
                 modifier = Modifier.padding(vertical = DesignTokens.Layout.gutterDp),
             )
         } else if (makingNew) {
-            val creatable = locations.filter { it.canCreate }.ifEmpty { listOf(RemoteAddPlaylistSource("local", "TrackFerry 本地", true)) }
-            val activeDest = creatable.firstOrNull { it.id == newListDest } ?: creatable.first()
-            Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
-                OutlinedTextField(
-                    value = newListName,
-                    onValueChange = { newListName = it.take(if (activeDest.id == "feiniu") 32 else 40) },
-                    label = { Text("歌单名称") },
-                    placeholder = { Text("输入歌单名称") },
-                    singleLine = true,
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (creatable.size > 1) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                        creatable.forEach { d ->
-                            val on = d.id == activeDest.id
-                            Text(
-                                text = d.name,
-                                color = if (on) palette.inkBright else palette.ink2,
-                                fontSize = DesignTokens.TypeSize.micro,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (on) palette.ink.copy(alpha = 0.14f) else palette.ink.copy(alpha = 0.06f))
-                                    .clickable(enabled = !busy) { newListDest = d.id }
-                                    .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
-                            )
-                        }
-                    }
-                } else {
-                    Text(text = "保存在 ${activeDest.name}。", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PwaButton(text = "取消", kind = PwaBtnKind.Quiet, enabled = !busy, onClick = { makingNew = false })
-                    Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-                    PwaButton(
-                        text = if (busy) "正在新建并加入…" else "创建歌单",
-                        kind = PwaBtnKind.Primary,
-                        enabled = !busy && newListName.trim().isNotEmpty(),
-                        onClick = {
-                            val title = newListName.trim()
-                            if (busy || title.isEmpty() || !isOpen() || session == null) return@PwaButton
-                            busy = true
-                            errorMsg = null
-                            scope.launch {
-                                val createBody = JSONObject().put("name", title).put("source", activeDest.id)
-                                playbackResult { session.request("POST", "/api/lists", createBody) }
-                                    .onSuccess { created ->
-                                        val guid = created.optString("guid").ifBlank { created.optString("id") }
-                                        val createdName = created.optString("name").ifBlank { title }
-                                        busy = false
-                                        if (guid.isNotBlank()) {
-                                            submitWrite(createdName, listOf(guid))
-                                        } else {
-                                            errorMsg = "新建歌单返回缺少标识"
-                                        }
-                                    }
-                                    .onFailure { err ->
-                                        busy = false
-                                        errorMsg = err.message ?: "新建歌单失败"
-                                    }
-                            }
-                        },
-                    )
-                }
-            }
+            NewPlaylistForm(locations, initial = selectedSource, adding = true, write = write, scope = scope,
+                isOpen = isOpen, onCancel = { makingNew = false; errorMsg = null },
+                onCreated = { created -> submitWrite(created.name, listOf(created.guid.ifBlank { created.id })) })
         } else {
             LazyColumn(
                 modifier = Modifier
@@ -4879,8 +4755,6 @@ internal fun AddToPlaylistSheetContent(
                         showCheckWhenSelected = false,
                         onClick = {
                             if (!busy) {
-                                newListDest = if (selectedSource == "all") "local" else selectedSource
-                                newListName = ""
                                 makingNew = true
                             }
                         },

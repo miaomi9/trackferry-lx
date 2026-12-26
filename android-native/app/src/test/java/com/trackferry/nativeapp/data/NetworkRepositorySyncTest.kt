@@ -192,6 +192,41 @@ class NetworkRepositorySyncTest {
     }
 
     @Test
+    fun playlistCreationAndBackupStayWithTheOriginalServer() = runBlocking {
+        val base = "http://127.0.0.1:${server.address.port}"
+        var config = ServerConfig(lanUrl = base, deviceToken = validToken, serverId = serverId)
+        val api = ClientApiService()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repo = NetworkRepository(filesDir = filesDir, apiService = api, routeSelector = RouteSelector(api),
+            serverConfigProvider = { config }, routeStatusProvider = { RouteStatus(kind = RouteKind.Lan, activeUrl = base, serverId = serverId) }, scope = scope)
+        val sent = AtomicReference("")
+        server.createContext("/api/lists") { ex ->
+            sent.set(org.json.JSONObject(ex.requestBody.bufferedReader().readText()).getString("source"))
+            respond(ex, 200, """{"guid":"feiniu~1","name":"测试","local":false,"can_manage":true}""")
+        }
+        val bytes = java.io.ByteArrayOutputStream().apply {
+            java.util.zip.ZipOutputStream(this).use { it.putNextEntry(java.util.zip.ZipEntry("list.json")); it.write(byteArrayOf(1, 2)) }
+        }.toByteArray()
+        server.createContext("/api/client/v1/playlists/export.zip") { ex ->
+            ex.responseHeaders.set("Content-Type", "application/zip")
+            ex.sendResponseHeaders(200, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        try {
+            repo.awaitMirror()
+            val session = repo.ListSession()
+            val created = repo.createPlaylistAt(session, "测试", "feiniu")
+            assertEquals("feiniu", sent.get())
+            assertTrue(!created.isLocal && created in repo.library.value.playlists)
+            val file = File(filesDir, "test.zip")
+            session.downloadPlaylistZip(file)
+            assertTrue(file.readBytes().contentEquals(bytes))
+            config = config.copy(serverId = "other")
+            assertTrue(runCatching { session.downloadPlaylistZip(file) }.isFailure)
+        } finally { scope.cancel() }
+    }
+
+    @Test
     fun playlistEntryRemovalUsesServerPermissionAndActualRef() = runBlocking {
         assertTrue(com.trackferry.nativeapp.ui.canManagePlaylist(true, false, true))
         assertTrue(!com.trackferry.nativeapp.ui.canManagePlaylist(false, false, false))

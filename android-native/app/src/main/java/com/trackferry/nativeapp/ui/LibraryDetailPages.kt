@@ -247,7 +247,7 @@ private fun PwaKindChips(
 /**
  * 1:1 移植 `web/src/pages/Library.tsx` 的 `PlaylistsPage`（全部歌单页）+ `NeteaseShelf` + `FollowNetease`：
  * - 顶部：纯文字 `← 曲库` + 输出设备胶囊；
- * - `.list-head`：`歌单` + `N 个` + `.btn-quiet`「新建本地歌单」；
+ * - 右上角加号新建歌单，更多按钮打开歌单工具；
  * - 多来源时显示 `.kind-chips`（`全部歌单` / `TrackFerry 本地`）；
  * - 仅 `lists.size > 12` 时显示 `找歌单` 过滤框；
  * - 2 列歌单网格；
@@ -321,6 +321,9 @@ internal fun PlaylistsCatalogScreenV2(
             }
         }
         item(key = "pls_head") {
+            val session = LocalListSession.current
+            val active = LocalTabActive.current
+            var toolsOpen by remember(session, active) { mutableStateOf(false) }
             var importOpen by remember { mutableStateOf(false) }
             val ctxApp = LocalContext.current.applicationContext as? TrackFerryApp
             val importScope = rememberCoroutineScope()
@@ -355,6 +358,7 @@ internal fun PlaylistsCatalogScreenV2(
                         modifier = Modifier
                             .size(DesignTokens.Layout.sheetHandleWidthDp)
                             .clip(CircleShape)
+                            .semantics { contentDescription = createPlaylistTitle(library.playlistSources) }
                             .clickable(onClick = onOpenCreatePlaylist),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -368,7 +372,8 @@ internal fun PlaylistsCatalogScreenV2(
                         modifier = Modifier
                             .size(DesignTokens.Layout.sheetHandleWidthDp)
                             .clip(CircleShape)
-                            .clickable { importOpen = true },
+                            .semantics { contentDescription = "更多歌单操作" }
+                            .clickable { toolsOpen = true },
                         contentAlignment = Alignment.Center,
                     ) {
                         TfVectorIcon(
@@ -378,6 +383,10 @@ internal fun PlaylistsCatalogScreenV2(
                         )
                     }
                 }
+            }
+            if (toolsOpen && active) {
+                PlaylistToolsDialog(ctxApp, canExport = isLive && sourceFiltered.isNotEmpty(),
+                    onImport = { toolsOpen = false; importOpen = true }, onDismiss = { toolsOpen = false })
             }
             if (importOpen) {
                 PlaylistImportDialog(
@@ -2609,7 +2618,7 @@ internal fun PlaylistDetailScreen(
                                             if (isDelete) onDeletePlaylist() else onRenamePlaylist(next)
                                         }.onSuccess {
                                             editingMode = null
-                                            if (isDelete) onBack() else displayName = next
+                                            if (!isDelete) displayName = next
                                         }.onFailure { app?.playbackStore?.setErrorMessage(it.message ?: "歌单修改失败") }
                                     }
                                 },

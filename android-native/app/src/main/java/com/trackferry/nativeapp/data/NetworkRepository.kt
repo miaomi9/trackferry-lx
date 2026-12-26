@@ -795,6 +795,36 @@ class NetworkRepository(
             response.getOrThrow()
         }
 
+        suspend fun downloadPlaylistZip(file: java.io.File) = withContext(Dispatchers.IO) {
+            val (base, token) = connection()
+            val request = okhttp3.Request.Builder().url("$base/api/client/v1/playlists/export.zip")
+                .header("Authorization", "Bearer $token").build()
+            val client = apiService.okHttpClient().newBuilder().readTimeout(40, java.util.concurrent.TimeUnit.SECONDS).build()
+            client.newCall(request).execute().use { response ->
+                checkCurrent()
+                if (!response.isSuccessful) {
+                    val message = if (response.code == 404) "当前服务端不支持导出全部歌单" else
+                        ClientApiService.extractErrorMessage(response.body?.string().orEmpty(), "导出歌单失败")
+                    error(message)
+                }
+                val body = response.body ?: error("没有收到歌单备份")
+                check(body.contentType()?.subtype == "zip") { "未收到 ZIP 歌单备份，请检查服务端版本" }
+                body.byteStream().use { input ->
+                    file.outputStream().use { output ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            ensureActive()
+                            checkCurrent()
+                            output.write(buffer, 0, n)
+                        }
+                    }
+                }
+                check(file.length() > 0L) { "没有收到歌单备份" }
+            }
+        }
+
         suspend fun favoriteState(track: Track): FavoriteState {
             val (base, token) = connection()
             val id = if (track.id.toLongOrNull() != null) track.id else resolveOnlineKeyForTrack(track)
@@ -993,24 +1023,21 @@ class NetworkRepository(
         return changed
     }
 
-    override suspend fun createPlaylist(name: String, description: String): Playlist {
+    override suspend fun createPlaylist(name: String, description: String): Playlist =
+        createPlaylistAt(ListSession(), name, "local")
+
+    internal suspend fun createPlaylistAt(session: ListSession, name: String, source: String): Playlist {
         val trimmed = name.trim()
         require(trimmed.isNotEmpty()) { "请输入歌单名" }
-        val response = confirmedWrite("POST", "/api/lists", JSONObject().put("name", trimmed)).getOrThrow()
-        val id = response.optString("guid").ifBlank { response.optString("id") }
-        check(id.isNotBlank()) { "未收到歌单编号，请刷新" }
-        val playlist = Playlist(
-            id = id,
-            name = response.optString("name", trimmed),
-            description = "0 首曲目",
-            trackIds = emptyList(),
-            artwork = ClientApiService.paletteForSeed(id + trimmed),
-            updatedLabel = "刚刚创建",
-            guid = id,
-            isLocal = true,
-        )
+        val response = session.request("POST", "/api/lists", JSONObject().put("name", trimmed).put("source", source))
+        session.checkCurrent()
+        val guid = response.optString("guid").ifBlank { response.optString("id") }
+        check(guid.isNotBlank()) { "新建歌单返回缺少标识" }
+        if (!response.has("local")) response.put("local", source == "local")
+        if (!response.has("name")) response.put("name", trimmed)
+        val playlist = ClientApiService.parsePlaylistObject(response).copy(updatedLabel = "刚刚创建")
         _library.update { snap ->
-            snap.copy(playlists = listOf(playlist) + snap.playlists.filterNot { it.id == id })
+            snap.copy(playlists = listOf(playlist) + snap.playlists.filterNot { it.id == playlist.id || it.guid == guid })
         }
         persistMirrorAsync()
         return playlist
@@ -1368,7 +1395,7 @@ class NetworkRepository(
                         pl.copy(trackIds = prev.trackIds)
                     } else pl
                 }
-                _library.update { cur -> cur.copy(playlists = mergedPls) }
+                _library.update { cur -> cur.copy(playlists = mergedPls, playlistSources = ClientApiService.playlistSources(res)) }
                 val handle = ensureRustLibraryHandle()
                 val plArr = res.optJSONArray("playlists")
                 if (handle != 0L && plArr != null) {

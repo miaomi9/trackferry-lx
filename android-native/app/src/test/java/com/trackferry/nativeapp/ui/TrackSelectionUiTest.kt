@@ -58,6 +58,41 @@ class TrackSelectionUiTest {
         rule.runOnIdle { assertEquals(1, selection.count); assertEquals(2, opened.size) }
     }
 
+    @Test fun returningFromAlbumPreservesCatalogPageAndScroll() {
+        val original = SandboxRepository().library.value
+        val albums = List(48) { i -> original.albums.first().copy(id = "test-$i", title = "第${i + 1}张", addedMs = 100L - i) }
+        val library = original.copy(albums = albums, albumCount = null, trackCount = null)
+        val pending = mutableStateOf<LibraryRoute?>(LibraryRoute.AlbumsCatalog)
+        val restore = StateRestorationTester(rule)
+        restore.setContent {
+            TrackFerryTheme(ThemePreset.Mist) {
+                CompositionLocalProvider(LocalHazeState provides null, LocalGlassBlurEnabled provides false) {
+                    LibraryScreen(library, null, com.trackferry.nativeapp.model.OutputTarget("local", "本机", "",
+                        com.trackferry.nativeapp.model.OutputKind.Local), {}, {}, {}, { _, _ -> }, {}, {},
+                        pendingRoute = pending.value, onConsumePendingRoute = { pending.value = null })
+                }
+            }
+        }
+        fun waitFor(title: String) = rule.waitUntil(5000) {
+            rule.onAllNodesWithText(title, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        waitFor(albums.first().title)
+        rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("下一页"))
+        rule.onNodeWithText("下一页").performClick()
+        waitFor(albums[24].title)
+        val target = albums.last().title
+        rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(target))
+        fun tile() = rule.onNodeWithText(target, useUnmergedTree = true)
+        val top = tile().fetchSemanticsNode().boundsInRoot.top
+        tile().performTouchInput { click() }
+        rule.waitForIdle()
+        restore.emulateSavedInstanceStateRestore()
+        rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        waitFor(target)
+        rule.waitForIdle()
+        assertEquals(top, tile().fetchSemanticsNode().boundsInRoot.top, 1f)
+    }
+
     @Test fun restoredLibraryOpensTheSameDetailBeforeHandlingBack() {
         val snapshot = SandboxRepository().library.value
         val start = mutableStateOf<LibraryRoute?>(LibraryRoute.ArtistDetail(snapshot.artists.first().id, snapshot.artists.first()))

@@ -32,6 +32,12 @@ public sealed partial class AppServices
         var mv = new MvController(new MvHost(this));
         mv.Changed += () =>
         {
+            // 控制器确认这一次打开仍有效后，才把新播放器交给画面。
+            if (mv.Player is MvPlayer player && player != _mvPlayer)
+            {
+                _mvPlayer = player;
+                MvPlayerChanged?.Invoke(player);
+            }
             ReturnMvOutput();
             if (Mv.Show is not { Phase: MvPhase.Failed } failed) return;
             MvTracks.Forget(failed.Track.Id); // 重试时重新读一遍，文件可能换过
@@ -144,13 +150,19 @@ public sealed partial class AppServices
 
     private Task SetSongAsync(bool play) => PlaybackStore.IsPlaying == play ? Task.CompletedTask : PlaybackStore.TogglePlayPauseAsync();
 
-    public Task NextTrackAsync() => MvTakes(Mv.Skip) ? Task.CompletedTask : PlaybackStore.NextAsync();
-    public Task PreviousTrackAsync() => MvTakes(() => Mv.SeekTo(0)) ? Task.CompletedTask : PlaybackStore.PreviousAsync();
-    /// <summary>看 MV 时停止键当暂停：关掉 MV 的话歌会接着响。</summary>
+    public Task NextTrackAsync() => MvTakes(Mv.Skip) ? Task.CompletedTask : ChangeSongAsync(true);
+    public Task PreviousTrackAsync() => MvTakes(() => Mv.SeekTo(0)) ? Task.CompletedTask : ChangeSongAsync(false);
+
+    private Task ChangeSongAsync(bool next)
+    {
+        if (Mv.Show?.Phase == MvPhase.Opening) OnUi(Mv.Abandon);
+        return next ? PlaybackStore.NextAsync() : PlaybackStore.PreviousAsync();
+    }
+
     public Task StopPlaybackAsync()
     {
-        if (MvTakes(Mv.Pause)) return Task.CompletedTask;
-        if (Mv.Show is not null) OnUi(() => Mv.SongKey(play: false));
+        if (MvTakes(Mv.Stop)) return Task.CompletedTask;
+        if (Mv.Show is not null) OnUi(Mv.Stop);
         return PlaybackStore.StopAsync();
     }
     public Task SeekPlaybackAsync(TimeSpan to) => MvTakes(() => Mv.SeekTo(to.TotalSeconds)) ? Task.CompletedTask : PlaybackStore.CommitSeekAsync(to);
@@ -213,8 +225,6 @@ public sealed partial class AppServices
                 app._mvPlayer = null;
                 app.MvPlayerChanged?.Invoke(null);
             };
-            app._mvPlayer = player;
-            app.MvPlayerChanged?.Invoke(player);
             return player;
         }
 

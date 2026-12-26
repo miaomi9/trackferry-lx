@@ -919,6 +919,7 @@
 }
 
 .folder-hero-actions > .btn {
+  gap: 10px;
   box-shadow: none;
 }
 

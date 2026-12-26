@@ -466,6 +466,8 @@ class PlaybackStore(
     fun computeNextIndex(autoAdvance: Boolean = false): Int = synchronized(queueLock) {
         val s = _state.value
         if (s.queue.isEmpty()) return@synchronized -1
+        // 网页 next：只剩一首时只有单曲循环自动重播，手动下一首仍走原规则。
+        if (autoAdvance && s.queue.size == 1 && s.playMode != PlayMode.RepeatOne) return@synchronized -1
         val policy = if (autoAdvance) 0 else 1
         queueCommand("navigate") {
             put("previous", false)

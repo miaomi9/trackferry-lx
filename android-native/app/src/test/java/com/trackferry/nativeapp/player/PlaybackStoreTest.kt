@@ -19,6 +19,22 @@ class PlaybackStoreTest {
     )
 
     @Test
+    fun onlyRepeatOneRestartsALoneSongUnlessMoreSongsArrive() {
+        val tracks = sampleTracks()
+        val store = PlaybackStore(tracks.take(1))
+        for (mode in PlayMode.entries) {
+            store.setPlayMode(mode)
+            assertEquals(mode.name, if (mode == PlayMode.RepeatOne) 0 else -1, store.computeNextIndex(autoAdvance = true))
+            assertEquals(mode.name, if (mode == PlayMode.Sequential) -1 else 0, store.computeNextIndex())
+        }
+        store.setPlayMode(PlayMode.Loop)
+        store.appendDriftTracks(tracks, "续接")
+        assertEquals(1, store.computeNextIndex(autoAdvance = true))
+        store.selectTrackAt(tracks.lastIndex)
+        assertEquals(0, store.computeNextIndex(autoAdvance = true))
+    }
+
+    @Test
     fun seekLocksDisplayPositionWithin300msAndReconcilesOnMatchOrTimeout() {
         var now = 1_000L
         val store = PlaybackStore(initialQueue = sampleTracks(), clockMs = { now }, seekConfirmationTimeoutMs = 300L)

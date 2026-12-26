@@ -641,6 +641,54 @@ await check('一家音源连不上时跳过这首接着放，连着 5 首才停�
   }
 });
 
+const unavailable = (route) => route.fulfill({ status: 503, json: { error: 'source_unavailable', message: '音源断开' } });
+
+await check('音源断开时单曲循环留在本首，仍能手动切下一首', async (w) => {
+  w.setAudioHandler(unavailable);
+  const t = await w.openTab();
+  await t.evaluate(() => {
+    here.mode('one');
+    playSongsHere('混放', [
+      { key: 'test:1', online: 'test:1', title: '线上', artist: '甲', duration_ms: 90000 },
+      { key: 't2', track_id: 2, title: '本地', artist: '甲', duration_ms: 90000 },
+    ]);
+    a.error = { code: 4 };
+    emit('error');
+  });
+  await t.waitForFunction(() => (hereNow().said && !hereNow().waiting) || hereNow().i !== 0);
+  assert.deepEqual(await t.evaluate(() => [hereSong(hereNow()).online, hereNow().on, __audio.srcs.length]), ['test:1', false, 1]);
+  await t.evaluate(() => here.next());
+  assert.equal(await t.evaluate(() => hereSong(hereNow()).track_id), 2);
+});
+
+for (const listen of [false, true]) {
+  await check('音源断开时换版本失败回到原版、原进度和播放状态（' + (listen ? '纯听' : '家庭') + '）', async (w) => {
+    w.setAudioHandler(unavailable);
+    const t = await w.openTab({ listen });
+    await t.evaluate(() => {
+      playSongsHere('两首', [1, 2].map((id) => ({ key: 't' + id, track_id: id, title: '歌' + id, artist: '甲', duration_ms: 90000 })));
+      ready();
+    });
+    await t.waitForFunction(() => hereSong(hereNow()).slot !== undefined);
+    for (const playing of [true, false]) {
+      await t.evaluate((playing) => {
+        tick(17);
+        if (!playing) here.toggle();
+        here.swap({ key: 'test:3', online: 'test:3', title: '另一个版本', artist: '甲', duration_ms: 90000 });
+      }, playing);
+      await t.waitForFunction(() => JSON.parse(sessionStorage.getItem('trackferry.play'))?.line.ops.length === 0);
+      assert.equal(w.nas.playing(), 'test:3');
+      await t.evaluate(() => { a.error = { code: 4 }; emit('error'); });
+      await t.waitForFunction(() => !hereSong(hereNow()).online && JSON.parse(sessionStorage.getItem('trackferry.play'))?.line.ops.length === 0);
+      assert.deepEqual(await t.evaluate(() => {
+        ready(); done();
+        return [hereSong(hereNow()).track_id, a.currentTime, hereNow().on];
+      }), [1, 17, playing]);
+      assert.deepEqual(w.nas.ids(), [1, 2]);
+    }
+  });
+}
+
 await check('未播放直接切模式：写入 localStorage，新开页保留新模式', async (w) => {
   const t1 = await w.openTab({ listen: false });
   await t1.evaluate(async () => {

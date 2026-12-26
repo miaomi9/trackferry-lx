@@ -686,7 +686,7 @@ async function broken() {
     if (failingLoad === load) failingLoad = 0;
   }
   if (load !== loadID || action !== intent || hereSong(s)?.key !== x.key) return;
-  if (listen && previousVersion?.load === load) {
+  if (previousVersion?.load === load) {
     const before = previousVersion;
     previousVersion = undefined;
     line?.swap(before.song);
@@ -694,7 +694,7 @@ async function broken() {
     say('这个版本暂时放不了，已回到原来的版本');
     return;
   }
-  if (stop) {
+  if (stop || s.mode === 'one') {
     missed = 0;
     say(`《${x.title}》${why}`);
     mark({ on: false, waiting: false });
@@ -704,7 +704,7 @@ async function broken() {
   missed++;
   say(`《${x.title}》${why}`);
   const last = missed >= Math.min(5, s.count);
-  if (!last && s.on && (!listen || autoAdvance && s.mode !== 'one')) {
+  if (!last && s.on && (!listen || autoAdvance)) {
     const was = x.key;
     const t = await line?.seek(1, true).catch(() => 'end' as const);
     if (load !== loadID || action !== intent) return;
@@ -952,7 +952,7 @@ export const here = {
     if (!cur) return;
     newIntent();
     const at = Math.round(where());
-    if (listen) previousVersion = { song: cur, at, on: s.on, load: loadID + 1 };
+    previousVersion = { song: cur, at, on: s.on, load: loadID + 1 };
     line?.swap({ ...x, key: `${x.key}@v${Date.now()}` });
     start(s.i, at, s.on);
   },

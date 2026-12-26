@@ -112,8 +112,12 @@ func TestLocalCueLifecycle(t *testing.T) {
 	}
 	for _, v := range []store.ListRow{fav, pl} {
 		got, err := l.st.ListItems(ctx, v.ID)
-		if err != nil || len(got) != len(items)+1 || got[0].Ref != items[0].Ref || got[1].Ref != "lib:"+one.ListPath() || got[2].Ref != "lib:"+two.ListPath() || got[len(got)-1].Ref != items[len(items)-1].Ref {
-			t.Fatal(err, len(got))
+		first, second := "lib:"+one.ListPath(), "lib:"+two.ListPath()
+		if v.Kind == "favorites" {
+			first, second = second, first
+		}
+		if err != nil || len(got) != len(items)+1 || got[0].Ref != items[0].Ref || got[1].Ref != first || got[2].Ref != second || got[len(got)-1].Ref != items[len(items)-1].Ref {
+			t.Fatal(err, v.Kind, len(got))
 		}
 	}
 	if err := os.Remove(filepath.Join(d, "B/x.CUE")); err != nil {
@@ -856,4 +860,73 @@ func TestLocalCueThreeSheetConflict(t *testing.T) {
 	if !strings.Contains(fmt.Sprint(l.Status().Last.SkippedBy), "多份 CUE 内容冲突") {
 		t.Fatalf("expected conflict warning, got %+v", l.Status().Last.SkippedBy)
 	}
+}
+
+// 收藏按“新的在前”倒序展示播放，展开整轨应倒序落库使反转后保持曲序；歌单原样保持曲序；重复执行不变。
+func TestLocalCueFavoritesExpandReversedOrder(t *testing.T) {
+	ctx := t.Context()
+	sheet3 := "TITLE 辑\nFILE disc.wav WAVE\nTRACK 01 AUDIO\nTITLE 一\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE 二\nINDEX 01 00:01:00\nTRACK 03 AUDIO\nTITLE 三\nINDEX 01 00:02:00\n"
+	l, d := newLib(t, map[string][]byte{"A/disc.wav": wave(4)})
+	scan(t, l, 1)
+	whole, _ := l.ByPath("A/disc.wav")
+	fav, err := l.st.Favorites(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl, err := l.st.CreateList(ctx, "顺序歌单")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, list := range []store.ListRow{fav, pl} {
+		if _, err := l.st.AddListItems(ctx, list.ID, []store.ListItem{
+			{Ref: "on:before"},
+			{Ref: "lib:" + whole.ListPath()},
+			{Ref: "on:after"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	put(t, d, "A/disc.cue", []byte(sheet3))
+	scan(t, l, 3)
+
+	rows := l.index().rows
+	wantTrackRefs := []string{"lib:" + rows[0].ListPath(), "lib:" + rows[1].ListPath(), "lib:" + rows[2].ListPath()}
+	check := func() {
+		t.Helper()
+		// 收藏反转展示：on:after, 第1首, 第2首, 第3首, on:before
+		favItems, err := l.st.ListItems(ctx, fav.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Reverse(favItems)
+		gotFav := make([]string, len(favItems))
+		for i, it := range favItems {
+			gotFav[i] = it.Ref
+		}
+		wantFav := []string{"on:after", wantTrackRefs[0], wantTrackRefs[1], wantTrackRefs[2], "on:before"}
+		if !slices.Equal(gotFav, wantFav) {
+			t.Fatalf("reversed favorites = %v, want %v", gotFav, wantFav)
+		}
+		// 歌单原样展示：on:before, 第1首, 第2首, 第3首, on:after
+		plItems, err := l.st.ListItems(ctx, pl.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotPL := make([]string, len(plItems))
+		for i, it := range plItems {
+			gotPL[i] = it.Ref
+		}
+		wantPL := []string{"on:before", wantTrackRefs[0], wantTrackRefs[1], wantTrackRefs[2], "on:after"}
+		if !slices.Equal(gotPL, wantPL) {
+			t.Fatalf("playlist = %v, want %v", gotPL, wantPL)
+		}
+	}
+	check()
+
+	// 重复执行 PublishCue / 重扫，收藏和歌单顺序保持不变。
+	if err := l.st.PublishCue(ctx, 1, store.CueChange{Replace: map[string][]store.TrackRow{whole.ListPath(): rows}}); err != nil {
+		t.Fatal(err)
+	}
+	check()
 }

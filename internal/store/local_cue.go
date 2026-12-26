@@ -96,19 +96,20 @@ func (s *Store) PublishCue(ctx context.Context, scanID int64, c CueChange) error
 // A migration may exceed the normal add limit. Keep the entire tail editable,
 // with subsequent additions still checked by AddListItemsCounted.
 func rewriteCueLists(ctx context.Context, tx *sql.Tx, replace map[string][]TrackRow) error {
-	ids := map[int64]bool{}
+	kinds := map[int64]string{}
 	for p, tracks := range replace {
-		rows, err := tx.QueryContext(ctx, "SELECT list_id FROM list_items WHERE ref=? AND list_id IN (SELECT id FROM lists WHERE kind IN ('favorites','playlist'))", "lib:"+p)
+		rows, err := tx.QueryContext(ctx, "SELECT i.list_id, l.kind FROM list_items i JOIN lists l ON l.id = i.list_id WHERE i.ref=? AND l.kind IN ('favorites','playlist')", "lib:"+p)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			var id int64
-			if err := rows.Scan(&id); err != nil {
+			var kind string
+			if err := rows.Scan(&id, &kind); err != nil {
 				rows.Close()
 				return err
 			}
-			ids[id] = true
+			kinds[id] = kind
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
@@ -118,7 +119,7 @@ func rewriteCueLists(ctx context.Context, tx *sql.Tx, replace map[string][]Track
 			return err
 		}
 	}
-	for id := range ids {
+	for id, kind := range kinds {
 		rows, err := tx.QueryContext(ctx, "SELECT ref,title,artist,album,duration_ms,song,added_ms FROM list_items WHERE list_id=? ORDER BY pos", id)
 		if err != nil {
 			return err
@@ -139,8 +140,17 @@ func rewriteCueLists(ctx context.Context, tx *sql.Tx, replace map[string][]Track
 				return err
 			}
 			if len(it.Ref) > 4 && it.Ref[:4] == "lib:" && replace[it.Ref[4:]] != nil {
-				for _, t := range replace[it.Ref[4:]] {
-					add(ListItem{Ref: "lib:" + t.ListPath(), Title: t.Title, Artist: t.Artist, Album: t.Album, DurationMS: t.DurationMS, AddedMS: it.AddedMS})
+				tracks := replace[it.Ref[4:]]
+				if kind == "favorites" {
+					// 收藏按“新的在前”倒序展示和播放，展开整轨时倒序落库使第 1 首排在前。
+					for j := len(tracks) - 1; j >= 0; j-- {
+						t := tracks[j]
+						add(ListItem{Ref: "lib:" + t.ListPath(), Title: t.Title, Artist: t.Artist, Album: t.Album, DurationMS: t.DurationMS, AddedMS: it.AddedMS})
+					}
+				} else {
+					for _, t := range tracks {
+						add(ListItem{Ref: "lib:" + t.ListPath(), Title: t.Title, Artist: t.Artist, Album: t.Album, DurationMS: t.DurationMS, AddedMS: it.AddedMS})
+					}
 				}
 			} else {
 				add(it)

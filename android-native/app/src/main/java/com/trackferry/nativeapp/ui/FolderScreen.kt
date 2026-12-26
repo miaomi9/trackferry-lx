@@ -726,7 +726,7 @@ fun FolderBrowseScreen(
                                 if (k.isEmpty()) d.tracks
                                 else d.tracks.filter { "${it.title} ${it.artist} ${it.album}".lowercase().contains(k) }
                             }
-                            val selection = rememberTrackSelection("folder:" + activeFolderId, filteredTracks)
+                            val selection = rememberTrackSelection("folder:" + activeFolderId, filteredTracks, loaded = !loading)
                             val bottomPad = contentBottomClearance(hasNowBar = currentTrackId != null || selection.active)
                             val activeRuleBadges = remember(d.randomExcluded, d.inheritedFrom, d.listening) {
                                 buildList {

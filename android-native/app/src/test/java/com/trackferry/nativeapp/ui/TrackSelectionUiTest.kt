@@ -124,4 +124,42 @@ class TrackSelectionUiTest {
             assertTrue(selection.active)
         }
     }
+
+    @Test fun restoredPicksExitOnceTheLoadedListTurnsOutEmpty() {
+        val track = SandboxRepository().library.value.tracks.first().copy(id = "1", sourceKey = "library")
+        val all = listOf(track, track.copy(id = "2"))
+        var firstRows = all
+        var firstLoaded = true
+        lateinit var rows: MutableState<List<Track>>
+        lateinit var loaded: MutableState<Boolean>
+        lateinit var selection: TrackSelection
+        val restore = StateRestorationTester(rule)
+        restore.setContent {
+            CompositionLocalProvider(LocalTabActive provides true) {
+                rows = remember { mutableStateOf(firstRows) }
+                loaded = remember { mutableStateOf(firstLoaded) }
+                selection = rememberTrackSelection("songs:1", rows.value, loaded = loaded.value)
+            }
+        }
+        rule.runOnIdle {
+            selection.enter(all)
+            selection.toggleAll()
+        }
+        rule.waitForIdle()
+        firstRows = emptyList()
+        firstLoaded = false // 重建时列表还没加载完
+        restore.emulateSavedInstanceStateRestore()
+        rule.runOnIdle {
+            assertTrue(selection.active)
+            assertEquals(2, selection.count)
+        }
+        rule.runOnIdle {
+            loaded.value = true // 加载完了，确实一首歌都没有
+        }
+        rule.waitForIdle()
+        rule.runOnIdle {
+            assertFalse(selection.active)
+            assertEquals(0, selection.count)
+        }
+    }
 }

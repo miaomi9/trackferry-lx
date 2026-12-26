@@ -5496,6 +5496,21 @@ fun SettingsSubPage(
             }
         }
     }
+    // 从离线恢复在线时只补读还没读到的设置，已读到的不重读，在家/在外切换也不受影响
+    val settingsOnline = !serverConfig.isSandboxMode && routeStatus.kind != com.trackferry.nativeapp.model.RouteKind.Offline
+    var wasSettingsOnline by remember { mutableStateOf(settingsOnline) }
+    LaunchedEffect(settingsOnline) {
+        val recovered = settingsOnline && !wasSettingsOnline
+        wasSettingsOnline = settingsOnline
+        if (!recovered || !canSettings || !AdminApiHelper.isLive(app)) return@LaunchedEffect
+        coroutineScope {
+            if (extraUi.listeningWrites.confirmed == null) launch { readListening() }
+            if (extraUi.playingWrites.confirmed == null) launch { readPlaying() }
+            if (extraUi.commentsWrites.confirmed == null) launch { readComments() }
+            if (!extraUi.acquireKnown) launch { readAcquire() }
+            if (!extraUi.orderKnown) launch { refreshLibraryCardState() }
+        }
+    }
     var fundingData by remember { mutableStateOf(FundingCache.current()) }
     var showPartnersPage by remember { mutableStateOf(false) }
     val activeBaseUrl = app?.activeBaseUrl().orEmpty()

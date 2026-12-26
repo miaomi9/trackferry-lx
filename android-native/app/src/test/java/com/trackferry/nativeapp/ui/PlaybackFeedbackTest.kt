@@ -12,6 +12,8 @@ import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 
 class PlaybackFeedbackTest {
@@ -67,5 +69,20 @@ class PlaybackFeedbackTest {
         assertEquals("", song.copy(sourceKey = "emby").prepKey())
         assertEquals("netease:1", song.copy(sourceKey = "netease").prepKey())
         assertEquals("kuwo:2", song.copy(id = "online:kuwo:2").prepKey())
+    }
+
+    @Test fun bufferingAndUnavailableSeekHaveDifferentReasons() {
+        val tv = OutputKind.Tv
+        assertNull(seekBlockReason(tv, false, 1000L, true))
+        assertNotNull(seekBlockReason(tv, true, 1000L, true))
+        assertNotNull(seekBlockReason(OutputKind.Local, false, 0L, null))
+        assertNotNull(seekBlockReason(OutputKind.XiaoAi, false, 1000L, false))
+        assertTrue(seekBlockReason(tv, false, 1000L, false) != seekBlockReason(tv, true, 1000L, false))
+    }
+
+    @Test fun commentAttributionNamesOnlyTheMatchedCoverSinger() {
+        assertTrue(talkFrom("cover", "甲").contains("甲"))
+        assertFalse(talkFrom("original", "甲").contains("甲"))
+        assertEquals(talkFrom("", ""), talkFrom("cover", ""))
     }
 }

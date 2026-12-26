@@ -23,6 +23,8 @@ import com.trackferry.nativeapp.data.InMemoryCacheIndexStore
 import com.trackferry.nativeapp.data.NetworkRepository
 import com.trackferry.nativeapp.data.SandboxAudioGenerator
 import com.trackferry.nativeapp.model.ClientMeInfo
+import com.trackferry.nativeapp.model.OutputKind
+import com.trackferry.nativeapp.model.OutputTarget
 import com.trackferry.nativeapp.model.PlayMode
 import com.trackferry.nativeapp.model.ServerConfig
 import com.trackferry.nativeapp.network.ClientApiService
@@ -31,6 +33,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
@@ -169,6 +172,38 @@ class LocalHandoffTest {
         session.pause()
         waitForPlayer { writes.isNotEmpty() }
         assertEquals(listOf("pause"), writes.map { it.getString("action") })
+    }
+
+    @Test fun pausedVersionChangePreservesPositionAndUpcomingSongs() = runBlocking {
+        val phone = controller()
+        val exo = player()
+        phone.attachExternalPlayer(exo)
+        try {
+            val local = OutputTarget("local", "本机", "", OutputKind.Local)
+            val first = FakeMvHost.track("11").copy(streamUrl = "$base/first")
+            val second = first.copy(id = "12", streamUrl = "$base/second")
+            val version = first.copy(id = "13", streamUrl = "$base/other")
+            phone.playQueue(listOf(first, second), playlistId = "list")
+            waitForPlayer { exo.isPlaying }
+            phone.togglePlayPause()
+            waitForPlayer { !exo.playWhenReady }
+            phone.seekTo(23_000L)
+            var restarted = false
+            exo.addListener(object : Player.Listener {
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (playWhenReady) restarted = true
+                }
+            })
+            val switch = launch { phone.switchVersion(first, version, local) }
+            waitForPlayer { switch.isCompleted }
+            assertFalse(restarted)
+            assertFalse(exo.isPlaying)
+            assertFalse(phone.store.state.value.isPlaying)
+            assertEquals("13", exo.currentMediaItem?.mediaId)
+            assertEquals(23_000L, exo.currentPosition)
+            assertEquals(listOf("13", "12"), phone.store.state.value.queue.map { it.id })
+            assertEquals("list", phone.playlist)
+        } finally { phone.release() }
     }
 
     @Test fun endOfListParksAtStartUntilPlay() = runBlocking {

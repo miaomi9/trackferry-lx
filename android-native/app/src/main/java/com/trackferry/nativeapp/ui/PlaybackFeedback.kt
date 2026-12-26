@@ -21,12 +21,24 @@ import androidx.compose.ui.text.font.FontWeight
 import com.trackferry.nativeapp.design.DesignTokens
 import com.trackferry.nativeapp.design.LiquidGlassSurface
 import com.trackferry.nativeapp.design.LocalPalette
+import com.trackferry.nativeapp.model.OutputKind
 import com.trackferry.nativeapp.model.PlaybackNotice
 import com.trackferry.nativeapp.model.PlaybackSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 internal fun PlaybackSnapshot.canSkipFromBar() = outputTargetId != "local" || queue.size >= 2
+
+internal fun seekBlockReason(kind: OutputKind, waiting: Boolean, duration: Long, seekable: Boolean?): String? {
+    val tv = kind == OutputKind.Tv || kind == OutputKind.Cast
+    return when {
+        waiting -> if (tv) "电视正在缓冲，稍候即可拖动" else "正在缓冲，稍候即可拖动"
+        seekable != false && duration > 0L -> null
+        tv -> "电视当前暂不支持拖动进度"
+        kind == OutputKind.XiaoAi -> "这首歌在音箱上暂不支持拖动进度"
+        else -> "当前音频流不支持拖动进度"
+    }
+}
 
 internal inline fun <T> playbackResult(block: () -> T): Result<T> = try {
     Result.success(block())

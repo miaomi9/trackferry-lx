@@ -83,6 +83,9 @@ class PlaybackController(
     private var tvSnapshot: NetworkRepository.TvSnapshot? = null
 
     /** 选中的电视或投屏最近一次报来的状态。 */
+    internal val localSeekable: Boolean? get() = player?.takeIf {
+        it.playbackState == Player.STATE_READY && it.currentMediaItem?.mediaId == store.state.value.currentTrack?.id
+    }?.isCurrentMediaItemSeekable
     internal val tvNow: NetworkRepository.TvSnapshot? get() = tvSnapshot
     private var activeTrackId: String? = null
     private var activeQualityKey: String = QualityTier.Original.key
@@ -874,6 +877,68 @@ class PlaybackController(
         check(store.state.value.outputTargetId == "local") { "请先将播放设备切回本机" }
         playTrack(track)
         awaitLocalTrack(track.id, playing = true)
+    }
+
+    /** 只替换正在听的那一项。接力接口会起播，远端暂停时绝不能调用。 */
+    internal suspend fun switchVersion(base: Track, next: Track, output: OutputTarget) {
+        val before = store.state.value
+        val request = playRequest
+        fun unchanged() = request == playRequest && store.state.value.let {
+            it.outputTargetId == output.id && it.currentTrack?.id == base.id
+        }
+        check(unchanged()) { "等这首开始播放后才能换。" }
+        if (output.kind == OutputKind.Local) {
+            val position = store.currentPositionMs().coerceAtMost(next.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE)
+            val playing = before.isPlaying
+            val swap = ++playRequest
+            store.replaceCurrentTrack(next)
+            store.reconcileClock(position, next.durationMs, playing)
+            if (playing) ensureServiceStarted()
+            prepareAndPlay(next, position, autoPlay = playing)
+            try {
+                awaitLocalTrack(next.id, playing)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // 失败不自动恢复出声，避免盖掉用户在取流期间的暂停或切歌。
+                if (playRequest == swap && store.state.value.currentTrack?.id == next.id && store.state.value.outputTargetId == "local") {
+                    loadJob?.cancel()
+                    player?.pause()
+                    store.replaceCurrentTrack(base)
+                    store.reconcileClock(position, base.durationMs, false)
+                    store.setBuffering(false)
+                }
+                throw failure
+            }
+            return
+        }
+        val network = checkNotNull(activeNetworkRepository()) { "无法连接到播放设备" }
+        check(before.isPlaying && !before.isBuffering) { "请先继续播放再换版本" }
+        val speaker = if (output.kind == OutputKind.XiaoAi) network.takeSpeakerSnapshot(output.id, before.qualityTier.key).getOrThrow() else null
+        val tv = if (speaker == null) network.takeTvSnapshot(output.id).getOrThrow() else null
+        val tracks = speaker?.tracks ?: checkNotNull(tv).tracks
+        val index = speaker?.index ?: checkNotNull(tv).index
+        check(tracks.getOrNull(index)?.id?.removePrefix("online:") == base.id.removePrefix("online:")) { "那边已经不在放这首了" }
+        if (speaker != null) {
+            val live = network.liveState.value.onDeck(output.id)
+            check(live?.runId == speaker.runId && live.phase == "playing") { "那边已经不在放这首了" }
+        } else check(tv?.phase == "playing") { "请先继续播放再换版本" }
+        check(unchanged() && store.state.value.isPlaying) { "播放状态已变化" }
+        val playlist = speaker?.playlistId ?: tv?.playlistId
+        val items = speaker?.items?.takeIf { it.size == tracks.size }?.toMutableList()?.apply {
+            this[index] = com.trackferry.nativeapp.network.HandoffRefItem(
+                id = next.id.toLongOrNull() ?: 0L,
+                online = if (next.id.toLongOrNull() == null) next.id.removePrefix("online:") else "",
+                title = next.title, artist = next.artist,
+            )
+        }
+        check(network.handoffToRemote(
+            output, tracks.toMutableList().apply { this[index] = next }, index,
+            speaker?.positionMs ?: checkNotNull(tv).position,
+            mode = speaker?.mode ?: checkNotNull(tv).mode, playlistId = playlist,
+            listName = speaker?.listName ?: tv?.list, drift = speaker?.drift ?: tv?.drift,
+            sessionMs = if (playlist == null) 0L else System.currentTimeMillis(), explicitItems = items,
+        ).getOrThrow()) { "播放设备没有确认" }
     }
 
     private suspend fun awaitLocalTrack(id: String, playing: Boolean) {

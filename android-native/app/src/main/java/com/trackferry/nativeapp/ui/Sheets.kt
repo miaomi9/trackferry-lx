@@ -1362,7 +1362,14 @@ fun CommentsBottomSheet(
 }
 
 /** 一个标签自己的评论：切走再切回来，取过的都还在（对齐 `Comments.tsx` 的 `lists`）。 */
+internal fun talkFrom(matched: String, by: String): String = when {
+    matched == "cover" && by.isNotBlank() -> "网易云 · 来自 $by 的版本"
+    matched == "original" -> "网易云 · 按歌名找到"
+    else -> "网易云"
+}
+
 private class CommentTab {
+    var source by mutableStateOf("网易云")
     var items by mutableStateOf<List<CommentItem>?>(null)
     var total by mutableStateOf(0L)
     var more by mutableStateOf(false)
@@ -1415,10 +1422,14 @@ internal fun CommentsSheetContent(
                     onlineKey = trackOnlineKey,
                     tab = key,
                     offset = t.next,
-                )?.getOrNull()
+                )?.getOrElse {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    null
+                }
                 if (page == null) {
                     t.failed = true
                 } else {
+                    if (from == 0) t.source = talkFrom(page.matched, page.by)
                     t.items = (t.items.orEmpty() + page.items).distinctBy { it.id }
                     if (page.total > 0L) t.total = page.total
                     // 只有下一页的位置前进了才继续加载，免得停在原地反复拉同一页
@@ -1487,13 +1498,7 @@ internal fun CommentsSheetContent(
     }
 
     val effectiveTotal = if (tab.total > 0L) tab.total else displayed.size.toLong()
-    val totalText = remember(effectiveTotal) {
-        if (effectiveTotal > 0L) {
-            "网易云 · 共 ${String.format(Locale.US, "%,d", effectiveTotal)} 条"
-        } else {
-            "网易云"
-        }
-    }
+    val totalText = tab.source + if (effectiveTotal > 0L) "　共 ${String.format(Locale.US, "%,d", effectiveTotal)} 条" else ""
 
     Column(modifier = Modifier.fillMaxWidth()) {
         // 顶部曲目行：歌名（16sp SemiBold）+ 歌手（14sp ink2）
@@ -1701,7 +1706,8 @@ internal fun CommentsSheetContent(
                         } else if (tab.failed) {
                             CommentsRetry { load(activeTab) }
                         } else if (tab.more) {
-                            CommentsEndAction("加载更多评论") { load(activeTab) }
+                            LaunchedEffect(tab, tab.next) { load(activeTab) }
+                            PlaybackSpinner()
                         } else {
                             Text(
                                 text = "没有更多了",
@@ -1717,10 +1723,10 @@ internal fun CommentsSheetContent(
 }
 
 @Composable
-private fun CommentsRetry(onClick: () -> Unit) = CommentsEndAction("没取到，再试一次", onClick)
+private fun CommentsRetry(onClick: () -> Unit) = SheetEndAction("没取到，再试一次", onClick)
 
 @Composable
-private fun CommentsEndAction(text: String, onClick: () -> Unit) {
+private fun SheetEndAction(text: String, onClick: () -> Unit) {
     Text(
         text = text,
         color = LocalPalette.current.stone,
@@ -1889,7 +1895,7 @@ private fun SpeakerQueueSheetContent(
                 modifier = Modifier.padding(horizontal = DesignTokens.Layout.space3xlDp),
             )
         }
-        if (errorMsg != null) CommentsEndAction("再试一次") { refresh++ }
+        if (errorMsg != null) SheetEndAction("再试一次") { refresh++ }
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2428,7 +2434,7 @@ internal fun HistorySheetContent(
 
         state.error?.let { error ->
             Text(error, color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
-            CommentsEndAction("再试一次") { state.error = null }
+            SheetEndAction("再试一次") { state.error = null }
         }
         if (filteredHistory.isEmpty()) {
             if (loading) LoadingState("正在翻更早的记录")
@@ -3684,20 +3690,33 @@ internal fun QualitySheetContent(
     currentTier: QualityTier,
     currentTrack: Track? = null,
     onSelectTier: (QualityTier) -> Unit,
-    onSelectVersion: ((SongVersionRow) -> Unit)? = null,
+    local: Boolean = true,
+    onSelectVersion: (suspend (SongVersionRow) -> Unit)? = null,
 ) {
     val palette = LocalPalette.current
     val context = LocalContext.current
     val app = remember(context) { context.applicationContext as? TrackFerryApp }
     val isLive = AdminApiHelper.rememberIsLive(app)
     val codecLabel = remember(app) { (app?.preferences?.loadWebCodec() ?: "aac").uppercase() }
+    val scope = rememberCoroutineScope()
+    var picking by remember(currentTrack?.id) { mutableStateOf<SongVersionRow?>(null) }
+    var queryError by remember(currentTrack?.id) { mutableStateOf<String?>(null) }
+    var pickError by remember(currentTrack?.id) { mutableStateOf<String?>(null) }
     var probing by remember(currentTrack?.id) { mutableStateOf(false) }
     var refreshNonce by remember(currentTrack?.id) { mutableIntStateOf(0) }
     var techSummary by remember(currentTrack?.id) { mutableStateOf<String?>(null) }
     val versions = remember(currentTrack?.id) { mutableStateListOf<SongVersionRow>() }
 
     LaunchedEffect(currentTrack?.id, isLive, refreshNonce) {
-        if (currentTrack == null || !isLive || app == null) return@LaunchedEffect
+        if (currentTrack == null || app == null || app.switchingRepository.isSandboxMode()) return@LaunchedEffect
+        queryError = null
+        pickError = null
+        versions.clear()
+        if (!isLive) {
+            probing = false
+            queryError = "暂时连不上服务器"
+            return@LaunchedEffect
+        }
         probing = true
         val qTitle = URLEncoder.encode(currentTrack.title, "UTF-8")
         val qArtist = URLEncoder.encode(currentTrack.artist, "UTF-8")
@@ -3725,8 +3744,8 @@ internal fun QualitySheetContent(
         val freshParam = if (refreshNonce > 0) "&fresh=1" else ""
         AdminApiHelper.requestJson(app, "GET", "/api/versions?title=$qTitle&artist=$qArtist$freshParam").onSuccess { obj ->
             val arr = obj.optJSONArray("versions") ?: obj.optJSONArray("items")
-            if (arr != null) {
-                versions.clear()
+            if (arr == null) queryError = "读取版本失败"
+            else {
                 for (i in 0 until arr.length()) {
                     val v = arr.optJSONObject(i) ?: continue
                     val src = v.optString("source").ifBlank { v.optString("platform", "library") }
@@ -3778,6 +3797,9 @@ internal fun QualitySheetContent(
                     )
                 }
             }
+        }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            queryError = it.message ?: "读取版本失败"
         }
         probing = false
     }
@@ -3794,7 +3816,7 @@ internal fun QualitySheetContent(
         verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
     ) {
         // 1:1 复刻 web/src/components/Quality.tsx:165-180 .rate-pick
-        Column(
+        if (local) Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(DesignTokens.Layout.gutterDp))
@@ -3854,7 +3876,11 @@ internal fun QualitySheetContent(
             lineHeight = DesignTokens.TypeSize.bodyLineHeight,
         )
 
-        if (probing) {
+        pickError?.let { Text(it, color = palette.bad, fontSize = DesignTokens.TypeSize.caption) }
+        if (queryError != null) {
+            Text(queryError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
+            SheetEndAction("重新查一遍") { refreshNonce++ }
+        } else if (probing) {
             Text("正在问曲库和各个平台…", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
         } else if (isLive || versions.isNotEmpty()) {
             if (versions.isEmpty()) {
@@ -3871,13 +3897,22 @@ internal fun QualitySheetContent(
                         val metaLine = listOf(ver.label, ver.album, durStr, ver.error)
                             .filter { it.isNotBlank() }
                             .joinToString(" · ")
-                        val isDisabled = ver.active || ver.error.isNotBlank() || onSelectVersion == null
+                        val isDisabled = ver.active || ver.error.isNotBlank() || onSelectVersion == null || picking != null
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .alpha(if (ver.active || ver.error.isNotBlank()) 0.56f else 1f)
                                 .clickable(enabled = !isDisabled) {
-                                    onSelectVersion?.invoke(ver)
+                                    if (picking == null && onSelectVersion != null) {
+                                        picking = ver
+                                        pickError = null
+                                        scope.launch {
+                                            try {
+                                                playbackResult { onSelectVersion(ver) }
+                                                    .onFailure { pickError = it.message ?: "切换版本失败" }
+                                            } finally { picking = null }
+                                        }
+                                    }
                                 }
                                 .padding(vertical = DesignTokens.Layout.playerCoverRadiusDp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -3918,7 +3953,7 @@ internal fun QualitySheetContent(
                                     .background(palette.ink.copy(alpha = if (palette.isDark) 0.10f else 0.08f))
                                     .padding(horizontal = DesignTokens.Layout.trackCoverRadiusDp, vertical = DesignTokens.Layout.dockCapsulePaddingDp),
                             )
-                            if (ver.active) {
+                            if (picking === ver) PlaybackSpinner() else if (ver.active) {
                                 Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
                                 Text(
                                     text = "在放",
@@ -3946,7 +3981,7 @@ internal fun QualitySheetContent(
                     fontSize = DesignTokens.TypeSize.caption,
                     textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline,
                     modifier = Modifier
-                        .clickable { refreshNonce += 1 }
+                        .clickable(enabled = picking == null) { refreshNonce += 1 }
                         .padding(vertical = DesignTokens.Layout.dockCapsulePaddingDp),
                 )
             }

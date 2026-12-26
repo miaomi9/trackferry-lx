@@ -135,6 +135,8 @@ import com.trackferry.nativeapp.design.spec
 import com.trackferry.nativeapp.model.OutputKind
 import com.trackferry.nativeapp.model.OutputTarget
 import com.trackferry.nativeapp.model.PlaybackSnapshot
+import com.trackferry.nativeapp.model.TalkLoadStatus
+import com.trackferry.nativeapp.model.TalkUiState
 import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.stage.CoverArtwork
 import com.trackferry.nativeapp.stage.LocalCoverAuthToken
@@ -391,12 +393,17 @@ fun TrackFerryRoot(
     val lyrics = remember(currentTrack?.id, simulation.forceInstrumental, dataRevision) {
         currentTrack?.let { app.repository.getLyrics(it.id) }.orEmpty()
     }
-    val comments = remember(currentTrack?.id, currentTrack?.title, currentTrack?.artist, library.tracks, dataRevision) {
-        currentTrack?.let { t ->
-            if (app.switchingRepository.isSandboxMode()) app.repository.getComments(t.id)
-            else app.networkRepository.getCommentsForTrack(t)
-        }.orEmpty()
+    val words = currentTrack?.takeUnless { serverConfig.isSandboxMode }?.let { app.networkRepository.words(it.id) }
+    val talk = remember(currentTrack?.id, currentTrack?.title, currentTrack?.artist, dataRevision, serverConfig.isSandboxMode) {
+        when {
+            currentTrack == null -> TalkUiState()
+            !serverConfig.isSandboxMode -> app.networkRepository.getCommentsStateForTrack(currentTrack)
+            else -> app.repository.getComments(currentTrack.id).let {
+                TalkUiState(if (it.isEmpty()) TalkLoadStatus.Empty else TalkLoadStatus.Ready, it)
+            }
+        }
     }
+    val comments = talk.items
 
     // 仅由用户手动调节偏移时置为目标 trackId，杜绝切歌或冷启时把旧歌偏移 PUT 污染给新歌
     var userEditedOffsetTrackId by remember { mutableStateOf<String?>(null) }
@@ -627,7 +634,19 @@ fun TrackFerryRoot(
                                     },
                                     playback = playback,
                                     lyrics = lyrics,
+                                    lyricSource = words?.from.orEmpty().ifBlank { if (words?.origin == "builtin") "内置歌词" else "" },
+                                    lyricChosen = words != null && words.choice != "auto",
+                                    lyricFailed = currentTrack != null && app.networkRepository.lyricsFailed(currentTrack.id),
+                                    offsetFailed = currentTrack != null && app.networkRepository.offsetFailed(currentTrack.id),
+                                    seekReason = seekBlockReason(activeOutput.kind, playback.isBuffering || playback.remotePhase == "resuming",
+                                        playback.durationMs, when (activeOutput.kind) {
+                                            OutputKind.Local -> app.playbackController.localSeekable
+                                            OutputKind.XiaoAi -> liveSnapshot.onDeck(activeOutput.id)?.seek
+                                            OutputKind.Tv, OutputKind.Cast -> app.playbackController.tvNow?.takeIf { it.device == activeOutput.id }?.seekable
+                                        }),
                                     comments = comments,
+                                    talk = talk,
+                                    onRetryComments = { currentTrack?.let { app.networkRepository.retryCommentsForTrack(it) } },
                                     spectrum = homeSpectrum,
                                     activeOutput = activeOutput,
                                     simulation = simulation,
@@ -1248,6 +1267,7 @@ fun TrackFerryRoot(
                                     QualitySheetContent(
                                         currentTier = playback.qualityTier,
                                         currentTrack = targetTrack,
+                                        local = playback.outputTargetId == "local",
                                         onSelectTier = { tier ->
                                             app.haptics.lightTick()
                                             app.setCurrentRouteQuality(tier, applyImmediately = true)
@@ -1255,13 +1275,13 @@ fun TrackFerryRoot(
                                         },
                                         onSelectVersion = { ver ->
                                             app.haptics.lightTick()
-                                            val base = targetTrack ?: return@QualitySheetContent
+                                            val base = checkNotNull(targetTrack) { "没有在放的歌" }
                                             val activeBaseUrl = app.activeBaseUrl()
                                             val qualityKey = playback.qualityTier.key
                                             val nextId = when {
                                                 ver.trackId > 0L -> ver.trackId.toString()
                                                 ver.onlineKey.isNotBlank() -> ver.onlineKey
-                                                else -> base.id
+                                                else -> error("这份版本没有可用的歌曲编号")
                                             }
                                             val streamRef = when {
                                                 ver.trackId > 0L -> ver.trackId.toString()
@@ -1280,15 +1300,11 @@ fun TrackFerryRoot(
                                                 sourceKey = com.trackferry.nativeapp.network.ClientApiService.normalizeSourceKey(ver.source),
                                                 sourcePlatform = ver.label,
                                                 qualityLabel = ver.tech,
+                                                origin = ver.origin,
                                                 streamUrl = nextStream,
                                             )
-                                            val wasCurrent = currentTrack?.id == base.id
-                                            val resumePos = if (wasCurrent) app.playbackStore.currentPositionMs() else 0L
-                                            if (wasCurrent) {
-                                                app.playbackStore.replaceCurrentTrack(switched)
-                                            }
-                                            app.playbackController.playTrack(switched, startFromMs = resumePos)
-                                            clearSheets()
+                                            app.playbackController.switchVersion(base, switched, activeOutput)
+                                            if (sheetStack.lastOrNull() == route) clearSheets()
                                         },
                                     )
                                 }

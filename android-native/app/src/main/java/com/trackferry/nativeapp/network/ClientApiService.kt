@@ -82,6 +82,9 @@ data class LyricsPayload(
     val lrc: String,
     val translation: String? = null,
     val offsetMs: Long = 0L,
+    val from: String = "",
+    val choice: String = "auto",
+    val origin: String = "",
 )
 
 data class PlaylistDetailPayload(
@@ -1774,7 +1777,8 @@ class ClientApiService(
                 .ifBlank { json.optString("tlyric") }
                 .ifBlank { null }
             val offsetMs = json.optLong("offset_ms", 0L)
-            return LyricsPayload(lrc = lrc, translation = trans, offsetMs = offsetMs)
+            return LyricsPayload(lrc, trans, offsetMs, json.optString("from"),
+                json.optString("choice").ifBlank { "auto" }, json.optString("origin"))
         }
 
         fun parsePlaylistsJson(body: String, baseUrl: String = ""): List<Playlist> {

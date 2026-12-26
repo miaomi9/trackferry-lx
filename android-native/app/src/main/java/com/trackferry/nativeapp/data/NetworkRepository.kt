@@ -30,6 +30,7 @@ import com.trackferry.nativeapp.model.TalkUiState
 import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.network.ClientApiService
 import com.trackferry.nativeapp.network.CommentsPagePayload
+import com.trackferry.nativeapp.network.LyricsPayload
 import com.trackferry.nativeapp.network.LibrarySyncPayload
 import com.trackferry.nativeapp.network.HandoffPayload
 import com.trackferry.nativeapp.network.HandoffRefItem
@@ -445,14 +446,25 @@ class NetworkRepository(
 
     private val syncMutex = Mutex()
     private val syncGeneration = AtomicLong(0L)
-    private val lyricsCache = ConcurrentHashMap<String, List<LyricLine>>()
+    internal data class Words(val lines: List<LyricLine>, val from: String, val choice: String, val origin: String)
+    private val lyricsCache = ConcurrentHashMap<String, Words>()
+    private val failedLyrics = ConcurrentHashMap.newKeySet<String>()
+    private val failedOffsets = ConcurrentHashMap.newKeySet<String>()
+    internal fun words(id: String) = lyricsCache[id]
+    internal fun lyricsFailed(id: String) = id in failedLyrics
+    internal fun offsetFailed(id: String) = id in failedOffsets
+    internal fun retryLyrics(id: String) {
+        failedLyrics.remove(id)
+        getLyrics(id)
+        _dataRevision.update { it + 1 }
+    }
     private val lyricOffsetsCache = ConcurrentHashMap<String, Long>()
     private val commentsStore = CommentsCacheStore()
     private val chartsCache = ConcurrentHashMap<String, List<ChartBoard>>()
     private val searchCache = ConcurrentHashMap<String, List<Track>>()
     private val playlistTracksCache = ConcurrentHashMap<String, List<Track>>()
     private val playlistEntryRefMap = ConcurrentHashMap<String, String>()
-    private val inflightLyrics = ConcurrentHashMap.newKeySet<String>()
+    private val inflightLyrics = ConcurrentHashMap<String, Any>()
     private val inflightCharts = ConcurrentHashMap.newKeySet<String>()
 
     private fun encodePathSegment(raw: String): String =
@@ -492,8 +504,14 @@ class NetworkRepository(
         lyricOffsetsCache[trackId] = offsetMs
         val numId = trackId.toLongOrNull() ?: return
         scope.launch {
-            val (baseUrl, token) = resolveConnection() ?: return@launch
-            apiService.updateLyricOffset(baseUrl, token, numId, offsetMs)
+            val result = resolveConnection()?.let { (baseUrl, token) ->
+                apiService.updateLyricOffset(baseUrl, token, numId, offsetMs)
+            }
+            result?.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+            if (lyricOffsetsCache[trackId] == offsetMs) {
+                if (result?.getOrNull() == true) failedOffsets.remove(trackId) else failedOffsets.add(trackId)
+                _dataRevision.update { it + 1 }
+            }
         }
     }
 
@@ -513,34 +531,48 @@ class NetworkRepository(
 
     override fun getLyrics(trackId: String): List<LyricLine> {
         if (_simulation.value.forceInstrumental) return emptyList()
-        lyricsCache[trackId]?.let { return it }
-        if (inflightLyrics.add(trackId)) {
+        lyricsCache[trackId]?.let { return it.lines }
+        if (trackId in failedLyrics) return emptyList()
+        val request = Any()
+        if (inflightLyrics.putIfAbsent(trackId, request) == null) {
             scope.launch {
                 try {
-                    val (baseUrl, token) = resolveConnection() ?: return@launch
+                    val (baseUrl, token) = checkNotNull(resolveConnection())
                     val numericId = trackId.toLongOrNull()
-                    val res = apiService.getLyrics(
-                        baseUrl = baseUrl,
-                        token = token,
-                        trackId = numericId,
+                    val payload = apiService.getLyrics(
+                        baseUrl = baseUrl, token = token, trackId = numericId,
                         onlineKey = if (numericId == null) trackId.removePrefix("online:") else null,
-                    )
-                    res.onSuccess { payload ->
-                        lyricsCache[trackId] = LyricsParser.parse(payload.lrc, payload.translation)
-                        lyricOffsetsCache[trackId] = payload.offsetMs
+                    ).getOrThrow()
+                    val words = parseWords(payload)
+                    if (inflightLyrics.remove(trackId, request)) {
+                        lyricsCache[trackId] = words
+                        lyricOffsetsCache.putIfAbsent(trackId, payload.offsetMs)
+                        _dataRevision.update { it + 1 }
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (inflightLyrics.remove(trackId, request)) {
+                        failedLyrics.add(trackId)
                         _dataRevision.update { it + 1 }
                     }
                 } finally {
-                    inflightLyrics.remove(trackId)
+                    inflightLyrics.remove(trackId, request)
                 }
             }
         }
         return emptyList()
     }
 
-    /** 切换歌词来源后立即覆盖内存缓存并触发界面刷新。 */
-    fun replaceLyrics(trackId: String, rawLyrics: String) {
-        lyricsCache[trackId] = LyricsParser.parse(rawLyrics, null)
+    private fun parseWords(payload: LyricsPayload) = Words(
+        LyricsParser.parse(payload.lrc, payload.translation), payload.from, payload.choice, payload.origin,
+    )
+
+    /** 切换来源后旧请求即使晚到也不能覆盖用户的选择。 */
+    fun replaceLyrics(trackId: String, payload: LyricsPayload) {
+        inflightLyrics.remove(trackId)
+        failedLyrics.remove(trackId)
+        lyricsCache[trackId] = parseWords(payload)
         _dataRevision.update { it + 1 }
     }
 
@@ -577,9 +609,7 @@ class NetworkRepository(
         if (track.title.isBlank() && onlineKey.isNullOrBlank()) {
             return TalkUiState(status = TalkLoadStatus.Empty, items = emptyList(), off = false)
         }
-        if (resolveConnection() == null) {
-            return TalkUiState(status = TalkLoadStatus.Empty, items = emptyList(), off = false)
-        }
+        if (resolveConnection() == null) return TalkUiState(status = TalkLoadStatus.Failed)
         fetchCommentsInternal(
             cacheKey = cacheKey,
             title = track.title,
@@ -660,7 +690,10 @@ class NetworkRepository(
     ) {
         scope.launch {
             try {
-                val (baseUrl, token) = resolveConnection() ?: return@launch
+                val (baseUrl, token) = resolveConnection() ?: run {
+                    if (commentsStore.recordFailure(cacheKey, gen, retryable = true)) _dataRevision.update { it + 1 }
+                    return@launch
+                }
                 val res = apiService.getCommentsPage(
                     baseUrl = baseUrl,
                     token = token,
@@ -671,6 +704,7 @@ class NetworkRepository(
                 val updated = res.fold(
                     onSuccess = { page -> commentsStore.recordSuccess(cacheKey, gen, page) },
                     onFailure = { err ->
+                        if (err is kotlinx.coroutines.CancellationException) throw err
                         val status = (err as? com.trackferry.nativeapp.network.HttpStatusException)?.statusCode ?: 0
                         commentsStore.recordFailure(cacheKey, gen, retryable = status == 0 || status >= 500)
                     },
@@ -1101,6 +1135,8 @@ class NetworkRepository(
         mirrorVersion = 0L
         catalogTag = ""
         lyricsCache.clear()
+        failedLyrics.clear()
+        failedOffsets.clear()
         lyricOffsetsCache.clear()
         commentsStore.clear()
         chartsCache.clear()
@@ -1761,6 +1797,7 @@ class NetworkRepository(
         val list: String, val playlistId: String?, val drift: Boolean,
         /** false：列表太长，[tracks] 只是正在放的那首附近的一段 */
         val whole: Boolean = true,
+        val seekable: Boolean? = null,
     )
 
     /** 接力前取整份；给不了整份就说清楚，不能只接过来一段。 */
@@ -1785,7 +1822,7 @@ class NetworkRepository(
                 state.optLong("position_ms"), state.optString("phase"), state.optString("mode"),
                 state.optInt("volume", -1).takeIf { it in 0..100 }, state.optString("list"),
                 state.optString("playlist_id").ifBlank { null }, state.optBoolean("drift"),
-                response.optBoolean("whole", true))
+                response.optBoolean("whole", true), state.takeIf { it.has("seekable") }?.optBoolean("seekable"))
         }
     }
 

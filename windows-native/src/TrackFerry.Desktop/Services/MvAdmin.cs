@@ -49,14 +49,9 @@ internal static class MvAdmin
     public static async Task AfterSavedAsync(
         AppServices services, HttpTrackFerryApiClient api, TrackItem track, IReadOnlyList<MvItem> items, string message)
     {
-        if (!ReferenceEquals(api, services.ApiClient) || services.IsSandboxMode) return;
-        services.MvTracks.Forget(track.Id);
-        await services.MvTracks.RefreshAsync();
-        if (!ReferenceEquals(api, services.ApiClient) || services.IsSandboxMode) return;
-        services.MvTracks.Remember(track.Id, items);
-        if (services.Mv.Show is { } show && show.Track.Id == track.Id)
-            await services.Mv.ApplyItemsAsync(items);
-        if (ReferenceEquals(api, services.ApiClient) && !services.IsSandboxMode && message.Length > 0)
+        bool Connected() => ReferenceEquals(api, services.ApiClient) && !services.IsSandboxMode;
+        if (!Connected()) return;
+        if (await services.MvTracks.ApplySavedAsync(track.Id, items, services.Mv, Connected) && message.Length > 0)
             services.MainWindow?.ShowToast(message);
     }
 

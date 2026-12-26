@@ -55,6 +55,8 @@ public sealed partial class HttpTrackFerryApiClient
             var nextTag = response.Headers.ETag?.ToString() ?? "";
             var hasRev = !string.IsNullOrEmpty(rev) && rev != "0";
             var hasVideos = ids.Count > 0;
+            // 纯听模式查不了视频池。空清单不代表没有视频，切回管理员时要能重查。
+            if (!canAdmin && ids.Count == 0 && hasRev) nextTag = "";
             if (canAdmin && (recheck || _mvAdminSupported != false && (ids.Count == 0 && hasRev || ids.Count > 0 && _mvAdminSupported is null)))
             {
                 if (recheck) _mvAdminCheckedAt = started;

@@ -937,6 +937,9 @@ internal fun NeteasePlaylistDetailScreen(
     var onlyLibrary by rememberSaveable(playlist.id) { mutableStateOf(false) }
     var query by rememberSaveable(playlist.id) { mutableStateOf("") }
     var statusNotice by remember(playlist.id) { mutableStateOf<String?>(null) }
+    val saveCsv = rememberDocumentSave("text/csv") { result ->
+        result?.onSuccess { statusNotice = "已导出缺失曲目 CSV" }?.onFailure { statusNotice = it.message ?: "导出失败" }
+    }
     var confirmDrop by remember { mutableStateOf(false) }
     var showMissingExpanded by remember(playlist.id) { mutableStateOf(false) }
     var syncNonce by remember(playlist.id) { mutableStateOf(0) }
@@ -1251,34 +1254,18 @@ internal fun NeteasePlaylistDetailScreen(
                                 }
                             },
                         )
-                        if (effectiveSummary.library < effectiveSummary.total) {
-                            PwaButton(
-                                text = "导出曲库没有的",
-                                kind = PwaBtnKind.Quiet,
-                                small = true,
-                                onClick = {
-                                    if (isLive && app != null) {
-                                        scope.launch {
-                                            val encId = URLEncoder.encode(playlist.id, "UTF-8").replace("+", "%20")
-                                            AdminApiHelper.requestBytes(app, "GET", "/api/lists/$encId/missing.csv")
-                                                .onSuccess { bytes ->
-                                                    val csvText = bytes.decodeToString()
-                                                    runCatching {
-                                                        java.io.File(context.cacheDir, "trackferry-list-missing.csv").writeBytes(bytes)
-                                                    }
-                                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("${playlist.name} 缺歌清单", csvText))
-                                                    statusNotice = "已导出缺失曲目 CSV（已保存到缓存并复制到剪贴板）"
-                                                }
-                                                .onFailure { err ->
-                                                    statusNotice = err.message ?: "导出缺失曲目失败"
-                                                }
-                                        }
-                                    } else {
-                                        statusNotice = "已整理 ${effectiveSummary.total - effectiveSummary.library} 首曲库缺失曲目"
-                                    }
-                                },
-                            )
+                        if (!LocalListening.current && effectiveSummary.library < effectiveSummary.total) {
+                            PwaButton("导出曲库没有的", kind = PwaBtnKind.Quiet, small = true, onClick = {
+                                saveCsv("$shownName-缺歌.csv") {
+                                    val id = URLEncoder.encode(playlist.id, "UTF-8").replace("+", "%20")
+                                    AdminApiHelper.requestBytes(app, "GET", "/api/lists/$id/missing.csv").getOrThrow()
+                                }
+                            })
+                        }
+                        if (effectiveSummary.total > 0) {
+                            var exporting by remember { mutableStateOf(false) }
+                            PwaButton("导出", kind = PwaBtnKind.Quiet, small = true, onClick = { exporting = true })
+                            if (exporting) PlaylistExportDialog(app, playlist.id, shownName) { exporting = false }
                         }
                         if (online == null && canSyncNetease) PwaButton(
                             text = "不再同步",

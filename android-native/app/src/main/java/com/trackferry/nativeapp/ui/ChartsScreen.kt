@@ -160,6 +160,9 @@ fun ChartsScreen(
     val scope = androidx.compose.runtime.key(selectedPlatformKey, selectedBoardIdx, active, session) { rememberCoroutineScope() }
     var savedNotice by remember(scope) { mutableStateOf<String?>(null) }
     var savedList by remember(scope) { mutableStateOf<Pair<String, com.trackferry.nativeapp.model.Playlist>?>(null) }
+    val saveCsv = rememberDocumentSave("text/csv") { result ->
+        result?.onSuccess { savedNotice = "已导出缺失曲目 CSV" }?.onFailure { savedNotice = it.message ?: "导出失败" }
+    }
     var saving by remember(scope) { mutableStateOf(false) }
     var loadingBoard by remember(selectedPlatformKey, selectedBoardIdx, session) { mutableStateOf(false) }
     var boardError by remember(selectedPlatformKey, selectedBoardIdx, session) { mutableStateOf<String?>(null) }
@@ -645,16 +648,9 @@ fun ChartsScreen(
                     text = listOf(activeBoard.platform, activeBoard.updatedLabel).filter { it.isNotBlank() }.joinToString(" · "),
                     link = if (canExport) "导出曲库没有的" else null,
                     onLink = {
-                        scope.launch {
-                            val id = URLEncoder.encode("chart:$selectedPlatformKey:${activeBoard.key}", "UTF-8").replace("+", "%20")
-                            AdminApiHelper.requestBytes(app!!, "GET", "/api/lists/$id/missing.csv")
-                                .onSuccess { bytes ->
-                                    runCatching { java.io.File(context.cacheDir, "trackferry-chart-missing.csv").writeBytes(bytes) }
-                                    val board = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                    board?.setPrimaryClip(android.content.ClipData.newPlainText("${activeBoard.boardName} 缺歌清单", bytes.decodeToString()))
-                                    savedNotice = "已导出缺失曲目 CSV（已保存到缓存并复制到剪贴板）"
-                                }
-                                .onFailure { savedNotice = it.message ?: "导出缺失曲目失败" }
+                        val id = URLEncoder.encode("chart:$selectedPlatformKey:${activeBoard.key}", "UTF-8").replace("+", "%20")
+                        saveCsv("${activeBoard.boardName}-缺歌.csv") {
+                            AdminApiHelper.requestBytes(app, "GET", "/api/lists/$id/missing.csv").getOrThrow()
                         }
                     },
                 )

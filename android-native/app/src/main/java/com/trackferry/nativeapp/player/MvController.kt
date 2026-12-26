@@ -131,12 +131,22 @@ class MvController(
 ) {
     private enum class How { BACK, /** 看完了 */ END, /** 声音让给了别处 */ AWAY }
 
+    data class MvFolderSnapshot(
+        val scanning: Boolean,
+        val videos: Int,
+        val payload: Any? = null,
+    )
+
     private val _owned = MutableStateFlow<Set<Long>>(emptySet())
     val owned: StateFlow<Set<Long>> = _owned.asStateFlow()
     private val _anyVideo = MutableStateFlow(false)
     val anyVideo: StateFlow<Boolean> = _anyVideo.asStateFlow()
     private val _adminSupported = MutableStateFlow(false)
     val adminSupported: StateFlow<Boolean> = _adminSupported.asStateFlow()
+    private val _folderScanPayload = MutableStateFlow<Any?>(null)
+    val folderScanPayload: StateFlow<Any?> = _folderScanPayload.asStateFlow()
+    private val _folderScanError = MutableStateFlow<String?>(null)
+    val folderScanError: StateFlow<String?> = _folderScanError.asStateFlow()
     private val _show = MutableStateFlow<MvShow?>(null)
     val show: StateFlow<MvShow?> = _show.asStateFlow()
     private val _clock = MutableStateFlow(MvClock())
@@ -149,6 +159,8 @@ class MvController(
     private var account = 0
     private var listing: Job? = null
     private var listAgain = false
+    private var folderWatch: Job? = null
+    private var folderWatchGen = 0
 
     private var visible = true
     private var leave: MvLeave? = null
@@ -216,9 +228,68 @@ class MvController(
         }
     }
 
+    /**
+     * 跟踪 MV 文件夹后台扫描，对齐网页 `watchMVScan`：
+     * 放到应用级作用域里跑，离开设置页仍会在视频数变化或扫完时刷新 MV 清单；换账号由 [reset] 取消。
+     */
+    fun trackFolderScan(
+        initial: MvFolderSnapshot,
+        saved: Boolean = false,
+        waitsMs: LongArray = MV_FOLDER_SCAN_WAITS,
+        fetch: suspend () -> MvFolderSnapshot,
+    ) {
+        val wasWatching = folderWatch?.isActive == true
+        folderWatchGen++
+        val myGen = folderWatchGen
+        val mine = account
+        folderWatch?.cancel()
+        folderWatch = null
+        _folderScanError.value = null
+        _folderScanPayload.value = initial.payload
+        if (!initial.scanning) {
+            if (saved || wasWatching) refresh()
+            return
+        }
+        if (saved) refresh()
+        folderWatch = scope.launch {
+            var prevVideos = initial.videos
+            var step = 0
+            while (true) {
+                delay(waitsMs[minOf(step++, waitsMs.lastIndex)])
+                if (mine != account || myGen != folderWatchGen) return@launch
+                val now = try {
+                    fetch()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (mine == account && myGen == folderWatchGen) {
+                        _folderScanError.value = e.message ?: "暂时读不到 MV 文件夹。"
+                    }
+                    return@launch
+                }
+                if (mine != account || myGen != folderWatchGen) return@launch
+                val grew = now.videos != prevVideos
+                prevVideos = now.videos
+                _folderScanError.value = null
+                _folderScanPayload.value = now.payload
+                if (now.scanning) {
+                    if (grew) refresh()
+                } else {
+                    refresh()
+                    return@launch
+                }
+            }
+        }
+    }
+
     /** 换了账号或服务端。 */
     fun reset() {
         account++
+        folderWatchGen++
+        folderWatch?.cancel()
+        folderWatch = null
+        _folderScanPayload.value = null
+        _folderScanError.value = null
         listing?.cancel()
         listing = null
         etag = ""
@@ -616,6 +687,7 @@ class MvController(
     private companion object {
         const val TICK_MS = 250L
         const val MV_ADMIN_RECHECK_MS = 5 * 60_000L
+        val MV_FOLDER_SCAN_WAITS = longArrayOf(1_000L, 1_000L, 1_500L, 2_000L, 3_000L, 5_000L)
         const val OFFLINE = "连不上 TrackFerry，MV 停在这里了。"
     }
 }

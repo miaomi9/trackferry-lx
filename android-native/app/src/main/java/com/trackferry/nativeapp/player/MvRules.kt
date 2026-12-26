@@ -131,14 +131,21 @@ object MvPipPolicy {
     fun shouldDismissPictureInPicture(inPictureInPicture: Boolean, hasActiveMv: Boolean): Boolean =
         inPictureInPicture && !hasActiveMv
 
-    /** 小窗里放不了、中途断开、等音箱停或等同意用流量时都显示一行小字，放大后仍看得到完整说明和按钮。 */
+    /** 小窗里放不了、中途断开、等音箱停、音箱没停下或等同意用流量时都显示一行小字，放大后仍看得到完整说明和按钮。 */
     fun showFailureHint(inPictureInPicture: Boolean, phase: MvPhase): Boolean =
-        inPictureInPicture && (phase == MvPhase.FAILED || phase == MvPhase.BLOCKED || phase == MvPhase.HUSHING || phase == MvPhase.ASKING)
+        inPictureInPicture && (
+            phase == MvPhase.FAILED ||
+                phase == MvPhase.BLOCKED ||
+                phase == MvPhase.HUSHING ||
+                phase == MvPhase.HELD ||
+                phase == MvPhase.ASKING
+            )
 
     /** 小窗里那一行小字；和放不了时一样只写一句，点开看完整说明。 */
     fun hintText(phase: MvPhase, far: String = ""): String? = when (phase) {
         MvPhase.FAILED, MvPhase.BLOCKED -> "放不了，点开看看"
         MvPhase.HUSHING -> if (far.isNotBlank()) "等${far}停下，点开看看" else "等音箱停下，点开看看"
+        MvPhase.HELD -> if (far.isNotBlank()) "${far}没停下，点开看看" else "音箱没停下，点开看看"
         MvPhase.ASKING -> "用流量看 MV？点开看看"
         else -> null
     }

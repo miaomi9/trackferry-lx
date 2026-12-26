@@ -12108,6 +12108,7 @@ internal fun SegmentedRow(
     options: List<String>,
     selected: String,
     enabled: Boolean = true,
+    disabledOption: String? = null,
     onSelect: (String) -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -12173,12 +12174,12 @@ internal fun SegmentedRow(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(DesignTokens.Layout.gutterDp))
-                        .clickable(enabled = enabled) { onSelect(opt) },
+                        .clickable(enabled = enabled && disabledOption != opt) { onSelect(opt) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = opt,
-                        color = textColor,
+                        color = if (disabledOption == opt) palette.ink3 else textColor,
                         fontSize = DesignTokens.TypeSize.micro,
                         fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,

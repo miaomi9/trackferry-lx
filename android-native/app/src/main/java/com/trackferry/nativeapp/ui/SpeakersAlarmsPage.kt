@@ -110,6 +110,10 @@ internal data class SpeakerDeviceState(
     val canWake: Boolean = true,
     val canMp3: Boolean = true,
     val notes: String = "",
+    val bothRoutes: Boolean = false,
+    val routePin: String = "",
+    val learned: String = "",
+    val serverMp3: Boolean = false,
 )
 
 /** 不在账号里的音箱只剩保留的设置：不在线，也没有接入。旧服务端仍会带着原来的在线和模式。 */
@@ -584,6 +588,10 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                         canHush = obj.optBoolean("can_hush", true),
                         canWake = obj.optBoolean("can_wake", false),
                         canMp3 = obj.optBoolean("can_mp3", true),
+                        serverMp3 = obj.optBoolean("server_mp3"),
+                        bothRoutes = obj.optBoolean("has_both_routes"),
+                        routePin = obj.optString("route_pin"),
+                        learned = obj.optString("route_learned"),
                         notes = run {
                             val arr = obj.optJSONArray("notes")
                             if (arr != null) {
@@ -1253,22 +1261,6 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                                     else say("「${activeSpeaker.name}」没有删除：$msg", "bad")
                                 }
                             speakerPatchBusy = false
-                        }
-                    }
-                },
-                onTakeoverTest = { speakerId, source, onDone ->
-                    if (!AdminApiHelper.isLive(app)) {
-                        onDone(true to "已向「${activeSpeaker.name}」发送接管测试（$source）")
-                    } else {
-                        scope.launch {
-                            AdminApiHelper.requestJson(
-                                app,
-                                "POST",
-                                "/api/devices/$speakerId/takeover-test",
-                                JSONObject().put("source", source),
-                            )
-                                .onSuccess { onDone(true to "已向「${activeSpeaker.name}」发送接管测试指令") }
-                                .onFailure { err -> onDone(false to (err.message ?: "测试接管失败")) }
                         }
                     }
                 },
@@ -2664,15 +2656,11 @@ private fun SpeakerSettingsDialog(
     onPatchField: (field: String, value: Any, optimistic: SpeakerDeviceState, onDone: (Boolean, String) -> Unit) -> Unit,
     onOpenAI: () -> Unit,
     onDelete: () -> Unit,
-    onTakeoverTest: (speakerId: String, source: String, onDone: (Pair<Boolean, String>) -> Unit) -> Unit = { _, _, done -> done(true to "已发送接管测试指令") },
 ) {
     val palette = LocalPalette.current
     // 不跟着已保存的编号重建：没存上时编号会退回，填的内容要留着
     var coverDraft by remember(speaker.id) { mutableStateOf(speaker.coverAudioId) }
     var coverMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
-    var testNotice by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
-    var testSource by remember { mutableStateOf("tone") } // "tone" | "library"
-
     val modeLabelMap = mapOf("off" to "不接入", "observe" to "观察", "takeover" to "接管")
     val modeHintMap = mapOf(
         "off" to "不读对话记录，也不插手这台音箱。",
@@ -2720,9 +2708,11 @@ private fun SpeakerSettingsDialog(
 
                 // 模式切换（对齐 Speaker.tsx: 不接入 / 观察 / 接管）
                 Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                    val modeOptions = if (speaker.takeoverAllowed) listOf("不接入", "观察", "接管") else listOf("不接入", "观察")
+                    val locked = !speaker.takeoverAllowed && speaker.mode != "takeover"
+                    val modeOptions = listOf("不接入", "观察", if (locked) "接管（未放行）" else "接管")
                     SegmentedRow(
                         options = modeOptions,
+                        enabled = !busy, disabledOption = modeOptions.last().takeIf { locked },
                         selected = modeLabelMap[speaker.mode] ?: "不接入",
                         onSelect = { picked ->
                             if (busy) return@SegmentedRow
@@ -2730,15 +2720,30 @@ private fun SpeakerSettingsDialog(
                             onPatchField("mode", key, speaker.copy(mode = key)) { _, _ -> }
                         },
                     )
-                    Text(
-                        text = modeHintMap[speaker.mode].orEmpty() + if (!speaker.takeoverAllowed) "（这台音箱尚未开放接管，需在 config.yaml 的 takeover_speakers 中放行）" else "",
-                        color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.caption,
-                    )
+                    if (speaker.takeoverAllowed) Text(modeHintMap[speaker.mode].orEmpty(), color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                    else {
+                        Text(if (locked) "还不能打开语音接管" else "语音接管还没有生效", color = palette.bad)
+                        Text(if (locked) "这台音箱还没有在部署配置中放行，接管按钮暂时不能使用。" else "模式已经记住了，但当前配置没有放行。语音点歌会被记录，小爱不会被打断。", color = palette.ink2)
+                        Text("1. 在 config.yaml 的 takeover_speakers 中加入 ${speaker.name}。\n2. 保存配置并重启 TrackFerry。\n3. 回来确认音箱显示“接管”，再说“随机播放”验证。", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                        Text("下面的接管测试只检查音箱能否播放测试音频，不检查语音放行。", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
+                    }
+                }
+                if (speaker.mode != "off" && speaker.bothRoutes) {
+                    val routes = listOf("", "home", "away")
+                    Text("取歌线路", color = palette.ink)
+                    SettingPickIndexButton(listOf("自动（${if (speaker.learned == "away") "在外" else "在家"}）", "在家", "在外"),
+                        routes.indexOf(speaker.routePin).coerceAtLeast(0), { i ->
+                            onPatchField("route_pin", routes[i], speaker.copy(routePin = routes[i])) { _, _ -> }
+                        }, enabled = !busy)
+                    Text(when (speaker.routePin) {
+                        "away" -> "固定走在外地址，无损歌默认先转成 320k MP3"
+                        "home" -> "固定走在家地址"
+                        else -> "默认自动：没取到歌时约 3 秒自动换另一条线路，连续两次后记住"
+                    }, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
                 }
 
                 // 压住小爱的回答
-                if (speaker.mode == "takeover") {
+                if (speaker.mode == "takeover" && speaker.takeoverAllowed) {
                     Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp)) {
                         Text("压住小爱的回答", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
                         SettingPickButton(
@@ -2756,7 +2761,7 @@ private fun SpeakerSettingsDialog(
                 }
 
                 // 无损转 MP3
-                if (speaker.mode != "off" && speaker.canMp3) {
+                if (speaker.mode != "off" && (speaker.canMp3 || speaker.serverMp3 || speaker.mp3 || speaker.notes.contains("无损"))) {
                     AlarmSwitchCard(
                         title = "无损转 MP3",
                         subtitle = if (speaker.mp3) {
@@ -2850,34 +2855,8 @@ private fun SpeakerSettingsDialog(
                     }
                 }
 
-                // 测试接管音源选择（tone 提示音 / library 曲库随机）+ AI 问答入口
-                if (speaker.mode != "off") {
-                    SegmentedRow(
-                        options = listOf("提示音", "曲库随机"),
-                        selected = if (testSource == "tone") "提示音" else "曲库随机",
-                        onSelect = { testSource = if (it == "提示音") "tone" else "library" },
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                    SpeakerSquareBtn(
-                        text = "配置这台音箱的 AI 问答",
-                        primary = false,
-                        small = true,
-                        onClick = onOpenAI,
-                    )
-                    if (speaker.mode != "off") {
-                        SpeakerSquareBtn(
-                            text = "测试接管",
-                            primary = false,
-                            small = true,
-                            enabled = !busy,
-                            onClick = { onTakeoverTest(speaker.id, testSource) { res -> testNotice = res } },
-                        )
-                    }
-                }
-                testNotice?.let { (ok, msg) ->
-                    Text(msg, color = if (ok) palette.ok else palette.bad, fontSize = DesignTokens.TypeSize.caption)
-                }
+                SpeakerSquareBtn(text = "配置这台音箱的 AI 问答", primary = false, small = true, onClick = onOpenAI)
+                if (speaker.mode != "off" && speaker.watchState != "unsupported") SpeakerTestPanel(speaker)
             }
         }
     }

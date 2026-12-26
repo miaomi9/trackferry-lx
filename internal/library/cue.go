@@ -43,6 +43,9 @@ type cueBatch struct {
 	generation   uint64
 	report, part *Report
 	tracks       []store.TrackRow
+	// Only the single verification worker touches these results. A five-minute
+	// rescan can supersede a batch just before its five-minute publication.
+	pending []cueCheck
 }
 
 func (r *Report) skip(why, name string) {
@@ -57,14 +60,20 @@ func (r *Report) skip(why, name string) {
 }
 
 func (l *Library) runCues(ctx context.Context) {
+	var pending []cueCheck
+	var generation uint64
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case batch := <-l.cueJobs:
+			if batch.generation == generation+1 {
+				batch.pending = pending
+			}
 			if err := l.verifyCues(ctx, batch); err != nil && ctx.Err() == nil {
 				l.log.Warn("曲库　飞牛分轨验证中断，下一次同步继续", "原因", err)
 			}
+			pending, generation = batch.pending, batch.generation
 		}
 	}
 }
@@ -77,7 +86,15 @@ type cueCheck struct {
 // Never hold a scan, index or database lock while waiting for the NAS.
 // Publish the first result promptly, then batch index rebuilds for large libraries.
 func (l *Library) verifyCues(ctx context.Context, b *cueBatch) error {
-	var checks []cueCheck
+	// Reuse only the measured audio. IDs, titles and other metadata come
+	// from the new listing. Transient failures always get a fresh attempt.
+	prior := make(map[string]cueCheck, len(b.pending))
+	for _, c := range b.pending {
+		if c.why != cueUnavailable {
+			prior[c.track.GUID] = c
+		}
+	}
+	b.pending = nil
 	var last time.Time
 	for i, t := range b.tracks {
 		if ctx.Err() != nil || l.cueGeneration.Load() != b.generation {
@@ -86,33 +103,41 @@ func (l *Library) verifyCues(ctx context.Context, b *cueBatch) error {
 		if l.CueCache.Scope() != t.Cue.Source.Scope {
 			return feiniu.ErrNotLinked
 		}
-		cue, size, got, err := l.CueCache.Verify(ctx, t.GUID, t.Cue.Source)
 		why := ""
-		switch {
-		case ctx.Err() != nil:
-			return ctx.Err()
-		case errors.Is(err, feiniu.ErrCueStart):
-			why = cueBadStart
-		case errors.Is(err, feiniu.ErrCueLength):
-			why = cueBadLength
-		case err != nil:
-			why = cueUnavailable
-		default:
-			t.Cue, t.Size, t.DurationMS, t.SampleRate = cue, size, got.Duration.Round(time.Millisecond).Milliseconds(), got.SampleRate
+		if old, ok := prior[t.GUID]; ok && cueFingerprint(old.track) == cueFingerprint(t) {
+			why = old.why
+			t.Cue, t.Size, t.DurationMS, t.SampleRate = old.track.Cue, old.track.Size, old.track.DurationMS, old.track.SampleRate
+		} else {
+			cue, size, got, err := l.CueCache.Verify(ctx, t.GUID, t.Cue.Source)
+			switch {
+			case ctx.Err() != nil:
+				return ctx.Err()
+			case errors.Is(err, feiniu.ErrCueStart):
+				why = cueBadStart
+			case errors.Is(err, feiniu.ErrCueLength):
+				why = cueBadLength
+			case err != nil:
+				why = cueUnavailable
+			default:
+				t.Cue, t.Size, t.DurationMS, t.SampleRate = cue, size, got.Duration.Round(time.Millisecond).Milliseconds(), got.SampleRate
+			}
 		}
-		checks = append(checks, cueCheck{t, why})
-		if i == 0 || i == len(b.tracks)-1 || len(checks) >= 256 || time.Since(last) >= 5*time.Minute {
-			if err := l.publishCues(ctx, b, checks); err != nil {
+		b.pending = append(b.pending, cueCheck{t, why})
+		if i == 0 || i == len(b.tracks)-1 || len(b.pending) >= 256 || time.Since(last) >= 5*time.Minute {
+			if err := l.publishCues(ctx, b); err != nil {
 				return err
 			}
-			checks = checks[:0]
+			if len(b.pending) > 0 { // superseded while waiting for the scan lock
+				return nil
+			}
 			last = time.Now()
 		}
 	}
 	return nil
 }
 
-func (l *Library) publishCues(ctx context.Context, b *cueBatch, checks []cueCheck) error {
+func (l *Library) publishCues(ctx context.Context, b *cueBatch) error {
+	checks := b.pending
 	l.scanMu.Lock()
 	defer l.scanMu.Unlock()
 	if l.cueGeneration.Load() != b.generation || b.tracks[0].Cue.Source.Scope != l.CueCache.Scope() {
@@ -184,6 +209,7 @@ func (l *Library) publishCues(ctx context.Context, b *cueBatch, checks []cueChec
 	if b.report.Error != "" {
 		state = "failed"
 	}
+	b.pending = nil
 	return l.st.FinishScan(ctx, b.scanID, state, string(raw), time.UnixMilli(b.report.FinishedMS))
 }
 

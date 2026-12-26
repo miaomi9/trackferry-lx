@@ -15,12 +15,16 @@ type fakeCueCache struct {
 	CueCache
 	verified int
 	failures map[string]error
+	onVerify func(int)
 }
 
 func (f *fakeCueCache) Scope() string              { return "test" }
 func (f *fakeCueCache) NeedsCheck(*media.Cue) bool { return false }
 func (f *fakeCueCache) Verify(ctx context.Context, guid string, src media.CueSource) (*media.Cue, int64, feiniu.CueResult, error) {
 	f.verified++
+	if f.onVerify != nil {
+		f.onVerify(f.verified)
+	}
 	return &media.Cue{Source: src, CacheID: guid, Version: guid + "-audio", MissingMS: 960}, 120000, feiniu.CueResult{SampleRate: 48000, Duration: 3 * time.Second}, f.failures[guid]
 }
 
@@ -156,5 +160,53 @@ func TestCuePublishBatches(t *testing.T) {
 	}
 	if !slices.Equal(published, []int{1, 257, 260}) || l.Status().Last.CuePending != 0 {
 		t.Fatal(published, l.Status().Last)
+	}
+}
+
+func TestCueRescanWhileBatchPending(t *testing.T) {
+	l, _ := newLib(t, nil)
+	songs := makeSongs(3)
+	for i := range songs {
+		songs[i].Cue, songs[i].Duration = true, 3960
+	}
+	l.Servers = []Server{Feiniu{&fakeRemote{linked: true, songs: songs, total: len(songs)}}}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	entered, resume := make(chan struct{}), make(chan struct{})
+	cache := &fakeCueCache{onVerify: func(n int) {
+		if n == 3 {
+			close(entered)
+			select {
+			case <-resume:
+			case <-ctx.Done():
+			}
+		}
+	}}
+	l.CueCache = cache
+	if err := l.Scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); l.runCues(ctx) }()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	songs[1].Title = "更新的歌名"
+	songs[2].Audio.Size++
+	if err := l.Scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	close(resume)
+	for l.Status().Last.CuePending > 0 && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	row, ok := l.ByPath("fn:g1")
+	if !ok || row.Title != songs[1].Title || l.Size() != 3 || cache.verified != 4 {
+		t.Fatal(row, l.Size(), cache.verified)
 	}
 }

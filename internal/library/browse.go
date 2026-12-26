@@ -179,6 +179,9 @@ func (l *Library) Groups() ([]Album, []Artist) {
 func (l *Library) ByPath(p string) (store.TrackRow, bool) {
 	x := l.index()
 	i, ok := x.byPath[p]
+	if !ok && len(x.cuePaths[p]) > 0 {
+		i, ok = x.cuePaths[p][0], true
+	}
 	if !ok {
 		return store.TrackRow{}, false
 	}

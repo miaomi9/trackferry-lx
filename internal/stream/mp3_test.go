@@ -448,3 +448,24 @@ func TestLocalHLSFingerprintDetectsSegmentChangeAndRejectsLive(t *testing.T) {
 		t.Fatalf("expected master playlist pointing to live child rejected immediately, got err=%v", err)
 	}
 }
+
+func TestMP3NewCleansStalePartsAndKeepsMP3(t *testing.T) {
+	dir := t.TempDir()
+	stale1 := filepath.Join(dir, "abc.mp3.part")
+	stale2 := filepath.Join(dir, "abc.mp3.7.part")
+	keep := filepath.Join(dir, "abc.mp3")
+	for _, p := range []string{stale1, stale2, keep} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = NewMP3("", dir, 1<<20)
+	for _, p := range []string{stale1, stale2} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("stale part %s was not cleaned on startup", p)
+		}
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("existing mp3 should remain: %v", err)
+	}
+}

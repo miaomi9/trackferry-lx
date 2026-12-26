@@ -41,7 +41,7 @@ func (l *Library) twin(rows []store.TrackRow, rank map[string]int) ([]store.Trac
 	groups := map[string][]int{}
 	for i, t := range rows {
 		title := names.Norm(t.Title)
-		if title == "" {
+		if title == "" || t.Cue != nil && t.Cue.Local != nil && !t.Tagged {
 			continue
 		}
 		k := title + "\x00" + names.Norm(t.Artist)

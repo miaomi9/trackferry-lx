@@ -230,7 +230,7 @@ func buildFolderTree(x *index, configured []FolderSourceInfo, sourceOf func(stor
 			sourceOrder = append(sourceOrder, src)
 			sourceNames[src] = defaultSourceName(src)
 		}
-		rawPath := t.Path
+		rawPath := displayPath(t)
 		if t.GUID != "" {
 			rawPath = x.folderPath(t)
 		}
@@ -747,6 +747,9 @@ func (l *Library) FolderSubtreePaths(id string) ([]string, bool) {
 
 func (x *index) folderPath(t store.TrackRow) string {
 	if t.GUID == "" {
+		if t.Cue != nil && t.Cue.Local != nil {
+			return displayPath(t)
+		}
 		if fs.ValidPath(t.Path) && t.Path != "." && !strings.ContainsAny(t.Path, "\\:") {
 			return t.Path
 		}

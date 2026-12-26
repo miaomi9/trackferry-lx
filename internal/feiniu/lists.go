@@ -163,6 +163,7 @@ func (m *Manager) all(ctx context.Context, path string, q url.Values) ([]Song, e
 		if err != nil {
 			return nil, err
 		}
+		m.markCue(c, p.List)
 		out = append(out, p.List...)
 		if len(p.List) == 0 || len(out) >= p.Total || len(out) >= listMax {
 			return out, nil

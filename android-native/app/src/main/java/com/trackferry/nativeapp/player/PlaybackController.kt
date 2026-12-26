@@ -994,7 +994,8 @@ class PlaybackController(
                 listening.openKept(id)
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) {
-                store.setErrorMessage("没能放回：${failure.message ?: "这张列表读不出来了"}")
+                // 读的时候换了账号或退出了，不在新界面上提示
+                if (account == listening.partition) store.setErrorMessage(failure.message ?: "这张列表读不出来了")
                 return@launch
             }
             // 存下来以后收藏、歌名可能改过，换成曲库里现在的
@@ -1328,7 +1329,8 @@ class PlaybackController(
             if (stale()) return expired()
             if (request != playRequest) return cancelled()
             if (!started) return Result.failure(IllegalStateException("本机未能起播，保留原设备播放"))
-            val replaced = shelve(store.dropLocalSession()?.takeIf { it.state.currentTrack != null })
+            val old = store.dropLocalSession()?.takeIf { it.state.currentTrack != null }
+            val replaced = shelve(old, next = sourceTracks)
             restorePlaylist(sourcePlaylist)
             activeTrackId = track.id
             store.setQueue(sourceTracks.toMutableList().apply { this[sourceIndex] = track }, sourceIndex)
@@ -1339,7 +1341,9 @@ class PlaybackController(
             store.setOutputTarget("local")
             if (newTrack && !listening.active) repository.recordPlayHistory(track, "本机")
             if (!pauseSource()) store.setErrorMessage("本机已接上，原设备未确认暂停")
-            else if (replaced != null) store.showSuccess("已接过来，原来的列表已保留", PlaybackNotice.Action("放回") { putBack(replaced) })
+            else if (old != null && replaced != null && kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    ListeningArchive.worthKeeping(old.state, old.playlist, sourceTracks)
+                } && !stale()) store.showSuccess("已接过来，原来的列表已保留", PlaybackNotice.Action("放回") { putBack(replaced) })
             pushWidgetState(force = true)
             return Result.success(target.name)
         }

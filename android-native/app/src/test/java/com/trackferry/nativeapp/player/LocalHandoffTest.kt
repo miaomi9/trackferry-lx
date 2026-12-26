@@ -635,6 +635,23 @@ class LocalHandoffTest {
         } finally { phone.release() }
     }
 
+    @Test fun returningWithTheSameSongsKeepsNothing() = runBlocking {
+        repository.refreshOutputs().getOrThrow()
+        val phone = controller()
+        phone.attachExternalPlayer(player())
+        try {
+            phone.listening.bind(me.copy(userId = 10), base) { true }
+            phone.store.setQueue(listOf(FakeMvHost.track("98"), FakeMvHost.track("99")), 1, false)
+            phone.selectOutputForControl("tv")
+            waitForPlayer { phone.store.state.value.currentTrack?.id == "99" }
+            val move = async { phone.switchOutputTo("local") }
+            waitForPlayer { move.isCompleted }
+            assertTrue(move.await().isSuccess)
+            assertEquals(null, phone.store.state.value.notice)
+            assertTrue(phone.listening.kept.value.isEmpty())
+        } finally { phone.release() }
+    }
+
     @Test fun returningToThePhoneOffersItsOldList() = runBlocking {
         repository.refreshOutputs().getOrThrow()
         val phone = controller()

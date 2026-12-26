@@ -50,7 +50,7 @@ class KeptListsUiTest {
         rule.waitUntil(10_000) { rule.waitForIdle(); phone.listening.kept.value.size == 1 }
         rule.onNodeWithText("第 2 首，共 2 首　歌12").assertExists()
 
-        rule.runOnUiThread { store.setQueue(songs("21"), 0, false) }
+        rule.runOnUiThread { store.setQueue(songs("21", "22"), 0, false) }
         rule.onNodeWithText("第 2 首，共 2 首　歌12").assertDoesNotExist()
         rule.onNodeWithText("原来的列表").performClick()
         rule.onNodeWithText("第 2 首，共 2 首　歌12").performClick()

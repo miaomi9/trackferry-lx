@@ -52,9 +52,6 @@ internal class ListeningArchive(root: File, server: String, user: Long) {
         val quality: QualityTier, val playlist: String?, val recent: List<HeardTrack>,
         val originalRanks: List<Int> = emptyList())
 
-    private fun isPersistable(track: Track): Boolean =
-        track.id.isNotBlank() && !track.id.contains("://") && !track.id.startsWith("remote-")
-
     private fun encode(track: Track): JSONObject {
         require(isPersistable(track))
         val cover = track.coverUrl?.substringAfter("/api/client/v1/cover/", "")?.substringBefore('?')
@@ -134,16 +131,13 @@ internal class ListeningArchive(root: File, server: String, user: Long) {
     fun shelve(id: String, old: PlaybackSnapshot?, playlist: String?, name: String, room: Int, next: List<Track>?, without: String?) {
         val lists = kept.filterTo(mutableListOf()) { it.id != without }
         val track = old?.currentTrack
-        if (track != null && isPersistable(track) && !(next != null && sameSongs(old.queue, next))) {
+        if (track != null && worthKeeping(old, playlist, next)) {
             val (index, total) = writeQueue("kept-$id", old)
             val album = track.album.takeIf { total > 1 && old.queue.all { it.album == track.album } }.orEmpty()
             lists.add(0, KeptList(id, name.ifBlank { album }, track, index, total, old.positionMs, old.playMode, playlist, System.currentTimeMillis()))
         }
         putKept(lists.take(room))
     }
-
-    private fun sameSongs(a: List<Track>, b: List<Track>) =
-        a.size == b.size && a.mapTo(HashSet()) { it.id } == b.mapTo(HashSet()) { it.id }
 
     private fun putKept(lists: List<KeptList>) {
         if (lists.isEmpty()) shelf.delete() else write(shelf, JSONArray().apply {
@@ -175,8 +169,12 @@ internal class ListeningArchive(root: File, server: String, user: Long) {
 
     fun openKept(id: String): Snapshot {
         val x = checkNotNull(kept.firstOrNull { it.id == id }) { "这张列表已经不在了" }
-        val (queue, ranks) = readQueue("kept-$id")
-        check(queue.getOrNull(x.index)?.id == x.track.id) { "这张列表读不出来了" }
+        val (queue, ranks) = try {
+            readQueue("kept-$id").also { check(it.first.getOrNull(x.index)?.id == x.track.id) }
+        } catch (_: Exception) {
+            runCatching { putKept(kept.filter { it.id != id }) } // 坏了的不再占位置
+            error("这张列表读不出来了")
+        }
         return Snapshot(queue, x.index, x.positionMs.coerceIn(0, x.track.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE),
             x.mode, QualityTier.Original, x.playlist, emptyList(), ranks)
     }
@@ -228,6 +226,18 @@ internal class ListeningArchive(root: File, server: String, user: Long) {
         return Snapshot(queue, index, saved.getLong("position_ms").coerceIn(0, queue[index].durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE),
             PlayMode.valueOf(saved.getString("mode")), QualityTier.valueOf(saved.getString("quality")),
             saved.optString("playlist").ifBlank { null }, recent, ranks)
+    }
+
+    companion object {
+        private fun isPersistable(track: Track): Boolean =
+            track.id.isNotBlank() && !track.id.contains("://") && !track.id.startsWith("remote-")
+
+        /** 单独点的一首不留，换上来还是同样这些歌也不留。上万首时要比一会儿，别在主线程算。 */
+        fun worthKeeping(old: PlaybackSnapshot, playlist: String?, next: List<Track>?): Boolean {
+            if (old.currentTrack?.let(::isPersistable) != true || old.queue.size == 1 && playlist.isNullOrBlank()) return false
+            return next == null || old.queue.size != next.size ||
+                old.queue.mapTo(HashSet()) { it.id } != next.mapTo(HashSet()) { it.id }
+        }
     }
 }
 
@@ -341,10 +351,14 @@ internal class ListeningSession(private val root: File, private val controller: 
         val file = archive ?: return
         pending.trySend(Write(file) {
             change(it)
-            val lists = it.kept
-            // 只投递不等：写盘不能占着锁等界面
-            scope.launch(Dispatchers.Main.immediate) { if (archive === file) _kept.value = lists }
+            showKept(it)
         })
+    }
+
+    /** 只投递不等：写盘不能占着锁等界面。 */
+    private fun showKept(file: ListeningArchive) {
+        val lists = file.kept
+        scope.launch(Dispatchers.Main.immediate) { if (archive === file) _kept.value = lists }
     }
 
     /** 留下换下来的列表，只排队，不等写盘。返回它的编号；没登录或没有歌时是空的。 */
@@ -361,7 +375,10 @@ internal class ListeningSession(private val root: File, private val controller: 
     suspend fun openKept(id: String): ListeningArchive.Snapshot {
         val file = checkNotNull(archive) { "这张列表已经不在了" }
         val answer = CompletableDeferred<ListeningArchive.Snapshot>()
-        pending.trySend(Write(file) { answer.completeWith(runCatching { it.openKept(id) }) })
+        pending.trySend(Write(file) {
+            answer.completeWith(runCatching { it.openKept(id) })
+            showKept(it)
+        })
         val saved = answer.await()
         check(archive === file) { "账号已切换" }
         return saved

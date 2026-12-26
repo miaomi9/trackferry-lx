@@ -439,6 +439,61 @@ class SettingsReliabilityTest {
         assertNull(writes.error)
     }
 
+    @Test
+    fun olderSettingsWriteCannotOverwriteNewerChoice() {
+        val gate = LatestWriteGate()
+        val first = gate.begin()
+        val second = gate.begin()
+        assertFalse("旧请求的失败不该回滚新值", gate.isCurrent(first))
+        assertTrue(gate.isCurrent(second))
+        val third = gate.begin()
+        assertFalse(gate.isCurrent(second))
+        assertTrue(gate.isCurrent(third))
+    }
+
+    @Test
+    fun openCardTargetsGroupTabAndExpandedCard() {
+        val quality = settingsOpenTarget("quality")
+        assertEquals("play", quality.group)
+        assertEquals(listOf("quality"), quality.expandIds)
+        assertEquals("quality_card", quality.listItemKey)
+
+        val storage = settingsOpenTarget("storage")
+        assertEquals("device", storage.group)
+        assertEquals("ops_storage", storage.deckTabKey)
+        assertEquals("storage", storage.deckTab)
+        assertTrue("storage" in storage.expandIds && "deck_ops_storage" in storage.expandIds)
+
+        val servers = settingsOpenTarget("servers")
+        assertEquals("find", servers.group)
+        assertEquals("find_sources", servers.deckTabKey)
+        assertEquals("servers", servers.deckTab)
+        assertTrue("servers" in servers.expandIds && "deck_find_sources" in servers.expandIds)
+
+        val folders = settingsOpenTarget("folders_view")
+        assertEquals("library", folders.group)
+        assertEquals("library_folders", folders.listItemKey)
+    }
+
+    @Test
+    fun speakersToastStaysLongerForErrors() {
+        assertEquals(12_000L, speakersToastDurationMs("bad"))
+        assertEquals(3_500L, speakersToastDurationMs("ok"))
+    }
+
+    @Test
+    fun speakerDialogShowsRealWatchState() {
+        val base = speaker("a", "takeover", true)
+        assertEquals("正在听", speakerWatchLine(base))
+        assertEquals("", speakerWatchLine(base.copy(mode = "off")))
+        assertEquals("已暂停", speakerWatchLine(base.copy(watchState = "paused")))
+        assertEquals("读取失败：超时", speakerWatchLine(base.copy(watchState = "error", error = "超时")))
+        assertEquals(
+            "正在连接，启动后听到 3 次点歌",
+            speakerWatchLine(base.copy(watchState = "starting", recordedCount = 3)),
+        )
+    }
+
     private fun speaker(id: String, mode: String, inAccount: Boolean) = SpeakerDeviceState(
         id = id,
         name = "音箱-$id",

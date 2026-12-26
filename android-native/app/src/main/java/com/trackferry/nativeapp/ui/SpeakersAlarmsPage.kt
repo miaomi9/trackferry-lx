@@ -1,5 +1,8 @@
 package com.trackferry.nativeapp.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -37,6 +40,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -73,6 +77,7 @@ import com.trackferry.nativeapp.design.rememberIosFlingBehavior
 import com.trackferry.nativeapp.network.AdminApiHelper
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -119,6 +124,22 @@ internal fun speakerStatus(s: SpeakerDeviceState): Pair<String, Boolean>? = when
     s.watchState == "listening" && s.idle -> "正在听 · 一阵没人说话，读得慢些" to false
     else -> watchText(s.watchState) to false
 }
+
+/** 音箱设置抽屉标题下那行真实状态，同网页 Speaker.tsx:288。 */
+internal fun speakerWatchLine(s: SpeakerDeviceState): String {
+    if (!s.inAccount || s.mode == "off") return ""
+    val tail = when {
+        s.error.isNotBlank() -> "：${s.error}"
+        s.recordedCount > 0 -> "，启动后听到 ${s.recordedCount} 次点歌"
+        else -> ""
+    }
+    return watchText(s.watchState) + tail
+}
+
+/** 操作结果提示：报错停久一些，同网页 Toast.tsx:11-15。 */
+internal fun speakersToastDurationMs(tone: String): Long = if (tone == "bad") 12_000L else 3_500L
+
+private data class SpeakerToast(val id: Int, val text: String, val tone: String)
 
 internal enum class SpeakerNoticeGo { Link, Settings }
 
@@ -377,7 +398,18 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
     val scope = rememberCoroutineScope()
     val currentMe by (app?.currentMe?.collectAsState() ?: remember { mutableStateOf(com.trackferry.nativeapp.model.ClientMeInfo()) })
     var activeTab by remember(currentMe.canSettings) { mutableStateOf(if (currentMe.canSettings) "speakers" else "alarms") } // "speakers" | "alarms"
-    var syncNotice by remember { mutableStateOf<String?>(null) }
+    var toastSeq by remember { mutableIntStateOf(0) }
+    var pageToast by remember { mutableStateOf<SpeakerToast?>(null) }
+    fun say(text: String, tone: String = "ok") {
+        toastSeq += 1
+        pageToast = SpeakerToast(toastSeq, text, tone)
+    }
+    LaunchedEffect(pageToast) {
+        val current = pageToast ?: return@LaunchedEffect
+        if (current.tone == "busy") return@LaunchedEffect
+        delay(speakersToastDurationMs(current.tone))
+        if (pageToast?.id == current.id) pageToast = null
+    }
     // 小米账号有没有关联、要不要重新登录；没读到时是空，不乱提示
     var accountLinked by remember { mutableStateOf<Boolean?>(null) }
     var accountRelink by remember { mutableStateOf(false) }
@@ -388,7 +420,6 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
     var listenPaused by remember { mutableStateOf("") }
     var calYearsLabel by remember { mutableStateOf("2025 / 2026") }
     var calCheckedLabel by remember { mutableStateOf("尚未检查") }
-    var calToast by remember { mutableStateOf<String?>(null) }
     var aiSheetOpen by remember { mutableStateOf(false) }
     var aiEnabled by remember { mutableStateOf(false) }
     var aiEnabledCount by remember { mutableStateOf(0) }
@@ -400,6 +431,10 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
     var stereoLabOpen by remember { mutableStateOf(false) }
     var stereoEditingPair by remember { mutableStateOf<StereoPairRecord?>(null) }
     var stereoDeletingId by remember { mutableStateOf<String?>(null) }
+    var alarmsLoading by remember { mutableStateOf(app != null && AdminApiHelper.isLive(app)) }
+    var alarmsError by remember { mutableStateOf<String?>(null) }
+    var alarmSaving by remember { mutableStateOf(false) }
+    var alarmEditorError by remember { mutableStateOf<String?>(null) }
 
     val speakers = remember {
         demoSeed(app) { listOf(
@@ -703,9 +738,24 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
         stereoStreamReady = ready
     }
 
+    suspend fun fetchAlarms() {
+        val res = AdminApiHelper.requestJson(app, "GET", "/api/alarms")
+        res.onSuccess {
+            alarmsError = null
+            applyAlarmsJson(it)
+        }.onFailure { err ->
+            alarmsError = err.message?.takeIf { it.isNotBlank() } ?: "读取音乐闹钟失败"
+        }
+        alarmsLoading = false
+    }
+
     // 非沙盒模式并发拉取真实 NAS 音箱、监听状态、立体声组合、音乐闹钟与 AI 问答配置
     LaunchedEffect(app) {
-        if (!AdminApiHelper.isLive(app)) return@LaunchedEffect
+        if (!AdminApiHelper.isLive(app)) {
+            alarmsLoading = false
+            return@LaunchedEffect
+        }
+        alarmsLoading = true
         coroutineScope {
             val devicesDeferred = async { AdminApiHelper.requestJson(app, "GET", "/api/devices") }
             val observerDeferred = async { AdminApiHelper.requestJson(app, "GET", "/api/observer") }
@@ -720,7 +770,7 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                 AdminApiHelper.requestJson(app, "GET", "/api/stereo").onSuccess { applyStereoJson(it) }
             }
             launch {
-                AdminApiHelper.requestJson(app, "GET", "/api/alarms").onSuccess { applyAlarmsJson(it) }
+                fetchAlarms()
             }
             launch {
                 AdminApiHelper.requestJson(app, "GET", "/api/ai-mode").onSuccess { root ->
@@ -739,7 +789,7 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
         if (activeTab != "alarms" || !AdminApiHelper.isLive(app)) return@LaunchedEffect
         while (true) {
             kotlinx.coroutines.delay(4000L)
-            AdminApiHelper.requestJson(app, "GET", "/api/alarms").onSuccess { applyAlarmsJson(it) }
+            fetchAlarms()
         }
     }
 
@@ -816,7 +866,7 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                                 small = true,
                                 enabled = !syncing && accountLinked != false,
                                 onClick = {
-                                    syncNotice = null
+                                    pageToast = null
                                     if (!AdminApiHelper.isLive(app)) {
                                         justSynced = true
                                     } else {
@@ -829,7 +879,7 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                                                     justSynced = true
                                                 }
                                                 .onFailure { err ->
-                                                    syncNotice = err.message ?: "同步失败"
+                                                    say(err.message?.takeIf { it.isNotBlank() } ?: "同步失败", "bad")
                                                 }
                                             syncing = false
                                         }
@@ -842,7 +892,7 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                             text = "新建闹钟",
                             primary = true,
                             small = true,
-                            onClick = { creatingAlarm = true },
+                            onClick = { alarmEditorError = null; creatingAlarm = true },
                         )
                     }
                 }
@@ -876,20 +926,6 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                         for (n in notices) SpeakerNoticeCard(n) { if (n.go == SpeakerNoticeGo.Link) onLinkAccount() else onOpenSettings() }
                     }
                 }
-                if (!syncNotice.isNullOrBlank()) {
-                    item(key = "spk_sync_notice") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(DesignTokens.Layout.sheetHandleHeightDp + DesignTokens.Layout.dockCapsulePaddingDp / 2))
-                                .background(palette.ink.copy(alpha = if (palette.isDark) 0.08f else 0.055f))
-                                .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.playerCoverRadiusDp),
-                        ) {
-                            Text(syncNotice!!, color = palette.inkBright, fontSize = DesignTokens.TypeSize.caption)
-                        }
-                    }
-                }
-
                 item(key = "spk_ai_mode") {
                     AiModeEntryCard(
                         enabled = aiEnabled,
@@ -935,18 +971,18 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                         onDelete = { pair ->
                             if (!AdminApiHelper.isLive(app)) {
                                 stereoPairs.removeAll { it.id == pair.id }
-                                syncNotice = "已解散「${pair.name}」，两台音箱恢复独立接管"
+                                say("已解散「${pair.name}」，两台音箱恢复独立接管", "ok")
                             } else {
                                 stereoDeletingId = pair.id
                                 scope.launch {
                                     AdminApiHelper.requestJson(app, "DELETE", "/api/stereo/${pair.id}")
                                         .onSuccess {
                                             stereoPairs.removeAll { it.id == pair.id }
-                                            syncNotice = "已解散「${pair.name}」，两台音箱恢复独立接管"
+                                            say("已解散「${pair.name}」，两台音箱恢复独立接管", "ok")
                                             AdminApiHelper.requestJson(app, "GET", "/api/stereo").onSuccess { applyStereoJson(it) }
                                         }
                                         .onFailure { err ->
-                                            syncNotice = err.message ?: "解散组合失败"
+                                            say(err.message?.takeIf { it.isNotBlank() } ?: "解散组合失败", "bad")
                                         }
                                     stereoDeletingId = null
                                 }
@@ -985,21 +1021,39 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                     )
                 }
             } else {
-                if (!calToast.isNullOrBlank()) {
-                    item(key = "alarm_toast") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(DesignTokens.Layout.sheetHandleHeightDp + DesignTokens.Layout.dockCapsulePaddingDp / 2))
-                                .background(palette.stone.copy(alpha = 0.14f))
-                                .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.playerCoverRadiusDp),
+                if (!alarmsError.isNullOrBlank()) {
+                    item(key = "alarm_error") {
+                        SpeakerNoticeCard(
+                            SpeakerNotice(alarmsError.orEmpty(), act = "重试", tone = "error"),
                         ) {
-                            Text(calToast!!, color = palette.stone, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.Medium)
+                            alarmsError = null
+                            alarmsLoading = true
+                            scope.launch { fetchAlarms() }
                         }
                     }
                 }
 
-                if (alarms.isEmpty()) {
+                if (alarmsLoading && alarms.isEmpty()) {
+                    item(key = "alarm_loading") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = DesignTokens.Layout.playerCoverRadiusDp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(DesignTokens.Layout.sheetHandleHeightDp),
+                                color = palette.stone,
+                                trackColor = palette.line,
+                                strokeWidth = DesignTokens.Layout.hairlineDp,
+                            )
+                            Text(
+                                text = "正在加载…",
+                                color = palette.ink3,
+                                fontSize = DesignTokens.TypeSize.caption,
+                            )
+                        }
+                    }
+                } else if (alarms.isEmpty() && alarmsError.isNullOrBlank()) {
                     item(key = "alarm_empty") {
                         Column(
                             modifier = Modifier
@@ -1017,12 +1071,12 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                                     text = "新建闹钟",
                                     primary = true,
                                     small = false,
-                                    onClick = { creatingAlarm = true },
+                                    onClick = { alarmEditorError = null; creatingAlarm = true },
                                 )
                             }
                         }
                     }
-                } else {
+                } else if (alarms.isNotEmpty()) {
                     keyedItems(alarms, key = { "alarm_${it.id}" }) { alarm ->
                         val canEditThis = alarm.canEdit && currentMe.canManageSpeakerAlarm(alarm.deviceId)
                         AlarmFullCard(
@@ -1038,7 +1092,7 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                                             .onFailure { err ->
                                                 val rIdx = alarms.indexOfFirst { it.id == alarm.id }
                                                 if (rIdx >= 0) alarms[rIdx] = alarm
-                                                calToast = err.message ?: "更新闹钟开关失败"
+                                                say(err.message?.takeIf { it.isNotBlank() } ?: "更新闹钟开关失败", "bad")
                                             }
                                     }
                                 }
@@ -1050,11 +1104,11 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                                         active = AlarmActiveState(status = "ringing", currentLabel = alarm.sourceLabel, round = 1),
                                     )
                                 }
-                                calToast = "正在向「${alarm.deviceName}」推送试听…"
+                                say("正在向「${alarm.deviceName}」推送试听…", "ok")
                                 if (AdminApiHelper.isLive(app)) {
                                     scope.launch {
                                         AdminApiHelper.requestJson(app, "POST", "/api/alarms/${alarm.id}/test")
-                                            .onFailure { err -> calToast = err.message ?: "试听推送失败" }
+                                            .onFailure { err -> say(err.message?.takeIf { it.isNotBlank() } ?: "试听推送失败", "bad") }
                                     }
                                 }
                             },
@@ -1065,26 +1119,26 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                                         active = AlarmActiveState(status = "snoozed", currentLabel = alarm.sourceLabel, snoozeLabel = "5 分钟后"),
                                     )
                                 }
-                                calToast = "已延后 5 分钟再次响铃"
+                                say("已延后 5 分钟再次响铃", "ok")
                                 if (AdminApiHelper.isLive(app)) {
                                     scope.launch {
                                         AdminApiHelper.requestJson(app, "POST", "/api/alarms/${alarm.id}/snooze")
-                                            .onFailure { err -> calToast = err.message ?: "延后失败" }
+                                            .onFailure { err -> say(err.message?.takeIf { it.isNotBlank() } ?: "延后失败", "bad") }
                                     }
                                 }
                             },
                             onStop = {
                                 val idx = alarms.indexOfFirst { it.id == alarm.id }
                                 if (idx >= 0) alarms[idx] = alarm.copy(active = null)
-                                calToast = "已停止闹钟"
+                                say("已停止闹钟", "ok")
                                 if (AdminApiHelper.isLive(app)) {
                                     scope.launch {
                                         AdminApiHelper.requestJson(app, "POST", "/api/alarms/${alarm.id}/stop")
-                                            .onFailure { err -> calToast = err.message ?: "停止闹钟失败" }
+                                            .onFailure { err -> say(err.message?.takeIf { it.isNotBlank() } ?: "停止闹钟失败", "bad") }
                                     }
                                 }
                             },
-                            onEdit = { editingAlarm = alarm },
+                            onEdit = { alarmEditorError = null; editingAlarm = alarm },
                         )
                     }
                 }
@@ -1117,9 +1171,9 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                                 onClick = {
                                     if (!AdminApiHelper.isLive(app)) {
                                         calCheckedLabel = "刚刚"
-                                        calToast = "法定调休日历已是最新"
+                                        say("法定调休日历已是最新", "ok")
                                     } else {
-                                        calToast = "正在刷新法定调休日历…"
+                                        say("正在刷新法定调休日历…", "busy")
                                         scope.launch {
                                             AdminApiHelper.requestJson(app, "POST", "/api/alarms/calendar/refresh")
                                                 .onSuccess { obj ->
@@ -1129,9 +1183,13 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                                                     }
                                                     calCheckedLabel = calendarCheckedLabel(obj.optString("checked_at")).ifEmpty { "刚刚" }
                                                     val errText = obj.optString("error")
-                                                    calToast = if (errText.isNotBlank()) "日历刷新失败：$errText" else "法定调休日历已更新"
+                                                    if (errText.isNotBlank()) {
+                                                        say("日历刷新失败：$errText", "bad")
+                                                    } else {
+                                                        say("法定调休日历已更新", "ok")
+                                                    }
                                                 }
-                                                .onFailure { err -> calToast = err.message ?: "日历刷新失败" }
+                                                .onFailure { err -> say(err.message?.takeIf { it.isNotBlank() } ?: "日历刷新失败", "bad") }
                                         }
                                     }
                                 },
@@ -1153,9 +1211,12 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                     editingSpeakerId = null
                     speakerDialogError = null
                 },
-                onPatchField = { field, value, optimistic ->
+                onPatchField = { field, value, optimistic, onDone ->
                     val idx = speakers.indexOfFirst { it.id == activeSpeaker.id }
-                    if (idx < 0 || speakerPatchBusy) return@SpeakerSettingsDialog
+                    if (idx < 0 || speakerPatchBusy) {
+                        onDone(false, "正在保存，请稍候")
+                        return@SpeakerSettingsDialog
+                    }
                     val prev = speakers[idx]
                     speakers[idx] = optimistic
                     speakerDialogError = null
@@ -1164,13 +1225,18 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                         scope.launch {
                             val body = JSONObject().put(field, value)
                             AdminApiHelper.requestJson(app, "PATCH", "/api/devices/${activeSpeaker.id}", body)
+                                .onSuccess { onDone(true, "") }
                                 .onFailure { err ->
                                     val ri = speakers.indexOfFirst { it.id == activeSpeaker.id }
                                     if (ri >= 0) speakers[ri] = prev
-                                    speakerDialogError = err.message ?: "保存音箱设置失败"
+                                    val msg = err.message?.takeIf { it.isNotBlank() } ?: "保存音箱设置失败"
+                                    if (field != "cover_audio_id") speakerDialogError = msg
+                                    onDone(false, msg)
                                 }
                             speakerPatchBusy = false
                         }
+                    } else {
+                        onDone(true, "")
                     }
                 },
                 onDelete = {
@@ -1182,7 +1248,7 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                                 .onSuccess {
                                     speakers.removeAll { it.id == activeSpeaker.id }
                                     editingSpeakerId = null
-                                    syncNotice = "已删除「${activeSpeaker.name}」"
+                                    say("已删除「${activeSpeaker.name}」", "ok")
                                     // 它的闹钟、立体声组合和 AI 问答选择也一起没了
                                     AdminApiHelper.requestJson(app, "GET", "/api/stereo").onSuccess { applyStereoJson(it) }
                                     AdminApiHelper.requestJson(app, "GET", "/api/alarms").onSuccess { applyAlarmsJson(it) }
@@ -1254,7 +1320,7 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
             val firstSpeaker = pickDefaultAlarmSpeaker(authorizedAlarmSpeakers)
             if (isNew && firstSpeaker == null) {
                 creatingAlarm = false
-                calToast = "当前没有已授权可建闹钟的音箱"
+                say("当前没有已授权可建闹钟的音箱", "bad")
             } else {
                 val editorSpeakers = if (isNew) {
                     authorizedAlarmSpeakers
@@ -1292,24 +1358,30 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                     initial = initial,
                     isNew = isNew,
                     speakers = editorSpeakers,
+                    saving = alarmSaving,
+                    errorText = alarmEditorError,
                     onDismiss = {
                         creatingAlarm = false
                         editingAlarm = null
+                        alarmEditorError = null
                     },
                     onSave = { saved ->
                         if (!AdminApiHelper.isLive(app)) {
                             if (isNew) {
                                 val nextId = (alarms.maxOfOrNull { it.id } ?: 0L) + 1L
                                 alarms.add(0, saved.copy(id = nextId))
-                                calToast = "已创建音乐闹钟"
+                                say("已创建音乐闹钟", "ok")
                             } else {
                                 val idx = alarms.indexOfFirst { it.id == saved.id }
                                 if (idx >= 0) alarms[idx] = saved
-                                calToast = "已保存闹钟修改"
+                                say("已保存闹钟修改", "ok")
                             }
                             creatingAlarm = false
                             editingAlarm = null
-                        } else {
+                            alarmEditorError = null
+                        } else if (!alarmSaving) {
+                            alarmSaving = true
+                            alarmEditorError = null
                             scope.launch {
                                 val res = if (isNew) {
                                     AdminApiHelper.requestJson(app, "POST", "/api/alarms", alarmPayload(saved))
@@ -1318,11 +1390,13 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                                 }
                                 res.onSuccess {
                                     AdminApiHelper.requestJson(app, "GET", "/api/alarms").onSuccess { applyAlarmsJson(it) }
-                                    calToast = if (isNew) "已创建音乐闹钟" else "已保存闹钟修改"
+                                    say(if (isNew) "已创建音乐闹钟" else "已保存闹钟修改", "ok")
                                     creatingAlarm = false
                                     editingAlarm = null
+                                    alarmSaving = false
                                 }.onFailure { err ->
-                                    calToast = err.message ?: "保存闹钟失败"
+                                    alarmEditorError = err.message?.takeIf { it.isNotBlank() } ?: "保存闹钟失败"
+                                    alarmSaving = false
                                 }
                             }
                         }
@@ -1332,17 +1406,24 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                             alarms.removeAll { it.id == id }
                             creatingAlarm = false
                             editingAlarm = null
-                            calToast = "已删除闹钟"
-                        } else {
+                            alarmEditorError = null
+                            say("已删除闹钟", "ok")
+                        } else if (!alarmSaving) {
+                            alarmSaving = true
+                            alarmEditorError = null
                             scope.launch {
                                 AdminApiHelper.requestJson(app, "DELETE", "/api/alarms/$id")
                                     .onSuccess {
                                         alarms.removeAll { it.id == id }
                                         creatingAlarm = false
                                         editingAlarm = null
-                                        calToast = "已删除闹钟"
+                                        alarmSaving = false
+                                        say("已删除闹钟", "ok")
                                     }
-                                    .onFailure { err -> calToast = err.message ?: "删除闹钟失败" }
+                                    .onFailure { err ->
+                                        alarmEditorError = err.message?.takeIf { it.isNotBlank() } ?: "删除闹钟失败"
+                                        alarmSaving = false
+                                    }
                             }
                         }
                     },
@@ -1360,7 +1441,7 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                 onDismiss = { stereoLabOpen = false },
                 onSaved = { saved, msg ->
                     stereoLabOpen = false
-                    syncNotice = msg
+                    say(msg, "ok")
                     if (saved != null) {
                         val idx = stereoPairs.indexOfFirst { it.id == saved.id }
                         if (idx >= 0) stereoPairs[idx] = saved else stereoPairs.add(saved)
@@ -1373,7 +1454,7 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                 },
                 onDeleted = { deletedId, msg ->
                     stereoLabOpen = false
-                    syncNotice = msg
+                    say(msg, "ok")
                     stereoPairs.removeAll { it.id == deletedId }
                     if (AdminApiHelper.isLive(app)) {
                         scope.launch {
@@ -1382,6 +1463,55 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                     }
                 },
             )
+        }
+
+        AnimatedVisibility(
+            visible = pageToast != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(
+                    start = DesignTokens.Layout.gutterDp,
+                    end = DesignTokens.Layout.gutterDp,
+                    bottom = bottomClearance + DesignTokens.Layout.dockBottomMarginDp,
+                ),
+        ) {
+            pageToast?.let { toast ->
+                val toneColor = when (toast.tone) {
+                    "bad" -> palette.bad
+                    "ok" -> palette.ok
+                    else -> palette.stone
+                }
+                val shape = RoundedCornerShape(DesignTokens.Layout.sheetHandleHeightDp + DesignTokens.Layout.dockCapsulePaddingDp / 2)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .background(palette.elevated.copy(alpha = if (palette.isDark) 0.96f else 0.94f))
+                        .border(DesignTokens.Glass.borderWidth, toneColor.copy(alpha = 0.35f), shape)
+                        .clickable(enabled = toast.tone != "busy") {
+                            if (toast.tone != "busy") pageToast = null
+                        }
+                        .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.playerCoverRadiusDp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(DesignTokens.Layout.sheetHandleHeightDp)
+                            .clip(CircleShape)
+                            .background(toneColor),
+                    )
+                    Text(
+                        text = toast.text,
+                        color = if (toast.tone == "bad") palette.bad else palette.inkBright,
+                        fontSize = DesignTokens.TypeSize.caption,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
     }
 }
@@ -1838,6 +1968,8 @@ private fun AlarmEditorDialog(
     initial: MusicAlarmRecord,
     isNew: Boolean,
     speakers: List<SpeakerDeviceState>,
+    saving: Boolean = false,
+    errorText: String? = null,
     onDismiss: () -> Unit,
     onSave: (MusicAlarmRecord) -> Unit,
     onDelete: (Long) -> Unit,
@@ -2428,8 +2560,9 @@ private fun AlarmEditorDialog(
                     }
                 }
 
-                if (!formError.isNullOrBlank()) {
-                    Text(formError!!, color = palette.heart, fontSize = DesignTokens.TypeSize.caption)
+                val shownError = formError?.takeIf { it.isNotBlank() } ?: errorText?.takeIf { it.isNotBlank() }
+                if (shownError != null) {
+                    Text(shownError, color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
                 }
                 if (AdminApiHelper.isLive(app) && sourceRef.isNotBlank()) {
                     Row(
@@ -2494,6 +2627,7 @@ private fun AlarmEditorDialog(
                             primary = false,
                             small = true,
                             danger = true,
+                            enabled = !saving,
                             onClick = { onDelete(initial.id) },
                         )
                     } else {
@@ -2502,10 +2636,12 @@ private fun AlarmEditorDialog(
                     Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
                         SpeakerSquareBtn(text = "取消", primary = false, small = true, quiet = true, onClick = onDismiss)
                         SpeakerSquareBtn(
-                            text = if (isNew) "创建闹钟" else "保存修改",
+                            text = if (saving) "正在保存…" else if (isNew) "创建闹钟" else "保存修改",
                             primary = true,
                             small = true,
+                            enabled = !saving,
                             onClick = {
+                                if (saving) return@SpeakerSquareBtn
                                 val cleanName = name.trim()
                                 if (cleanName.isEmpty()) {
                                     formError = "请填写闹钟名称"
@@ -2528,6 +2664,7 @@ private fun AlarmEditorDialog(
                                 val parsedEnd = (endValueText.toIntOrNull() ?: 1).coerceIn(1, maxEnd)
                                 val parsedVol = (volumeText.toIntOrNull() ?: 0).coerceIn(0, 100)
                                 val normalizedRef = if (sourceRef.trim().startsWith("{")) sourceRef else "{}"
+                                formError = null
                                 onSave(
                                     initial.copy(
                                         name = cleanName.take(32),
@@ -2627,14 +2764,14 @@ private fun SpeakerSettingsDialog(
     busy: Boolean = false,
     errorText: String? = null,
     onDismiss: () -> Unit,
-    onPatchField: (field: String, value: Any, optimistic: SpeakerDeviceState) -> Unit,
+    onPatchField: (field: String, value: Any, optimistic: SpeakerDeviceState, onDone: (Boolean, String) -> Unit) -> Unit,
     onOpenAI: () -> Unit,
     onDelete: () -> Unit,
     onTakeoverTest: (speakerId: String, source: String, onDone: (Pair<Boolean, String>) -> Unit) -> Unit = { _, _, done -> done(true to "已发送接管测试指令") },
 ) {
     val palette = LocalPalette.current
     var coverDraft by remember(speaker.id, speaker.coverAudioId) { mutableStateOf(speaker.coverAudioId) }
-    var coverMsg by remember { mutableStateOf<String?>(null) }
+    var coverMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var testNotice by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var testSource by remember { mutableStateOf("tone") } // "tone" | "library"
 
@@ -2660,10 +2797,12 @@ private fun SpeakerSettingsDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        val watchLine = speakerWatchLine(speaker)
         GlassBottomSheet(
             visible = true,
             title = speaker.name,
-            subtitle = "${speaker.modelSubtitle}${if (speaker.mode != "off") " · 正在听，启动后听到 ${speaker.recordedCount} 次点歌" else ""}",
+            subtitle = speaker.modelSubtitle + if (watchLine.isNotBlank()) " · $watchLine" else "",
+            subtitleColor = if (watchLine.isNotBlank() && speaker.watchState == "error") palette.bad else null,
             onDismiss = onDismiss,
         ) {
             Column(
@@ -2690,7 +2829,7 @@ private fun SpeakerSettingsDialog(
                         onSelect = { picked ->
                             if (busy) return@SegmentedRow
                             val key = modeLabelMap.entries.firstOrNull { it.value == picked }?.key ?: "off"
-                            onPatchField("mode", key, speaker.copy(mode = key))
+                            onPatchField("mode", key, speaker.copy(mode = key)) { _, _ -> }
                         },
                     )
                     Text(
@@ -2710,7 +2849,7 @@ private fun SpeakerSettingsDialog(
                             onSelect = { picked ->
                                 if (busy) return@SettingPickButton
                                 val key = hushOptions.firstOrNull { it.second == picked }?.first ?: "normal"
-                                onPatchField("hush", key, speaker.copy(hush = key))
+                                onPatchField("hush", key, speaker.copy(hush = key)) { _, _ -> }
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -2729,7 +2868,7 @@ private fun SpeakerSettingsDialog(
                         },
                         checked = speaker.mp3,
                         onCheckedChange = { next ->
-                            if (!busy) onPatchField("mp3", next, speaker.copy(mp3 = next))
+                            if (!busy) onPatchField("mp3", next, speaker.copy(mp3 = next)) { _, _ -> }
                         },
                     )
                 }
@@ -2772,8 +2911,15 @@ private fun SpeakerSettingsDialog(
                                 small = true,
                                 enabled = !busy && coverDraft != speaker.coverAudioId,
                                 onClick = {
-                                    onPatchField("cover_audio_id", coverDraft, speaker.copy(coverAudioId = coverDraft))
-                                    coverMsg = if (coverDraft.isNotBlank()) "已保存，下一首生效" else "已恢复默认封面"
+                                    val next = coverDraft
+                                    coverMsg = null
+                                    onPatchField("cover_audio_id", next, speaker.copy(coverAudioId = next)) { ok, err ->
+                                        coverMsg = if (ok) {
+                                            true to (if (next.isNotBlank()) "已保存，下一首生效" else "已恢复默认封面")
+                                        } else {
+                                            false to (err.ifBlank { "保存封面失败" })
+                                        }
+                                    }
                                 },
                             )
                             if (speaker.coverAudioId.isNotBlank()) {
@@ -2785,8 +2931,10 @@ private fun SpeakerSettingsDialog(
                                     enabled = !busy,
                                     onClick = {
                                         coverDraft = ""
-                                        onPatchField("cover_audio_id", "", speaker.copy(coverAudioId = ""))
-                                        coverMsg = "已恢复默认封面"
+                                        coverMsg = null
+                                        onPatchField("cover_audio_id", "", speaker.copy(coverAudioId = "")) { ok, err ->
+                                            coverMsg = if (ok) true to "已恢复默认封面" else false to err.ifBlank { "恢复默认封面失败" }
+                                        }
                                     },
                                 )
                             }
@@ -2796,8 +2944,8 @@ private fun SpeakerSettingsDialog(
                             color = palette.ink3,
                             fontSize = DesignTokens.TypeSize.micro,
                         )
-                        if (!coverMsg.isNullOrBlank()) {
-                            Text(coverMsg!!, color = palette.ok, fontSize = DesignTokens.TypeSize.micro)
+                        coverMsg?.let { (ok, msg) ->
+                            Text(msg, color = if (ok) palette.ok else palette.bad, fontSize = DesignTokens.TypeSize.micro)
                         }
                     }
                 }

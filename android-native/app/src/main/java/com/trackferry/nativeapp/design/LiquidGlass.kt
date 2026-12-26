@@ -355,6 +355,7 @@ fun GlassBottomSheet(
     visible: Boolean,
     title: String,
     subtitle: String? = null,
+    subtitleColor: Color? = null,
     onDismiss: () -> Unit,
     headerAction: (@Composable () -> Unit)? = null,
     showBack: Boolean = false,
@@ -518,7 +519,7 @@ fun GlassBottomSheet(
                                     Spacer(Modifier.height(2.dp))
                                     Text(
                                         text = subtitle,
-                                        color = p.ink2,
+                                        color = subtitleColor ?: p.ink2,
                                         fontSize = DesignTokens.TypeSize.caption,
                                         lineHeight = DesignTokens.TypeSize.captionLineHeight,
                                         maxLines = 1,

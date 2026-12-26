@@ -1,5 +1,8 @@
 package com.trackferry.nativeapp.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -384,6 +387,27 @@ class SettingsReliabilityTest {
         assertEquals(1024, limit)
         rollbackIfCurrent(listOf("a", "b"), listOf("b", "a")) { error("顺序已变") }
         rollbackIfCurrent(false, true) { error("开关已变") }
+    }
+
+    @Test
+    fun keepAliveTabSlotMarksTabInactiveWhenAppGoesBackground() {
+        var fg by mutableStateOf(true)
+        var seenActive = false
+        rule.setContent {
+            KeepAliveTabSlot(active = true, foreground = fg, animateInitialMount = false) {
+                seenActive = LocalTabActive.current
+            }
+        }
+        rule.waitForIdle()
+        assertTrue("前台激活页应为活跃状态", seenActive)
+
+        fg = false
+        rule.waitForIdle()
+        assertFalse("退到后台后 LocalTabActive 应变为 false 以停止轮询", seenActive)
+
+        fg = true
+        rule.waitForIdle()
+        assertTrue("回到前台后 LocalTabActive 应恢复为 true", seenActive)
     }
 
     private fun speaker(id: String, mode: String, inAccount: Boolean) = SpeakerDeviceState(

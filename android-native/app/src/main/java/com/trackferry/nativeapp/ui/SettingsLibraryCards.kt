@@ -26,6 +26,7 @@ import com.trackferry.nativeapp.network.AdminApiException
 import com.trackferry.nativeapp.network.AdminApiHelper
 import com.trackferry.nativeapp.player.MvController
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -58,9 +59,15 @@ internal class FolderViewState {
 
 /** 要不要在曲库里显示按目录浏览的入口。同网页 `FoldersSettingCard.tsx`。 */
 @Composable
-internal fun FoldersViewCard(app: TrackFerryApp?, state: FolderViewState, sourcesKey: Any?, expanded: Boolean, onToggleExpand: () -> Unit) = with(state) {
+internal fun FoldersViewCard(
+    app: TrackFerryApp?,
+    state: FolderViewState,
+    sourcesKey: Any?,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    actionScope: CoroutineScope = rememberCoroutineScope(),
+) = with(state) {
     val palette = LocalPalette.current
-    val scope = rememberCoroutineScope()
     val live = AdminApiHelper.rememberIsLive(app)
 
     LaunchedEffect(app, live, sourcesKey) {
@@ -108,20 +115,23 @@ internal fun FoldersViewCard(app: TrackFerryApp?, state: FolderViewState, source
             error = ""
             if (!live) return@change
             busy = true
-            scope.launch {
-                AdminApiHelper.requestJson(app, "PUT", "/api/library/folders/setting", JSONObject().put("enabled", next))
-                    .onSuccess {
-                        enabled = it.optBoolean("folders_enabled", next)
-                        available = it.optBoolean("folders_available", available)
-                        readFailed = false
-                        folderViewChanges.update { n -> n + 1 }
-                    }
-                    .onFailure {
-                        enabled = before
-                        error = it.message ?: "没有保存，请重试"
-                        if (!expanded) onToggleExpand() // 收着时也要看得到原因
-                    }
-                busy = false
+            actionScope.launch {
+                try {
+                    AdminApiHelper.requestJson(app, "PUT", "/api/library/folders/setting", JSONObject().put("enabled", next))
+                        .onSuccess {
+                            enabled = it.optBoolean("folders_enabled", next)
+                            available = it.optBoolean("folders_available", available)
+                            readFailed = false
+                            folderViewChanges.update { n -> n + 1 }
+                        }
+                        .onFailure {
+                            enabled = before
+                            error = it.message ?: "没有保存，请重试"
+                            if (!expanded) onToggleExpand() // 收着时也要看得到原因
+                        }
+                } finally {
+                    busy = false
+                }
             }
         },
         expanded = (on || error.isNotEmpty()) && expanded,
@@ -224,9 +234,14 @@ internal class MvFoldersState {
 
 /** 单独存放的 MV 在哪。旧服务端没有这个接口时整块不出现。 */
 @Composable
-internal fun MvFoldersCard(app: TrackFerryApp?, state: MvFoldersState, expanded: Boolean, onToggle: () -> Unit) = with(state) {
+internal fun MvFoldersCard(
+    app: TrackFerryApp?,
+    state: MvFoldersState,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    actionScope: CoroutineScope = rememberCoroutineScope(),
+) = with(state) {
     val palette = LocalPalette.current
-    val scope = rememberCoroutineScope()
     val live = AdminApiHelper.rememberIsLive(app)
     var adding by remember { mutableStateOf(false) }
 
@@ -324,7 +339,7 @@ internal fun MvFoldersCard(app: TrackFerryApp?, state: MvFoldersState, expanded:
                         ) {
                             busy = folder.dir
                             note = ""
-                            scope.launch {
+                            actionScope.launch {
                                 try {
                                     save(data?.custom.orEmpty() - folder.dir)
                                 } catch (cancelled: CancellationException) {

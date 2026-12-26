@@ -43,6 +43,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
+import com.trackferry.nativeapp.model.ClientMeInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -261,8 +263,12 @@ internal fun PlaylistsCatalogScreenV2(
     onFollowNetease: suspend (String?, Boolean) -> Result<NeteasePlaylist>,
     onOpenCreatePlaylist: () -> Unit,
 ) {
-    RefreshListCovers(LocalContext.current.applicationContext as? TrackFerryApp)
+    val app = LocalContext.current.applicationContext as? TrackFerryApp
+    RefreshListCovers(app)
     val palette = LocalPalette.current
+    val isLive = AdminApiHelper.rememberIsLive(app)
+    val currentMe by (app?.currentMe?.collectAsState() ?: remember { mutableStateOf(ClientMeInfo()) })
+    val canManageNetease = !isLive || currentMe.canSettings
     var query by remember { mutableStateOf("") }
     var sourceFilter by remember { mutableStateOf("全部歌单") }
     var addingNetease by remember { mutableStateOf(false) }
@@ -439,7 +445,7 @@ internal fun PlaylistsCatalogScreenV2(
         }
 
         // 1:1 移植 Library.tsx:240 + 955-1019 `NeteaseShelf`（网易云歌单）
-        if (sourceFilter == "全部歌单" || sourceFilter == "TrackFerry 本地") {
+        if ((sourceFilter == "全部歌单" || sourceFilter == "TrackFerry 本地") && (canManageNetease || library.neteasePlaylists.isNotEmpty())) {
             item(key = "ne_shelf_head") {
                 Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
                 Row(
@@ -461,39 +467,43 @@ internal fun PlaylistsCatalogScreenV2(
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    Text(
-                        text = if (addingNetease) "收起" else "添加",
-                        color = palette.ink2,
-                        fontSize = DesignTokens.TypeSize.caption,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
-                            .clickable { addingNetease = !addingNetease }
-                            .padding(horizontal = DesignTokens.Layout.trackCoverRadiusDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
-                    )
+                    if (canManageNetease) {
+                        Text(
+                            text = if (addingNetease) "收起" else "添加",
+                            color = palette.ink2,
+                            fontSize = DesignTokens.TypeSize.caption,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
+                                .clickable { addingNetease = !addingNetease }
+                                .padding(horizontal = DesignTokens.Layout.trackCoverRadiusDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
+                        )
+                    }
                 }
             }
 
-            item(key = "ne_follow_panel") {
-                AnimatedVisibility(
-                    visible = addingNetease,
-                    enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 420f)) + fadeIn(tween(180)),
-                    exit = shrinkVertically(spring(dampingRatio = 0.90f, stiffness = 460f)) + fadeOut(tween(140)),
-                ) {
-                    FollowNeteasePanel(
-                        linked = library.neteaseLinked,
-                        accountPlaylists = library.neteaseAccountPlaylists,
-                        onFollow = { link, liked, openAfter ->
-                            val res = onFollowNetease(link, liked)
-                            res.onSuccess { created ->
-                                if (openAfter) {
-                                    addingNetease = false
-                                    onOpenNeteasePlaylist(created.id)
+            if (canManageNetease) {
+                item(key = "ne_follow_panel") {
+                    AnimatedVisibility(
+                        visible = addingNetease,
+                        enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 420f)) + fadeIn(tween(180)),
+                        exit = shrinkVertically(spring(dampingRatio = 0.90f, stiffness = 460f)) + fadeOut(tween(140)),
+                    ) {
+                        FollowNeteasePanel(
+                            linked = library.neteaseLinked,
+                            accountPlaylists = library.neteaseAccountPlaylists,
+                            onFollow = { link, liked, openAfter ->
+                                val res = onFollowNetease(link, liked)
+                                res.onSuccess { created ->
+                                    if (openAfter) {
+                                        addingNetease = false
+                                        onOpenNeteasePlaylist(created.id)
+                                    }
                                 }
-                            }
-                            res
-                        },
-                    )
+                                res
+                            },
+                        )
+                    }
                 }
             }
 
@@ -883,6 +893,8 @@ internal fun NeteasePlaylistDetailScreen(
     val context = LocalContext.current
     val app = remember(context) { context.applicationContext as? TrackFerryApp }
     val isLive = AdminApiHelper.rememberIsLive(app)
+    val currentMe by (app?.currentMe?.collectAsState() ?: remember { mutableStateOf(ClientMeInfo()) })
+    val canSyncNetease = !isLive || currentMe.canSettings
     val scope = rememberCoroutineScope()
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
     val shuffling = rememberShuffling(app)
@@ -1175,7 +1187,7 @@ internal fun NeteasePlaylistDetailScreen(
                                 onClick = { onlyLibrary = !onlyLibrary },
                             )
                         }
-                        if (online == null) PwaButton(
+                        if (online == null && canSyncNetease) PwaButton(
                             text = if (syncing) "正在刷新…" else "现在刷新",
                             enabled = !syncing,
                             kind = PwaBtnKind.Quiet,
@@ -1184,13 +1196,16 @@ internal fun NeteasePlaylistDetailScreen(
                                 syncing = true
                                 statusNotice = null
                                 scope.launch {
-                                    onSyncNow()
-                                        .onSuccess {
-                                            statusNotice = "刷新好了"
-                                            syncNonce += 1
-                                        }
-                                        .onFailure { statusNotice = it.message ?: "刷新失败" }
-                                    syncing = false
+                                    try {
+                                        onSyncNow()
+                                            .onSuccess {
+                                                statusNotice = "刷新好了"
+                                                syncNonce += 1
+                                            }
+                                            .onFailure { statusNotice = it.message ?: "刷新失败" }
+                                    } finally {
+                                        syncing = false
+                                    }
                                 }
                             },
                         )
@@ -1223,7 +1238,7 @@ internal fun NeteasePlaylistDetailScreen(
                                 },
                             )
                         }
-                        if (online == null) PwaButton(
+                        if (online == null && canManage) PwaButton(
                             text = "不再同步",
                             kind = PwaBtnKind.Quiet,
                             small = true,
@@ -2834,6 +2849,8 @@ internal fun AlbumDetailScreen(
     val context = LocalContext.current
     val app = remember(context) { context.applicationContext as? TrackFerryApp }
     val isLive = AdminApiHelper.rememberIsLive(app)
+    val currentMe by (app?.currentMe?.collectAsState() ?: remember { mutableStateOf(ClientMeInfo()) })
+    val canSyncNetease = !isLive || currentMe.canSettings
     val scope = rememberCoroutineScope()
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
     var sortByTitle by remember(album.id) { mutableStateOf(false) }

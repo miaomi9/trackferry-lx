@@ -24,6 +24,7 @@ import com.trackferry.nativeapp.design.LocalPalette
 import com.trackferry.nativeapp.design.SvgPathIcon
 import com.trackferry.nativeapp.model.ClientMeInfo
 import com.trackferry.nativeapp.network.AdminApiHelper
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -67,9 +68,13 @@ private fun platformText(d: JSONObject) = when {
 
 /** 名字、修改密码和登录着的设备。同网页 `MyAccount.tsx`。 */
 @Composable
-internal fun MyAccountCard(app: TrackFerryApp?, me: ClientMeInfo, state: MyAccountState) {
+internal fun MyAccountCard(
+    app: TrackFerryApp?,
+    me: ClientMeInfo,
+    state: MyAccountState,
+    actionScope: CoroutineScope = rememberCoroutineScope(),
+) {
     val palette = LocalPalette.current
-    val scope = rememberCoroutineScope()
     val known = me.role != "unknown"
     val who = if (me.isAdmin) "管理员" else "家庭成员"
     val name = if (me.username.isBlank()) "" else "（${me.username}）"
@@ -87,15 +92,18 @@ internal fun MyAccountCard(app: TrackFerryApp?, me: ClientMeInfo, state: MyAccou
         }
         state.busy = true
         state.message = null
-        scope.launch {
-            AdminApiHelper.requestJson(app, "PUT", "/api/me/password", JSONObject().put("current", state.current).put("new", state.next))
-                .onSuccess {
-                    state.closeForm()
-                    state.message = true to "密码已修改。你的其他设备和浏览器已退出登录。"
-                    state.load(app)
-                }
-                .onFailure { state.message = false to (it.message ?: "修改密码失败") }
-            state.busy = false
+        actionScope.launch {
+            try {
+                AdminApiHelper.requestJson(app, "PUT", "/api/me/password", JSONObject().put("current", state.current).put("new", state.next))
+                    .onSuccess {
+                        state.closeForm()
+                        state.message = true to "密码已修改。你的其他设备和浏览器已退出登录。"
+                        state.load(app)
+                    }
+                    .onFailure { state.message = false to (it.message ?: "修改密码失败") }
+            } finally {
+                state.busy = false
+            }
         }
     }
 
@@ -107,15 +115,18 @@ internal fun MyAccountCard(app: TrackFerryApp?, me: ClientMeInfo, state: MyAccou
         }
         state.kicking = key
         state.message = null
-        scope.launch {
-            val id = URLEncoder.encode(device.optString("id"), "UTF-8").replace("+", "%20")
-            AdminApiHelper.requestJson(app, "DELETE", "/api/me/devices/${device.optString("kind")}/$id")
-                .onSuccess {
-                    state.message = true to "已将「${device.optString("name")}」踢下线"
-                    state.load(app)
-                }
-                .onFailure { state.message = false to (it.message ?: "没能踢下线，请重试") }
-            state.kicking = ""
+        actionScope.launch {
+            try {
+                val id = URLEncoder.encode(device.optString("id"), "UTF-8").replace("+", "%20")
+                AdminApiHelper.requestJson(app, "DELETE", "/api/me/devices/${device.optString("kind")}/$id")
+                    .onSuccess {
+                        state.message = true to "已将「${device.optString("name")}」踢下线"
+                        state.load(app)
+                    }
+                    .onFailure { state.message = false to (it.message ?: "没能踢下线，请重试") }
+            } finally {
+                state.kicking = ""
+            }
         }
     }
 

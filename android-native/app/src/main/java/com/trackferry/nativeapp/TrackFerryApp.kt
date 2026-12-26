@@ -268,6 +268,7 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
             scope = appScope,
             isOnWifiProvider = { isOnWifi() },
             audioCacheManagerProvider = { if (::audioCacheManager.isInitialized) audioCacheManager else null },
+            canSettingsProvider = { _currentMe.value.canSettings },
         )
         nativeUpdates = com.trackferry.nativeapp.network.NativeUpdates(this, CoroutineScope(appScope.coroutineContext + Dispatchers.Main.immediate))
         networkRepository.liveClient.onUpdate = nativeUpdates::receiveStatus

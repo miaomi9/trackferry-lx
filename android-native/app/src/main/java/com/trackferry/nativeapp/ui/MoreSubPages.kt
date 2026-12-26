@@ -423,6 +423,7 @@ fun TVSubPage(onBack: () -> Unit) {
     }
 
     fun applyCastDevicesJson(root: JSONObject) {
+        castError = null
         castHint = if (root.isNull("error")) "" else root.optString("error")
         scanning = root.optBoolean("scanning", false)
         castPollBackoff = false
@@ -4955,6 +4956,7 @@ fun SettingsSubPage(
     }
 
     suspend fun readMembers() {
+        if (!canSettings) return
         AdminApiHelper.requestJson(app, "GET", "/api/users").onSuccess { obj ->
             val users = obj.optJSONArray("users") ?: return@onSuccess
             extraUi.members = (0 until users.length()).count { users.optJSONObject(it)?.optString("role") == "member" }
@@ -4962,23 +4964,64 @@ fun SettingsSubPage(
     }
 
     val tabActive = LocalTabActive.current
-    LaunchedEffect(extraUi.folderScanning, liveMode, app, tabActive) {
-        if (!liveMode || !tabActive) return@LaunchedEffect
+    LaunchedEffect(extraUi.folderScanning, liveMode, app, tabActive, canSettings) {
+        if (!liveMode || !tabActive || !canSettings) return@LaunchedEffect
         while (extraUi.folderScanning) {
             delay(1_500L)
             refreshLibraryCardState(scanOnly = true)
         }
     }
 
-    // 非沙盒模式全量同步真实 NAS 设置状态（首屏 5 个接口优先并发，其余并发补齐，避免串行卡住首屏）
-    LaunchedEffect(app, serverConfig.isSandboxMode, serverConfig.lanUrl, serverConfig.wanUrl, libraryScope) {
+    // 非沙盒模式同步真实 NAS 设置状态：成员只拉取允许的个人/通用接口，管理员接口仅在 canSettings 时请求
+    LaunchedEffect(app, serverConfig.isSandboxMode, serverConfig.lanUrl, serverConfig.wanUrl, libraryScope, canSettings) {
         if (!AdminApiHelper.isLive(app)) return@LaunchedEffect
         coroutineScope {
-            // ── 第一批：首屏立即可见的 5 个接口（占满同主机并发槽，1 个 RTT 内到位）──
+            // ── 成员与管理员共用接口 ──
             launch {
                 refreshLibraryCardState()
                 libraryLoadFinished = true
             }
+            launch {
+                AdminApiHelper.requestJson(app, "GET", "/api/devices").onSuccess { obj ->
+                    val arr = obj.optJSONArray("devices") ?: return@onSuccess
+                    qualitySpeakers.clear()
+                    for (i in 0 until arr.length()) {
+                        val d = arr.optJSONObject(i) ?: continue
+                        val id = d.optString("device_id")
+                        val name = d.optString("alias").ifBlank { d.optString("name", id) }
+                        if (id.isNotBlank() && d.optBoolean("in_account", true) && d.optString("mode") != "off") {
+                            qualitySpeakers.add(Triple(id, name, d.optBoolean("mp3", false)))
+                        }
+                    }
+                    SettingsSnapshotCache.update(libraryScope) { old ->
+                        old.copy(qualitySpeakers = qualitySpeakers.toList())
+                    }
+                }
+            }
+            launch {
+                AdminApiHelper.requestJson(app, "GET", "/api/status").onSuccess { obj ->
+                    obj.optJSONObject("build")?.optString("version")?.takeIf { it.isNotBlank() }?.let { serverVersionText = it }
+                }
+            }
+            launch {
+                AdminApiHelper.requestJson(app, "GET", "/api/me").onSuccess { obj ->
+                    val name = obj.optString("name")
+                    if (name.isNotBlank()) {
+                        deviceName = name
+                        deviceNameDraft = name
+                    }
+                    extraUi.deviceNameNote = if (name.isBlank()) "服务器没给这台设备起名字，在下面填一个保存即可" else ""
+                }.onFailure {
+                    extraUi.deviceNameNote = if ((it as? com.trackferry.nativeapp.network.AdminApiException)?.statusCode == 404) {
+                        "服务器还是旧版本，升级后才有设备名字"
+                    } else "读不到这台设备的名字：${it.message}"
+                }
+            }
+            launch { extraUi.account.load(app) }
+
+            if (!canSettings) return@coroutineScope
+
+            // ── 仅管理员设置接口 ──
             launch {
                 AdminApiHelper.requestJson(app, "GET", "/api/xiaomi").onSuccess { obj ->
                     val acc = obj.optJSONObject("account") ?: obj
@@ -5005,23 +5048,6 @@ fun SettingsSubPage(
                     }
                 }.onFailure {
                     xiaomiReported = true
-                }
-            }
-            launch {
-                AdminApiHelper.requestJson(app, "GET", "/api/devices").onSuccess { obj ->
-                    val arr = obj.optJSONArray("devices") ?: return@onSuccess
-                    qualitySpeakers.clear()
-                    for (i in 0 until arr.length()) {
-                        val d = arr.optJSONObject(i) ?: continue
-                        val id = d.optString("device_id")
-                        val name = d.optString("alias").ifBlank { d.optString("name", id) }
-                        if (id.isNotBlank() && d.optBoolean("in_account", true) && d.optString("mode") != "off") {
-                            qualitySpeakers.add(Triple(id, name, d.optBoolean("mp3", false)))
-                        }
-                    }
-                    SettingsSnapshotCache.update(libraryScope) { old ->
-                        old.copy(qualitySpeakers = qualitySpeakers.toList())
-                    }
                 }
             }
             launch {
@@ -5061,8 +5087,6 @@ fun SettingsSubPage(
                     }
                 }
             }
-
-            // ── 第二批：其余设置项并发补齐 ──
             launch {
                 AdminApiHelper.requestJson(app, "GET", "/api/library/servers").onSuccess { obj ->
                     val arr = obj.optJSONArray("libraries") ?: return@onSuccess
@@ -5120,26 +5144,6 @@ fun SettingsSubPage(
                     }
                 }
             }
-            launch {
-                AdminApiHelper.requestJson(app, "GET", "/api/status").onSuccess { obj ->
-                    obj.optJSONObject("build")?.optString("version")?.takeIf { it.isNotBlank() }?.let { serverVersionText = it }
-                }
-            }
-            launch {
-                AdminApiHelper.requestJson(app, "GET", "/api/me").onSuccess { obj ->
-                    val name = obj.optString("name")
-                    if (name.isNotBlank()) {
-                        deviceName = name
-                        deviceNameDraft = name
-                    }
-                    extraUi.deviceNameNote = if (name.isBlank()) "服务器没给这台设备起名字，在下面填一个保存即可" else ""
-                }.onFailure {
-                    extraUi.deviceNameNote = if ((it as? com.trackferry.nativeapp.network.AdminApiException)?.statusCode == 404) {
-                        "服务器还是旧版本，升级后才有设备名字"
-                    } else "读不到这台设备的名字：${it.message}"
-                }
-            }
-            launch { extraUi.account.load(app) }
             launch { readMembers() }
             launch {
                 AdminApiHelper.requestJson(app, "GET", "/api/voice-format").onSuccess { extraUi.voiceFormat = it }.onFailure {
@@ -6312,8 +6316,8 @@ FolderSettingCard(
 
             item(key = "library_folders") {
                 Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
-                    FoldersViewCard(app, extraUi.folderView, visibleLibraries, isExpanded("folders_view")) { toggleCard("folders_view") }
-                    MvFoldersCard(app, extraUi.mv, isExpanded("mv_folders")) { toggleCard("mv_folders") }
+                    FoldersViewCard(app, extraUi.folderView, visibleLibraries, isExpanded("folders_view"), { toggleCard("folders_view") }, actionScope = scope)
+                    MvFoldersCard(app, extraUi.mv, isExpanded("mv_folders"), { toggleCard("mv_folders") }, actionScope = scope)
                 }
             }
         }
@@ -8697,7 +8701,7 @@ FolderSettingCard(
                         stateLabel = deckReport(listOf(accountReport(currentMe), membersReport)).state,
                         tabs = listOf(
                             SettingDeckTabSpec("password", "我的账号") {
-            MyAccountCard(app, currentMe, extraUi.account)
+            MyAccountCard(app, currentMe, extraUi.account, actionScope = scope)
 
                             },
                             SettingDeckTabSpec("family", "家庭成员") {
@@ -8735,7 +8739,7 @@ FolderSettingCard(
                 }
             } else {
         item {
-            MyAccountCard(app, currentMe, extraUi.account)
+            MyAccountCard(app, currentMe, extraUi.account, actionScope = scope)
         }
 
             }

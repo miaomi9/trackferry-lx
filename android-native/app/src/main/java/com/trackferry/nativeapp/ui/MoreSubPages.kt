@@ -173,6 +173,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -3467,14 +3468,16 @@ private class SettingsExtraUiState {
     var jellyfinNoticeIsError by mutableStateOf(false)
     var embyNoticeIsError by mutableStateOf(false)
     var listenError by mutableStateOf<String?>(null)
-    val listeningWrites = LatestWriteGate()
-    var listenConfirmed: ListeningPrefsValues? = null
+    val listeningWrites = SettingWrites<ListeningPrefsValues>()
     var playingError by mutableStateOf<String?>(null)
-    val playingWrites = LatestWriteGate()
-    var playingConfirmed: PlayingPrefsValues? = null
+    val playingWrites = SettingWrites<PlayingPrefsValues>()
     var deviceNameMsgIsError by mutableStateOf(false)
     var haBusy by mutableStateOf(false)
     var haError by mutableStateOf<String?>(null)
+    val homeWrites = LatestWriteGate()
+    var haKnown = false
+    /** 音源、Subsonic、推送各行的保存失败，按条目记，显示在那一行下面。 */
+    val rowErrors = mutableStateMapOf<String, String>()
     val qualityBring = BringIntoViewRequester()
     val storageBring = BringIntoViewRequester()
     val serversBring = BringIntoViewRequester()
@@ -3822,6 +3825,9 @@ private data class SettingsSnapshot(
     val streamUrlFrom: String = "",
 )
 
+private fun settingsScopeOf(config: ServerConfig): String =
+    config.serverId.ifBlank { config.lanUrl.ifBlank { config.wanUrl } }.hashCode().toString()
+
 private object SettingsSnapshotCache {
     private val cache = mutableMapOf<String, SettingsSnapshot>()
 
@@ -3863,10 +3869,12 @@ fun SettingsSubPage(
     LaunchedEffect(app, serverConfig.deviceToken) { app?.refreshCurrentMe() }
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+    // 提示、忙态和已确认值都跟着服务器走，换了服务器就从头来
+    val libraryScope = settingsScopeOf(serverConfig)
     var neteaseLinked by remember { mutableStateOf(false) }
     var neteaseVip by remember { mutableStateOf(false) } // 会员，且登录没有失效
     var neteasePreferVip by remember { mutableStateOf(true) }
-    var neteasePreferSaving by remember { mutableStateOf(false) }
+    var neteasePreferSaving by remember(libraryScope) { mutableStateOf(false) }
     fun readNeteaseVip(account: JSONObject?) {
         neteaseVip = account?.optBoolean("vip") == true && !account.optBoolean("expired")
         neteasePreferVip = account?.optBoolean("prefer_vip", true) ?: true
@@ -3878,11 +3886,11 @@ fun SettingsSubPage(
     var editingHookId by remember { mutableStateOf<String?>(null) }
     var confirmDeleteHookId by remember { mutableStateOf<String?>(null) }
     var hookPreviewText by remember { mutableStateOf<String?>(null) }
-    var hookSecretBanner by remember { mutableStateOf<String?>(null) }
+    var hookSecretBanner by remember(libraryScope) { mutableStateOf<String?>(null) }
     var expandedLogSeq by remember { mutableStateOf<Int?>(null) }
     var updateProxyOpen by remember { mutableStateOf(false) }
     var updateProxyDraft by remember { mutableStateOf("") }
-    var updateProxyMsg by remember { mutableStateOf<String?>(null) }
+    var updateProxyMsg by remember(libraryScope) { mutableStateOf<String?>(null) }
 
     val cacheStatsState = app?.audioCacheManager?.cacheStats?.collectAsState()
     val cacheStats = cacheStatsState?.value
@@ -3911,7 +3919,6 @@ fun SettingsSubPage(
     val defaultArtistCount = library?.totalArtists() ?: 0
     val liveMode = AdminApiHelper.isLive(app)
     val libraryPrefs = remember(ctx) { ctx.getSharedPreferences("library-visibility", android.content.Context.MODE_PRIVATE) }
-    val libraryScope = serverConfig.serverId.ifBlank { serverConfig.lanUrl.ifBlank { serverConfig.wanUrl } }.hashCode().toString()
     val previousLibraries = remember(libraryScope) { libraryPrefs.getStringSet(libraryScope, null)?.toSet() }
     val cached = remember(libraryScope, liveMode) { if (liveMode) SettingsSnapshotCache.get(libraryScope) else null }
     var libraryReported by remember(libraryScope, liveMode) { mutableStateOf(cached?.libraryLoaded == true || !liveMode) }
@@ -3932,10 +3939,10 @@ fun SettingsSubPage(
     var feiniuLinkedAt by remember(libraryScope, liveMode) { mutableStateOf(cached?.feiniuLinkedAt.orEmpty()) }
     var feiniuLastScan by remember(libraryScope, liveMode) { mutableStateOf(cached?.feiniuLastScan.orEmpty()) }
     val feiniuDiscovered = remember { mutableStateListOf<Triple<String, String, Boolean>>() } // base, label, gate
-    var feiniuDiscovering by remember { mutableStateOf(false) }
+    var feiniuDiscovering by remember(libraryScope) { mutableStateOf(false) }
     var feiniuTracks by remember(libraryScope, liveMode) { mutableIntStateOf(cached?.feiniuTracks ?: defaultTrackCount) }
     var folderWhy by remember(libraryScope, liveMode) { mutableStateOf(cached?.folderWhy.orEmpty()) }
-    val extraUi = remember { SettingsExtraUiState() }
+    val extraUi = remember(libraryScope) { SettingsExtraUiState() }
     val qualityWrites = remember(libraryScope, currentMe.userId, canSettings) { QualityWrites() }
     var xiaomiLinkedAt by remember(libraryScope, liveMode) { mutableStateOf(cached?.xiaomiLinkedAt.orEmpty()) }
     var xiaomiTokenNote by remember(libraryScope, liveMode) { mutableStateOf(cached?.xiaomiTokenNote.orEmpty()) }
@@ -3949,8 +3956,8 @@ fun SettingsSubPage(
     val acquireTasks = remember { mutableStateListOf<AcquireTaskItem>() }
     var showAcquireQueueDialog by remember { mutableStateOf(false) }
     var selectedAcquireTaskId by remember { mutableStateOf<String?>(null) }
-    var acquireQueueBusy by remember { mutableStateOf(false) }
-    var acquireQueueMsg by remember { mutableStateOf<String?>(null) }
+    var acquireQueueBusy by remember(libraryScope) { mutableStateOf(false) }
+    var acquireQueueMsg by remember(libraryScope) { mutableStateOf<String?>(null) }
     var acquireStatusReady by remember { mutableStateOf<Boolean?>(null) }
     var acquireEffectiveDir by remember { mutableStateOf("") }
     var acquireStatusError by remember { mutableStateOf("") }
@@ -3964,9 +3971,9 @@ fun SettingsSubPage(
     var feiniuDraftPw by remember { mutableStateOf("") }
     var feiniuShowCode by remember { mutableStateOf(false) }
     var feiniuDraftCode by remember { mutableStateOf("") }
-    var feiniuSyncing by remember { mutableStateOf(false) }
-    var feiniuNotice by remember { mutableStateOf<String?>(null) }
-    var unlinkingLibKind by remember { mutableStateOf<String?>(null) }
+    var feiniuSyncing by remember(libraryScope) { mutableStateOf(false) }
+    var feiniuNotice by remember(libraryScope) { mutableStateOf<String?>(null) }
+    var unlinkingLibKind by remember(libraryScope) { mutableStateOf<String?>(null) }
 
     // Navidrome / Jellyfin / Emby（默认未连接，若上次已启用则先按缓存值占位避免首屏闪烁）
     var navidromeLinked by remember(libraryScope, liveMode) { mutableStateOf(cached?.navidromeLinked ?: (previousLibraries?.contains("navidrome") == true)) }
@@ -3976,7 +3983,7 @@ fun SettingsSubPage(
     var navidromeUser by remember(libraryScope, liveMode) { mutableStateOf(cached?.navidromeUser.orEmpty()) }
     var navidromePw by remember { mutableStateOf("") }
     var navidromeConfirmUnlink by remember { mutableStateOf(false) }
-    var navidromeNotice by remember { mutableStateOf<String?>(null) }
+    var navidromeNotice by remember(libraryScope) { mutableStateOf<String?>(null) }
 
     var jellyfinLinked by remember(libraryScope, liveMode) { mutableStateOf(cached?.jellyfinLinked ?: (previousLibraries?.contains("jellyfin") == true)) }
     var jellyfinServing by remember(libraryScope, liveMode) { mutableStateOf(cached?.jellyfinServing ?: (previousLibraries?.contains("jellyfin") == true)) }
@@ -3986,7 +3993,7 @@ fun SettingsSubPage(
     var jellyfinUser by remember(libraryScope, liveMode) { mutableStateOf(cached?.jellyfinUser.orEmpty()) }
     var jellyfinSecret by remember { mutableStateOf("") }
     var jellyfinConfirmUnlink by remember { mutableStateOf(false) }
-    var jellyfinNotice by remember { mutableStateOf<String?>(null) }
+    var jellyfinNotice by remember(libraryScope) { mutableStateOf<String?>(null) }
 
     var embyLinked by remember(libraryScope, liveMode) { mutableStateOf(cached?.embyLinked ?: (previousLibraries?.contains("emby") == true)) }
     var embyServing by remember(libraryScope, liveMode) { mutableStateOf(cached?.embyServing ?: (previousLibraries?.contains("emby") == true)) }
@@ -3996,7 +4003,7 @@ fun SettingsSubPage(
     var embyUser by remember(libraryScope, liveMode) { mutableStateOf(cached?.embyUser.orEmpty()) }
     var embySecret by remember { mutableStateOf("") }
     var embyConfirmUnlink by remember { mutableStateOf(false) }
-    var embyNotice by remember { mutableStateOf<String?>(null) }
+    var embyNotice by remember(libraryScope) { mutableStateOf<String?>(null) }
 
     // 音乐文件夹
     var folderServing by remember(libraryScope, liveMode) { mutableStateOf(cached?.folderServing ?: (previousLibraries?.contains("files") == true)) }
@@ -4025,7 +4032,7 @@ fun SettingsSubPage(
     // 收藏和歌单（对齐 ListsSettings.tsx）
     var listsHome by remember(libraryScope, liveMode) { mutableStateOf(cached?.listsHome ?: "local") } // "local" | "server"
     var pendingListsHome by remember { mutableStateOf<String?>(null) }
-    var listsCopiedMsg by remember { mutableStateOf<String?>(null) }
+    var listsCopiedMsg by remember(libraryScope) { mutableStateOf<String?>(null) }
     val hasActiveServerLib = feiniuServing || navidromeServing || jellyfinServing || embyServing
 
     // ── 分组 2：播放 —— 音质（对齐 QualityCard.tsx，持久化至 AppPreferences）──
@@ -4043,15 +4050,15 @@ fun SettingsSubPage(
     var xiaomiLinked by remember(libraryScope, liveMode) { mutableStateOf(cached?.xiaomiLinked ?: false) }
     var xiaomiUserId by remember(libraryScope, liveMode) { mutableStateOf(cached?.xiaomiUserId.orEmpty()) }
     var confirmUnlinkXiaomi by remember { mutableStateOf(false) }
-    var xiaomiNotice by remember { mutableStateOf<String?>(null) }
+    var xiaomiNotice by remember(libraryScope) { mutableStateOf<String?>(null) }
 
     var savedStreamUrl by remember(libraryScope, liveMode, serverConfig.lanUrl) {
         mutableStateOf(cached?.savedStreamUrl?.takeIf { it.isNotBlank() } ?: serverConfig.lanUrl)
     }
     var draftStreamUrl by remember(savedStreamUrl) { mutableStateOf(savedStreamUrl) }
     var streamUrlFrom by remember(libraryScope, liveMode) { mutableStateOf(cached?.streamUrlFrom.orEmpty()) }
-    var streamUrlTesting by remember { mutableStateOf(false) }
-    var streamUrlResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var streamUrlTesting by remember(libraryScope) { mutableStateOf(false) }
+    var streamUrlResult by remember(libraryScope) { mutableStateOf<Pair<Boolean, String>?>(null) }
 
     // 离开设置页时把最新首屏摘要写入内存快照，避免下次进设置时开关和状态闪烁跳动
     DisposableEffect(libraryScope, liveMode) {
@@ -4106,23 +4113,23 @@ fun SettingsSubPage(
         }
     }
 
-    var listenOn by remember { mutableStateOf(true) }
-    var listenIntervalSec by remember { mutableStateOf("1 秒") }
-    var listenIdleOn by remember { mutableStateOf(true) }
-    var listenQuietMin by remember { mutableIntStateOf(10) }
-    var listenIdleSec by remember { mutableStateOf("6 秒") }
-    var listenTogether by remember { mutableStateOf(true) }
-    var listenSleepOn by remember { mutableStateOf(false) }
-    var listenSleepFrom by remember { mutableStateOf("01:00") }
-    var listenSleepTo by remember { mutableStateOf("07:00") }
-    var listenSleepError by remember { mutableStateOf<String?>(null) }
+    var listenOn by remember(libraryScope) { mutableStateOf(true) }
+    var listenIntervalSec by remember(libraryScope) { mutableStateOf("1 秒") }
+    var listenIdleOn by remember(libraryScope) { mutableStateOf(true) }
+    var listenQuietMin by remember(libraryScope) { mutableIntStateOf(10) }
+    var listenIdleSec by remember(libraryScope) { mutableStateOf("6 秒") }
+    var listenTogether by remember(libraryScope) { mutableStateOf(true) }
+    var listenSleepOn by remember(libraryScope) { mutableStateOf(false) }
+    var listenSleepFrom by remember(libraryScope) { mutableStateOf("01:00") }
+    var listenSleepTo by remember(libraryScope) { mutableStateOf("07:00") }
+    var listenSleepError by remember(libraryScope) { mutableStateOf<String?>(null) }
 
-    var playingSingleRandom by remember { mutableStateOf(true) }
-    var playingPool by remember { mutableStateOf("library") } // "library" | "favorites"
-    var playingHours by remember { mutableStateOf("3 小时") }
+    var playingSingleRandom by remember(libraryScope) { mutableStateOf(true) }
+    var playingPool by remember(libraryScope) { mutableStateOf("library") } // "library" | "favorites"
+    var playingHours by remember(libraryScope) { mutableStateOf("3 小时") }
 
     // ── 分组 4：找歌 状态（严格对齐后端 4 个内置在线音源，不再编造 qq）──
-    val onlineSources = remember {
+    val onlineSources = remember(libraryScope) {
         mutableStateListOf(
             OnlineSourceItem("kuwo", "酷我", true, lastAt = null, lastMs = 0),
             OnlineSourceItem("kugou", "酷狗", true, lastAt = null, lastMs = 0),
@@ -4136,15 +4143,15 @@ fun SettingsSubPage(
     var cachedSongsMb by remember { mutableIntStateOf(86) }
     var serverCacheLimitMb by remember { mutableIntStateOf(4096) }
 
-    val subsonicServers = remember { mutableStateListOf<SubsonicServerItem>() }
+    val subsonicServers = remember(libraryScope) { mutableStateListOf<SubsonicServerItem>() }
     var subsonicMax by remember { mutableIntStateOf(8) }
     var showAddSubsonic by remember { mutableStateOf(false) }
     var subDraftUrl by remember { mutableStateOf("") }
     var subDraftUser by remember { mutableStateOf("") }
     var subDraftPw by remember { mutableStateOf("") }
     var subDraftName by remember { mutableStateOf("") }
-    var subProbePassed by remember { mutableStateOf(false) }
-    var subProbeNote by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var subProbePassed by remember(libraryScope) { mutableStateOf(false) }
+    var subProbeNote by remember(libraryScope) { mutableStateOf<Pair<Boolean, String>?>(null) }
     var subDroppingId by remember { mutableStateOf<String?>(null) }
     var subNoteExpanded by remember { mutableStateOf(false) }
 
@@ -4173,7 +4180,7 @@ fun SettingsSubPage(
     var acquireAlbumCover by remember { mutableStateOf(false) }
     var acquireEmbedLyrics by remember { mutableStateOf(true) }
     var acquireLrc by remember { mutableStateOf(true) }
-    var acquireScanNote by remember { mutableStateOf<String?>(null) }
+    var acquireScanNote by remember(libraryScope) { mutableStateOf<String?>(null) }
     var acquireSavedCount by remember { mutableIntStateOf(0) }
     var acquireSavedMb by remember { mutableIntStateOf(0) }
 
@@ -4196,16 +4203,16 @@ fun SettingsSubPage(
 
     var deviceName by remember { mutableStateOf("Android 手机") }
     var deviceNameDraft by remember { mutableStateOf("Android 手机") }
-    var deviceNameMsg by remember { mutableStateOf<String?>(null) }
+    var deviceNameMsg by remember(libraryScope) { mutableStateOf<String?>(null) }
 
-    var haEnabled by remember { mutableStateOf(false) }
-    var haHasToken by remember { mutableStateOf(false) }
-    var haConnected by remember { mutableIntStateOf(0) }
-    var haGeneratedToken by remember { mutableStateOf<String?>(null) }
-    var haAskingRotate by remember { mutableStateOf(false) }
-    var haCopied by remember { mutableStateOf(false) }
+    var haEnabled by remember(libraryScope) { mutableStateOf(false) }
+    var haHasToken by remember(libraryScope) { mutableStateOf(false) }
+    var haConnected by remember(libraryScope) { mutableIntStateOf(0) }
+    var haGeneratedToken by remember(libraryScope) { mutableStateOf<String?>(null) }
+    var haAskingRotate by remember(libraryScope) { mutableStateOf(false) }
+    var haCopied by remember(libraryScope) { mutableStateOf(false) }
 
-    val hookTargets = remember { mutableStateListOf<HookTargetItem>() }
+    val hookTargets = remember(libraryScope) { mutableStateListOf<HookTargetItem>() }
     var addingHookProvider by remember { mutableStateOf<String?>(null) }
     var hookDraftUrl by remember { mutableStateOf("") }
     var hookDraftToken by remember { mutableStateOf("") }
@@ -4214,7 +4221,7 @@ fun SettingsSubPage(
     var hookDraftSigning by remember { mutableStateOf("") }
     var hookDraftKeyword by remember { mutableStateOf("") }
     var hookDraftName by remember { mutableStateOf("") }
-    var hookFormError by remember { mutableStateOf<String?>(null) }
+    var hookFormError by remember(libraryScope) { mutableStateOf<String?>(null) }
     val hookDraftEvents = remember { mutableStateListOf("song.failed", "song.missing", "list.sync_failed") }
     var hookHelpExpanded by remember { mutableStateOf(false) }
 
@@ -4315,41 +4322,63 @@ fun SettingsSubPage(
         listenSleepTo = v.sleepTo
     }
 
+    // 排队中的整份设置只能发给当初那台服务器
+    suspend fun putSettings(path: String, body: JSONObject): Result<JSONObject> =
+        if (app?.serverConfig?.value?.let(::settingsScopeOf) != libraryScope) Result.failure(IllegalStateException("服务器已切换"))
+        else AdminApiHelper.requestJson(app, "PUT", path, body)
+
+    suspend fun readListening() {
+        val ticket = extraUi.listeningWrites.readTicket()
+        AdminApiHelper.requestJson(app, "GET", "/api/listening").onSuccess { obj ->
+            if (!extraUi.listeningWrites.canApplyRead(ticket)) return@onSuccess
+            listenOn = obj.optBoolean("listen", listenOn)
+            obj.optLong("interval_ms", 0L).takeIf { it > 0L }?.let { listenIntervalSec = formatSecLabel(it) }
+            listenIdleOn = obj.optBoolean("idle", listenIdleOn)
+            obj.optInt("quiet_min", 0).takeIf { it > 0 }?.let { listenQuietMin = it }
+            obj.optLong("idle_ms", 0L).takeIf { it > 0L }?.let { listenIdleSec = formatSecLabel(it) }
+            listenTogether = obj.optBoolean("together", listenTogether)
+            listenSleepOn = obj.optBoolean("sleep", listenSleepOn)
+            obj.optString("sleep_from").takeIf { it.length == 5 }?.let { listenSleepFrom = it }
+            obj.optString("sleep_to").takeIf { it.length == 5 }?.let { listenSleepTo = it }
+            extraUi.listeningWrites.confirm(currentListening())
+        }
+    }
+
     fun saveListening(next: ListeningPrefsValues, previous: ListeningPrefsValues = currentListening()) {
-        val prev = previous
         applyListening(next)
         extraUi.listenError = null
+        val writes = extraUi.listeningWrites
         if (!AdminApiHelper.isLive(app)) {
-            extraUi.listenConfirmed = next
+            writes.confirm(next)
             return
         }
-        val token = extraUi.listeningWrites.begin()
-        val intervalMs = parseSecMs(next.intervalLabel)
-        val idleMs = maxOf(parseSecMs(next.idleLabel), intervalMs)
+        writes.offer(next, previous)
         scope.launch {
-            val body = JSONObject()
-                .put("listen", next.on)
-                .put("interval_ms", intervalMs)
-                .put("idle", next.idleOn)
-                .put("quiet_min", next.quietMin)
-                .put("idle_ms", idleMs)
-                .put("together", next.together)
-                .put("sleep", next.sleepOn)
-                .put("sleep_from", next.sleepFrom)
-                .put("sleep_to", next.sleepTo)
-            AdminApiHelper.requestJson(app, "PUT", "/api/listening", body)
-                .onSuccess {
-                    if (extraUi.listeningWrites.isCurrent(token)) {
-                        extraUi.listenError = null
-                        extraUi.listenConfirmed = next
-                    }
+            // 离开页面也要把最后一次选择发完
+            val done = withContext(NonCancellable) {
+                writes.drain { v ->
+                    val intervalMs = parseSecMs(v.intervalLabel)
+                    putSettings(
+                        "/api/listening",
+                        JSONObject()
+                            .put("listen", v.on)
+                            .put("interval_ms", intervalMs)
+                            .put("idle", v.idleOn)
+                            .put("quiet_min", v.quietMin)
+                            .put("idle_ms", maxOf(parseSecMs(v.idleLabel), intervalMs))
+                            .put("together", v.together)
+                            .put("sleep", v.sleepOn)
+                            .put("sleep_from", v.sleepFrom)
+                            .put("sleep_to", v.sleepTo),
+                    )
                 }
-                .onFailure { err ->
-                    if (extraUi.listeningWrites.isCurrent(token)) {
-                        applyListening(extraUi.listenConfirmed ?: prev)
-                        extraUi.listenError = err.message?.takeIf { it.isNotBlank() } ?: "听歌识别设置没有保存，请重试"
-                    }
-                }
+            } ?: return@launch
+            extraUi.listenError = done.error?.let { err ->
+                done.rollback?.let(::applyListening)
+                err.message?.takeIf { it.isNotBlank() } ?: "听歌识别设置没有保存，请重试"
+            }
+            // 首次读取已经作废、又没存上：重新读一次，别停在默认值
+            if (done.error != null && writes.confirmed == null) readListening()
         }
     }
 
@@ -4361,34 +4390,51 @@ fun SettingsSubPage(
         playingHours = v.hoursLabel
     }
 
+    suspend fun readPlaying() {
+        val ticket = extraUi.playingWrites.readTicket()
+        AdminApiHelper.requestJson(app, "GET", "/api/playing").onSuccess { obj ->
+            if (!extraUi.playingWrites.canApplyRead(ticket)) return@onSuccess
+            playingSingleRandom = obj.optBoolean("single", playingSingleRandom)
+            obj.optString("pool").takeIf { it.isNotBlank() }?.let { playingPool = it }
+            val h = obj.optInt("hours", -1)
+            if (h >= 0) playingHours = if (h == 0) "不限" else "$h 小时"
+            extraUi.playingWrites.confirm(currentPlaying())
+        }
+    }
+
     fun savePlaying(next: PlayingPrefsValues) {
-        val prev = currentPlaying()
+        val previous = currentPlaying()
         applyPlaying(next)
         extraUi.playingError = null
+        val writes = extraUi.playingWrites
         if (!AdminApiHelper.isLive(app)) {
-            extraUi.playingConfirmed = next
+            writes.confirm(next)
             return
         }
-        val token = extraUi.playingWrites.begin()
-        val hours = if (next.hoursLabel == "不限") 0 else next.hoursLabel.removeSuffix(" 小时").trim().toIntOrNull() ?: 3
+        writes.offer(next, previous)
         scope.launch {
-            val body = JSONObject()
-                .put("single", next.singleRandom)
-                .put("pool", next.pool)
-                .put("hours", hours)
-            AdminApiHelper.requestJson(app, "PUT", "/api/playing", body)
-                .onSuccess {
-                    if (extraUi.playingWrites.isCurrent(token)) {
-                        extraUi.playingError = null
-                        extraUi.playingConfirmed = next
-                    }
+            val done = withContext(NonCancellable) {
+                writes.drain { v ->
+                    val hours = if (v.hoursLabel == "不限") 0 else v.hoursLabel.removeSuffix(" 小时").trim().toIntOrNull() ?: 3
+                    putSettings("/api/playing", JSONObject().put("single", v.singleRandom).put("pool", v.pool).put("hours", hours))
                 }
-                .onFailure { err ->
-                    if (extraUi.playingWrites.isCurrent(token)) {
-                        applyPlaying(extraUi.playingConfirmed ?: prev)
-                        extraUi.playingError = err.message?.takeIf { it.isNotBlank() } ?: "连续播放设置没有保存，请重试"
-                    }
-                }
+            } ?: return@launch
+            extraUi.playingError = done.error?.let { err ->
+                done.rollback?.let(::applyPlaying)
+                err.message?.takeIf { it.isNotBlank() } ?: "连续播放设置没有保存，请重试"
+            }
+            if (done.error != null && writes.confirmed == null) readPlaying()
+        }
+    }
+
+    suspend fun readHome() {
+        val seen = if (extraUi.haBusy) -1L else extraUi.homeWrites.latest()
+        AdminApiHelper.requestJson(app, "GET", "/api/home").onSuccess { obj ->
+            if (!extraUi.homeWrites.isCurrent(seen)) return@onSuccess
+            haEnabled = obj.optBoolean("enabled", haEnabled)
+            haHasToken = obj.optBoolean("has_token", haHasToken)
+            haConnected = obj.optInt("connected", 0)
+            extraUi.haKnown = true
         }
     }
 
@@ -4588,7 +4634,7 @@ fun SettingsSubPage(
 
     val acquireActiveCount = acquireTasks.count { it.isActive }
     val acquireWatching = showAcquireQueueDialog || isExpanded("acquire")
-    LaunchedEffect(acquireWatching, acquireActiveCount, liveMode) {
+    LaunchedEffect(acquireWatching, acquireActiveCount, liveMode, libraryScope) {
         if (!liveMode || !acquireWatching) return@LaunchedEffect
         AdminApiHelper.requestJson(app, "GET", "/api/acquire").onSuccess { applyAcquireOverview(it, tasksOnly = true) }
         while (acquireTasks.any { it.isActive }) {
@@ -4611,7 +4657,7 @@ fun SettingsSubPage(
     var xiaomiPwCode by remember { mutableStateOf("") }
     var neteaseQrUrl by remember { mutableStateOf("") }
     var neteaseQrState by remember { mutableStateOf("") }
-    var neteaseLoginErr by remember { mutableStateOf<String?>(null) }
+    var neteaseLoginErr by remember(libraryScope) { mutableStateOf<String?>(null) }
     var backupPreviewNote by remember { mutableStateOf<String?>(null) }
     var backupPendingJson by remember { mutableStateOf<String?>(null) }
     var backupDryRunSummary by remember { mutableStateOf<String?>(null) }
@@ -4717,7 +4763,10 @@ fun SettingsSubPage(
         byKey: Boolean,
         onResult: (Boolean, String) -> Unit,
     ) {
-        if (extraUi.mediaConnectingKind != null) return
+        if (extraUi.mediaConnectingKind != null) {
+            onResult(false, "还有曲库正在连接，请等它完成后再试")
+            return
+        }
         if (!AdminApiHelper.isLive(app)) {
             onResult(true, "连上了，正在设为曲库（演示）")
             return
@@ -5287,36 +5336,9 @@ fun SettingsSubPage(
                     commentsCovers = obj.optBoolean("covers", commentsCovers)
                 }
             }
-            launch {
-                AdminApiHelper.requestJson(app, "GET", "/api/home").onSuccess { obj ->
-                    haEnabled = obj.optBoolean("enabled", haEnabled)
-                    haHasToken = obj.optBoolean("has_token", haHasToken)
-                    haConnected = obj.optInt("connected", 0)
-                }
-            }
-            launch {
-                AdminApiHelper.requestJson(app, "GET", "/api/listening").onSuccess { obj ->
-                    listenOn = obj.optBoolean("listen", listenOn)
-                    obj.optLong("interval_ms", 0L).takeIf { it > 0L }?.let { listenIntervalSec = formatSecLabel(it) }
-                    listenIdleOn = obj.optBoolean("idle", listenIdleOn)
-                    obj.optInt("quiet_min", 0).takeIf { it > 0 }?.let { listenQuietMin = it }
-                    obj.optLong("idle_ms", 0L).takeIf { it > 0L }?.let { listenIdleSec = formatSecLabel(it) }
-                    listenTogether = obj.optBoolean("together", listenTogether)
-                    listenSleepOn = obj.optBoolean("sleep", listenSleepOn)
-                    obj.optString("sleep_from").takeIf { it.length == 5 }?.let { listenSleepFrom = it }
-                    obj.optString("sleep_to").takeIf { it.length == 5 }?.let { listenSleepTo = it }
-                    extraUi.listenConfirmed = currentListening()
-                }
-            }
-            launch {
-                AdminApiHelper.requestJson(app, "GET", "/api/playing").onSuccess { obj ->
-                    playingSingleRandom = obj.optBoolean("single", playingSingleRandom)
-                    obj.optString("pool").takeIf { it.isNotBlank() }?.let { playingPool = it }
-                    val h = obj.optInt("hours", -1)
-                    if (h >= 0) playingHours = if (h == 0) "不限" else "$h 小时"
-                    extraUi.playingConfirmed = currentPlaying()
-                }
-            }
+            launch { readHome() }
+            launch { readListening() }
+            launch { readPlaying() }
             launch {
                 AdminApiHelper.requestJson(app, "GET", "/api/sources/netease/account").onSuccess { obj ->
                     neteaseLinked = obj.optBoolean("linked", false)
@@ -5972,6 +5994,7 @@ LibraryServerSettingCard(
                         confirmUnlink = navidromeConfirmUnlink,
                         unlinking = unlinkingLibKind == "navidrome",
                         connecting = extraUi.mediaConnectingKind == "navidrome",
+                        canConnect = extraUi.mediaConnectingKind == null,
                         notice = navidromeNotice,
                         noticeIsError = extraUi.navidromeNoticeIsError,
                         expanded = (navidromeServing || navidromeFormOpen || navidromeLinked) && isExpanded("navidrome"),
@@ -6059,6 +6082,7 @@ LibraryServerSettingCard(
                         confirmUnlink = jellyfinConfirmUnlink,
                         unlinking = unlinkingLibKind == "jellyfin",
                         connecting = extraUi.mediaConnectingKind == "jellyfin",
+                        canConnect = extraUi.mediaConnectingKind == null,
                         notice = jellyfinNotice,
                         noticeIsError = extraUi.jellyfinNoticeIsError,
                         expanded = (jellyfinServing || jellyfinFormOpen || jellyfinLinked) && isExpanded("jellyfin"),
@@ -6146,6 +6170,7 @@ LibraryServerSettingCard(
                         confirmUnlink = embyConfirmUnlink,
                         unlinking = unlinkingLibKind == "emby",
                         connecting = extraUi.mediaConnectingKind == "emby",
+                        canConnect = extraUi.mediaConnectingKind == null,
                         notice = embyNotice,
                         noticeIsError = extraUi.embyNoticeIsError,
                         expanded = (embyServing || embyFormOpen || embyLinked) && isExpanded("emby"),
@@ -6531,7 +6556,7 @@ FolderSettingCard(
             item(key = "library_folders") {
                 Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
                     Box(modifier = Modifier.fillMaxWidth().bringIntoViewRequester(extraUi.foldersBring)) {
-                        FoldersViewCard(app, extraUi.folderView, visibleLibraries, isExpanded("folders_view"), { toggleCard("folders_view") }, onSaveFailed = { openCard("folders_view") }, actionScope = scope)
+                        FoldersViewCard(app, extraUi.folderView, libraryScope to visibleLibraries, isExpanded("folders_view"), { toggleCard("folders_view") }, onSaveFailed = { expandedMap["folders_view"] = true }, actionScope = scope)
                     }
                     MvFoldersCard(app, extraUi.mv, isExpanded("mv_folders"), { toggleCard("mv_folders") }, actionScope = scope)
                 }
@@ -7684,7 +7709,6 @@ FolderSettingCard(
             var neteaseLoginOpen by remember { mutableStateOf(false) }
             var neteasePasteMode by remember { mutableStateOf(false) }
             var neteaseCookieDraft by remember { mutableStateOf("") }
-            var sourcesCardError by remember { mutableStateOf<String?>(null) }
 
             SettingAccordionCard(
                 title = "在线音源",
@@ -7808,7 +7832,7 @@ FolderSettingCard(
                                             onCheckedChange = { on ->
                                                 if (neteasePreferSaving) return@TfSwitch
                                                 neteasePreferVip = on
-                                                sourcesCardError = null
+                                                extraUi.rowErrors.remove("source:netease:prefer")
                                                 if (AdminApiHelper.isLive(app)) {
                                                     neteasePreferSaving = true
                                                     scope.launch {
@@ -7816,11 +7840,10 @@ FolderSettingCard(
                                                             AdminApiHelper.requestJson(app, "PUT", "/api/sources/netease/prefer", JSONObject().put("prefer_vip", on))
                                                                 .onSuccess {
                                                                     readNeteaseVip(it)
-                                                                    sourcesCardError = null
                                                                 }
                                                                 .onFailure {
                                                                     neteasePreferVip = !on
-                                                                    sourcesCardError = "「会员优先」没有保存，请重试"
+                                                                    extraUi.rowErrors["source:netease:prefer"] = "「会员优先」没有保存，请重试"
                                                                 }
                                                         } finally { neteasePreferSaving = false }
                                                     }
@@ -7851,7 +7874,7 @@ FolderSettingCard(
                             TfSwitch(
                                 checked = src.enabled,
                                 onCheckedChange = { on ->
-                                    sourcesCardError = null
+                                    extraUi.rowErrors.remove("source:${src.key}")
                                     setSourceEnabled(src.key, on)
                                     if (AdminApiHelper.isLive(app)) {
                                         scope.launch {
@@ -7863,10 +7886,10 @@ FolderSettingCard(
                                             ).onSuccess { res ->
                                                 SourceCatalog.learnFromSourcesJson(res.optJSONArray("sources"), whole = true)
                                                 SourceCatalog.notifySourcesChanged(src.key, on)
-                                                sourcesCardError = null
+                                                extraUi.rowErrors.remove("source:${src.key}")
                                             }.onFailure { err ->
                                                 setSourceEnabled(src.key, src.enabled)
-                                                sourcesCardError = err.message?.takeIf { it.isNotBlank() } ?: "来源开关没有保存，请重试"
+                                                extraUi.rowErrors["source:${src.key}"] = err.message?.takeIf { it.isNotBlank() } ?: "来源开关没有保存，请重试"
                                             }
                                         }
                                     } else {
@@ -7875,6 +7898,8 @@ FolderSettingCard(
                                 },
                             )
                         }
+                        SettingRowError(extraUi.rowErrors["source:${src.key}"])
+                        if (src.key == "netease") SettingRowError(extraUi.rowErrors["source:netease:prefer"])
                     }
                 }
                 if (neteaseLoginOpen) {
@@ -8051,16 +8076,11 @@ FolderSettingCard(
                     Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
                     Text(extraUi.onlineCacheError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
                 }
-                if (!sourcesCardError.isNullOrBlank()) {
-                    Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                    Text(sourcesCardError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
-                }
             }
 
                         },
                         SettingDeckTabSpec("servers", "Subsonic", subsonic.light) {
             val enabledSubCount = subsonicServers.count { it.enabled }
-            var subsonicToggleError by remember { mutableStateOf<String?>(null) }
             Box(modifier = Modifier.fillMaxWidth().bringIntoViewRequester(extraUi.serversBring)) {
             SettingAccordionCard(
                 title = "Subsonic 服务器",
@@ -8153,7 +8173,7 @@ FolderSettingCard(
                                         checked = srv.enabled,
                                         onCheckedChange = { on ->
                                             val srcKey = "subsonic-${srv.id}"
-                                            subsonicToggleError = null
+                                            extraUi.rowErrors.remove(srcKey)
                                             setSourceEnabled(srcKey, on)
                                             if (AdminApiHelper.isLive(app)) {
                                                 scope.launch {
@@ -8161,11 +8181,11 @@ FolderSettingCard(
                                                         .onSuccess { res ->
                                                             SourceCatalog.learnFromSourcesJson(res.optJSONArray("sources"), whole = true)
                                                             SourceCatalog.notifySourcesChanged(srcKey, on)
-                                                            subsonicToggleError = null
+                                                            extraUi.rowErrors.remove(srcKey)
                                                         }
                                                         .onFailure { err ->
                                                             setSourceEnabled(srcKey, srv.enabled)
-                                                            subsonicToggleError = err.message?.takeIf { it.isNotBlank() } ?: "来源开关没有保存，请重试"
+                                                            extraUi.rowErrors[srcKey] = err.message?.takeIf { it.isNotBlank() } ?: "来源开关没有保存，请重试"
                                                         }
                                                 }
                                             } else {
@@ -8174,6 +8194,7 @@ FolderSettingCard(
                                         },
                                     )
                                 }
+                                SettingRowError(extraUi.rowErrors["subsonic-${srv.id}"])
                                 Spacer(Modifier.height(6.dp))
                                 SubToggleRow(
                                     title = "听过的存到本机",
@@ -8372,10 +8393,6 @@ FolderSettingCard(
                         }
                         SubActionPill("取消") { showAddSubsonic = false }
                     }
-                }
-                if (!subsonicToggleError.isNullOrBlank()) {
-                    Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                    Text(subsonicToggleError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
                 }
 
                 SettingThinDivider()
@@ -9021,6 +9038,7 @@ FolderSettingCard(
                     return
                 }
                 extraUi.haBusy = true
+                extraUi.homeWrites.begin()
                 scope.launch {
                     AdminApiHelper.requestJson(app, "POST", "/api/home/token")
                         .onSuccess { obj ->
@@ -9031,6 +9049,7 @@ FolderSettingCard(
                         }
                         .onFailure { err -> extraUi.haError = err.message?.takeIf { it.isNotBlank() } ?: "生成令牌失败，请重试" }
                     extraUi.haBusy = false
+                    if (!extraUi.haKnown) readHome()
                 }
             }
             Column {
@@ -9064,6 +9083,7 @@ FolderSettingCard(
                         }
                         if (AdminApiHelper.isLive(app)) {
                             extraUi.haBusy = true
+                            extraUi.homeWrites.begin()
                             scope.launch {
                                 AdminApiHelper.requestJson(app, "PUT", "/api/home", JSONObject().put("enabled", on))
                                     .onFailure { err ->
@@ -9074,6 +9094,8 @@ FolderSettingCard(
                                         extraUi.haError = err.message?.takeIf { it.isNotBlank() } ?: "Home Assistant 开关没有保存，请重试"
                                     }
                                 extraUi.haBusy = false
+                                // 首次读取已经作废：补读一次，令牌和连接数才是真的
+                                if (!extraUi.haKnown) readHome()
                             }
                         }
                     }
@@ -9130,7 +9152,6 @@ FolderSettingCard(
 
                             },
                             SettingDeckTabSpec("hooks", "事件推送", hooks.light) {
-            var hookToggleError by remember { mutableStateOf<String?>(null) }
             val providerNames = mapOf(
                 "dingtalk" to "钉钉",
                 "feishu" to "飞书",
@@ -9198,7 +9219,7 @@ FolderSettingCard(
                                         checked = hook.enabled,
                                         enabled = hook.id != editingHookId && hook.id != extraUi.savingHookId,
                                         onCheckedChange = { on ->
-                                            hookToggleError = null
+                                            extraUi.rowErrors.remove("hook:${hook.id}")
                                             hookTargets.updateHook(hook.id) { it.copy(enabled = on) }
                                             if (AdminApiHelper.isLive(app)) {
                                                 scope.launch {
@@ -9220,16 +9241,17 @@ FolderSettingCard(
                                                             }
                                                         }
                                                     AdminApiHelper.requestJson(app, "PUT", "/api/hooks/${hook.id}", body)
-                                                        .onSuccess { hookToggleError = null }
+                                                        .onSuccess { extraUi.rowErrors.remove("hook:${hook.id}") }
                                                         .onFailure { err ->
                                                             hookTargets.updateHook(hook.id) { it.copy(enabled = hook.enabled) }
-                                                            hookToggleError = err.message?.takeIf { it.isNotBlank() } ?: "推送开关没有保存，请重试"
+                                                            extraUi.rowErrors["hook:${hook.id}"] = err.message?.takeIf { it.isNotBlank() } ?: "推送开关没有保存，请重试"
                                                         }
                                                 }
                                             }
                                         },
                                     )
                                 }
+                                SettingRowError(extraUi.rowErrors["hook:${hook.id}"])
                                 Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
                                 Text(
                                     text = hook.events.mapNotNull { eventWords[it] }.joinToString(" · ").ifBlank { "未选择事件" },
@@ -9332,10 +9354,6 @@ FolderSettingCard(
                                 }
                             }
                         }
-                    }
-                    if (!hookToggleError.isNullOrBlank()) {
-                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                        Text(hookToggleError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
                     }
                     if (!hookSecretBanner.isNullOrBlank()) {
                         Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
@@ -11575,6 +11593,18 @@ internal fun SettingSwitchedCard(
     }
 }
 
+/** 某一行没存上时的说明，紧跟在那一行下面。 */
+@Composable
+private fun SettingRowError(text: String?) {
+    if (text.isNullOrBlank()) return
+    Text(
+        text,
+        color = LocalPalette.current.bad,
+        fontSize = DesignTokens.TypeSize.micro,
+        modifier = Modifier.padding(top = DesignTokens.Layout.dockCapsulePaddingDp),
+    )
+}
+
 @Composable
 private fun LibraryServerSettingCard(
     name: String,
@@ -11594,6 +11624,7 @@ private fun LibraryServerSettingCard(
     confirmUnlink: Boolean,
     unlinking: Boolean = false,
     connecting: Boolean = false,
+    canConnect: Boolean = true,
     notice: String?,
     noticeIsError: Boolean = false,
     expanded: Boolean,
@@ -11667,7 +11698,7 @@ private fun LibraryServerSettingCard(
                 SubActionPill(
                     label = if (connecting) "正在连接…" else "连接",
                     accent = true,
-                    enabled = !connecting,
+                    enabled = canConnect && !connecting,
                     onClick = onConnect,
                 )
                 SubActionPill("取消", enabled = !connecting, onClick = onCancelForm)

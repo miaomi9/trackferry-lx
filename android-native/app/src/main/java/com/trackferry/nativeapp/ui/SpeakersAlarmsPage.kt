@@ -61,6 +61,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
@@ -1224,16 +1226,21 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                         speakerPatchBusy = true
                         scope.launch {
                             val body = JSONObject().put(field, value)
-                            AdminApiHelper.requestJson(app, "PATCH", "/api/devices/${activeSpeaker.id}", body)
-                                .onSuccess { onDone(true, "") }
-                                .onFailure { err ->
-                                    val ri = speakers.indexOfFirst { it.id == activeSpeaker.id }
-                                    if (ri >= 0) speakers[ri] = prev
-                                    val msg = err.message?.takeIf { it.isNotBlank() } ?: "保存音箱设置失败"
-                                    if (field != "cover_audio_id") speakerDialogError = msg
-                                    onDone(false, msg)
-                                }
-                            speakerPatchBusy = false
+                            try {
+                                AdminApiHelper.requestJson(app, "PATCH", "/api/devices/${activeSpeaker.id}", body)
+                                    .onSuccess { onDone(true, "") }
+                                    .onFailure { err ->
+                                        val ri = speakers.indexOfFirst { it.id == activeSpeaker.id }
+                                        if (ri >= 0) speakers[ri] = prev
+                                        val msg = err.message?.takeIf { it.isNotBlank() } ?: "保存音箱设置失败"
+                                        // 抽屉已经关了，或换成了另一台
+                                        if (editingSpeakerId != activeSpeaker.id) say("「${activeSpeaker.name}」没有保存：$msg", "bad")
+                                        else if (field != "cover_audio_id") speakerDialogError = msg
+                                        onDone(false, msg)
+                                    }
+                            } finally {
+                                speakerPatchBusy = false
+                            }
                         }
                     } else {
                         onDone(true, "")
@@ -1247,7 +1254,7 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                             AdminApiHelper.requestJson(app, "DELETE", "/api/devices/${activeSpeaker.id}")
                                 .onSuccess {
                                     speakers.removeAll { it.id == activeSpeaker.id }
-                                    editingSpeakerId = null
+                                    if (editingSpeakerId == activeSpeaker.id) editingSpeakerId = null
                                     say("已删除「${activeSpeaker.name}」", "ok")
                                     // 它的闹钟、立体声组合和 AI 问答选择也一起没了
                                     AdminApiHelper.requestJson(app, "GET", "/api/stereo").onSuccess { applyStereoJson(it) }
@@ -1258,7 +1265,11 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                                         aiEnabledCount = cfg.optJSONArray("devices")?.length() ?: 0
                                     }
                                 }
-                                .onFailure { err -> speakerDialogError = err.message ?: "删除音箱失败" }
+                                .onFailure { err ->
+                                    val msg = err.message ?: "删除音箱失败"
+                                    if (editingSpeakerId == activeSpeaker.id) speakerDialogError = msg
+                                    else say("「${activeSpeaker.name}」没有删除：$msg", "bad")
+                                }
                             speakerPatchBusy = false
                         }
                     }
@@ -1361,9 +1372,12 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                     saving = alarmSaving,
                     errorText = alarmEditorError,
                     onDismiss = {
-                        creatingAlarm = false
-                        editingAlarm = null
-                        alarmEditorError = null
+                        // 保存或删除还没有结果时不关，免得结果落到后来打开的闹钟上
+                        if (!alarmSaving) {
+                            creatingAlarm = false
+                            editingAlarm = null
+                            alarmEditorError = null
+                        }
                     },
                     onSave = { saved ->
                         if (!AdminApiHelper.isLive(app)) {
@@ -1383,19 +1397,21 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                             alarmSaving = true
                             alarmEditorError = null
                             scope.launch {
-                                val res = if (isNew) {
-                                    AdminApiHelper.requestJson(app, "POST", "/api/alarms", alarmPayload(saved))
-                                } else {
-                                    AdminApiHelper.requestJson(app, "PUT", "/api/alarms/${saved.id}", alarmPayload(saved))
-                                }
-                                res.onSuccess {
-                                    AdminApiHelper.requestJson(app, "GET", "/api/alarms").onSuccess { applyAlarmsJson(it) }
-                                    say(if (isNew) "已创建音乐闹钟" else "已保存闹钟修改", "ok")
-                                    creatingAlarm = false
-                                    editingAlarm = null
-                                    alarmSaving = false
-                                }.onFailure { err ->
-                                    alarmEditorError = err.message?.takeIf { it.isNotBlank() } ?: "保存闹钟失败"
+                                try {
+                                    val res = if (isNew) {
+                                        AdminApiHelper.requestJson(app, "POST", "/api/alarms", alarmPayload(saved))
+                                    } else {
+                                        AdminApiHelper.requestJson(app, "PUT", "/api/alarms/${saved.id}", alarmPayload(saved))
+                                    }
+                                    res.onSuccess {
+                                        AdminApiHelper.requestJson(app, "GET", "/api/alarms").onSuccess { applyAlarmsJson(it) }
+                                        say(if (isNew) "已创建音乐闹钟" else "已保存闹钟修改", "ok")
+                                        creatingAlarm = false
+                                        editingAlarm = null
+                                    }.onFailure { err ->
+                                        alarmEditorError = err.message?.takeIf { it.isNotBlank() } ?: "保存闹钟失败"
+                                    }
+                                } finally {
                                     alarmSaving = false
                                 }
                             }
@@ -1412,18 +1428,20 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                             alarmSaving = true
                             alarmEditorError = null
                             scope.launch {
-                                AdminApiHelper.requestJson(app, "DELETE", "/api/alarms/$id")
-                                    .onSuccess {
-                                        alarms.removeAll { it.id == id }
-                                        creatingAlarm = false
-                                        editingAlarm = null
-                                        alarmSaving = false
-                                        say("已删除闹钟", "ok")
-                                    }
-                                    .onFailure { err ->
-                                        alarmEditorError = err.message?.takeIf { it.isNotBlank() } ?: "删除闹钟失败"
-                                        alarmSaving = false
-                                    }
+                                try {
+                                    AdminApiHelper.requestJson(app, "DELETE", "/api/alarms/$id")
+                                        .onSuccess {
+                                            alarms.removeAll { it.id == id }
+                                            creatingAlarm = false
+                                            editingAlarm = null
+                                            say("已删除闹钟", "ok")
+                                        }
+                                        .onFailure { err ->
+                                            alarmEditorError = err.message?.takeIf { it.isNotBlank() } ?: "删除闹钟失败"
+                                        }
+                                } finally {
+                                    alarmSaving = false
+                                }
                             }
                         }
                     },
@@ -2045,6 +2063,14 @@ private fun AlarmEditorDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        // 保存中不收触摸，抽屉不会被拖下去停在半空
+        Box(
+            Modifier.pointerInput(saving) {
+                if (saving) awaitPointerEventScope {
+                    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            },
+        ) {
         GlassBottomSheet(
             visible = true,
             title = if (isNew) "新建音乐闹钟" else "编辑音乐闹钟",
@@ -2634,7 +2660,7 @@ private fun AlarmEditorDialog(
                         Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                        SpeakerSquareBtn(text = "取消", primary = false, small = true, quiet = true, onClick = onDismiss)
+                        SpeakerSquareBtn(text = "取消", primary = false, small = true, quiet = true, enabled = !saving, onClick = onDismiss)
                         SpeakerSquareBtn(
                             text = if (saving) "正在保存…" else if (isNew) "创建闹钟" else "保存修改",
                             primary = true,
@@ -2691,6 +2717,7 @@ private fun AlarmEditorDialog(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -2770,7 +2797,8 @@ private fun SpeakerSettingsDialog(
     onTakeoverTest: (speakerId: String, source: String, onDone: (Pair<Boolean, String>) -> Unit) -> Unit = { _, _, done -> done(true to "已发送接管测试指令") },
 ) {
     val palette = LocalPalette.current
-    var coverDraft by remember(speaker.id, speaker.coverAudioId) { mutableStateOf(speaker.coverAudioId) }
+    // 不跟着已保存的编号重建：没存上时编号会退回，填的内容要留着
+    var coverDraft by remember(speaker.id) { mutableStateOf(speaker.coverAudioId) }
     var coverMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var testNotice by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var testSource by remember { mutableStateOf("tone") } // "tone" | "library"
@@ -2930,9 +2958,11 @@ private fun SpeakerSettingsDialog(
                                     quiet = true,
                                     enabled = !busy,
                                     onClick = {
+                                        val typed = coverDraft
                                         coverDraft = ""
                                         coverMsg = null
                                         onPatchField("cover_audio_id", "", speaker.copy(coverAudioId = "")) { ok, err ->
+                                            if (!ok) coverDraft = typed
                                             coverMsg = if (ok) true to "已恢复默认封面" else false to err.ifBlank { "恢复默认封面失败" }
                                         }
                                     },

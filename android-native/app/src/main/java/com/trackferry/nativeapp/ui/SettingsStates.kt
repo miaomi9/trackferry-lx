@@ -254,7 +254,57 @@ internal fun connectionReport(homeUrl: String, awayUrl: String, route: String): 
 internal class LatestWriteGate {
     private var latest = 0L
     fun begin(): Long = ++latest
+    fun latest(): Long = latest
     fun isCurrent(token: Long): Boolean = token == latest
+}
+
+/**
+ * 整份提交的一组设置：一次只发一份，等待时只留最新的一份。每次成功都记下已确认值，
+ * 只有最后发出的那份失败才让界面退回去。
+ */
+internal class SettingWrites<T : Any> {
+    /** 连续改动全部发完后的结果。[rollback] 是失败时该退回的值。 */
+    class Settled<T>(val error: Throwable?, val rollback: T?)
+
+    var confirmed: T? = null
+        private set
+    private var pending: T? = null
+    private var fallback: T? = null
+    private var sending = false
+    private var version = 0L
+
+    fun confirm(value: T) { confirmed = value }
+
+    /** 点下去就登记，这之前开始的读取从此作废。[previous] 是改动前的样子。 */
+    fun offer(value: T, previous: T) {
+        version++
+        if (!sending && pending == null) fallback = previous
+        pending = value
+    }
+
+    /** 逐份发出去。已经有一轮在发时返回空，由那一轮带上最新值。 */
+    suspend fun drain(send: suspend (T) -> Result<*>): Settled<T>? {
+        if (sending || pending == null) return null
+        sending = true
+        var error: Throwable? = null
+        try {
+            while (true) {
+                val next = pending ?: break
+                pending = null
+                error = send(next).onSuccess { confirmed = next }.exceptionOrNull()
+            }
+        } finally {
+            sending = false
+            pending = null
+        }
+        return Settled(error, confirmed ?: fallback)
+    }
+
+    /** 读取前领一张票；正在写时读到的可能是旧值，领不到。 */
+    fun readTicket(): Long? = if (sending || pending != null) null else version
+
+    /** 读取期间没有写入才能套用。 */
+    fun canApplyRead(ticket: Long?): Boolean = ticket != null && ticket == version
 }
 
 internal data class ListeningPrefsValues(

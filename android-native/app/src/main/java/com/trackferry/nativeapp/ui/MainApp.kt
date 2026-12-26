@@ -977,7 +977,8 @@ fun TrackFerryRoot(
                         android.widget.Toast.makeText(view.context, "再按一次返回桌面", android.widget.Toast.LENGTH_SHORT).show()
                     }
                 }
-                BackHandler(enabled = sheetStack.isNotEmpty()) { popSheet() }
+                // 后登记的先收到返回键：打开时才登记，排在页面的多选前面
+                if (sheetStack.isNotEmpty()) BackHandler { popSheet() }
                 val displayRoute = currentSheetRoute ?: lastRenderedRoute
                 val sheetTitle = when (displayRoute) {
                     is SheetRoute.Experience -> "使用模式"

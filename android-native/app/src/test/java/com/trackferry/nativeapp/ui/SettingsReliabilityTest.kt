@@ -11,6 +11,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.trackferry.nativeapp.design.ThemePreset
 import com.trackferry.nativeapp.design.TrackFerryTheme
 import com.trackferry.nativeapp.network.parseAdminApiException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -449,6 +451,74 @@ class SettingsReliabilityTest {
         val third = gate.begin()
         assertFalse(gate.isCurrent(second))
         assertTrue(gate.isCurrent(third))
+    }
+
+    @Test
+    fun settingWritesGoOneAtATimeAndOnlySendTheNewest() = kotlinx.coroutines.runBlocking {
+        val writes = SettingWrites<Int>()
+        writes.confirm(0)
+        val sent = mutableListOf<Int>()
+        val firstAnswer = kotlinx.coroutines.CompletableDeferred<Result<Unit>>()
+        writes.offer(1, 0)
+        val round = async(kotlinx.coroutines.Dispatchers.Unconfined) {
+            writes.drain { sent += it; if (it == 1) firstAnswer.await() else Result.success(Unit) }
+        }
+        writes.offer(2, 1)
+        assertNull("已有一轮在发，不能并行再发", writes.drain { Result.failure<Unit>(IllegalStateException("不该发送")) })
+        writes.offer(3, 2)
+        assertEquals("前一份没回来时不发下一份", listOf(1), sent)
+        firstAnswer.complete(Result.failure(Exception("旧的失败")))
+        val done = round.await()!!
+        assertEquals("中间值合并掉", listOf(1, 3), sent)
+        assertNull("旧请求失败不算数", done.error)
+        assertEquals(3, writes.confirmed)
+    }
+
+    @Test
+    fun settingWriteFailureFallsBackToLastConfirmedValue() = kotlinx.coroutines.runBlocking {
+        val writes = SettingWrites<Int>()
+        writes.confirm(0)
+        writes.offer(1, 0)
+        val done = writes.drain {
+            if (it == 1) {
+                writes.offer(2, 1)
+                Result.success(Unit)
+            } else Result.failure<Unit>(Exception("没存上"))
+        }!!
+        assertEquals("没存上", done.error?.message)
+        assertEquals("前一项已经存上，只退回到它", 1, done.rollback)
+
+        // 从没确认过时，退回这一轮改动之前的样子
+        val fresh = SettingWrites<Int>()
+        fresh.offer(5, 4)
+        fresh.offer(6, 5)
+        assertEquals(4, fresh.drain { Result.failure<Unit>(Exception()) }!!.rollback)
+    }
+
+    @Test
+    fun lateSettingReadCannotOverwriteAWrite() = kotlinx.coroutines.runBlocking {
+        val writes = SettingWrites<Int>()
+        val quiet = writes.readTicket()
+        assertTrue(writes.canApplyRead(quiet))
+        writes.offer(1, 0)
+        assertFalse("读取开始后有过写入", writes.canApplyRead(quiet))
+        var during: Long? = 0
+        writes.drain { during = writes.readTicket(); Result.success(Unit) }
+        assertFalse("写到一半开始的读取可能是旧值", writes.canApplyRead(during))
+        assertFalse(writes.canApplyRead(quiet))
+        assertTrue("写完再读可以套用", writes.canApplyRead(writes.readTicket()))
+    }
+
+    @Test
+    fun cancelledSettingWriteCanStartAgain() = kotlinx.coroutines.runBlocking {
+        val writes = SettingWrites<Int>()
+        writes.offer(1, 0)
+        val job = launch(kotlinx.coroutines.Dispatchers.Unconfined) { writes.drain { kotlinx.coroutines.awaitCancellation(); Result.success(Unit) } }
+        job.cancel()
+        job.join()
+        writes.offer(2, 1)
+        assertNull(writes.drain { Result.success(Unit) }!!.error)
+        assertEquals(2, writes.confirmed)
     }
 
     @Test

@@ -4,7 +4,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -13,6 +15,7 @@ import com.trackferry.nativeapp.data.SandboxRepository
 import com.trackferry.nativeapp.design.DesignTokens
 import com.trackferry.nativeapp.design.ThemePreset
 import com.trackferry.nativeapp.design.TrackFerryTheme
+import com.trackferry.nativeapp.model.Track
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -83,6 +86,42 @@ class TrackSelectionUiTest {
         rule.runOnIdle {
             assertNull(host.value)
             assertFalse(selection.active)
+        }
+    }
+
+    @Test fun restoredPicksWaitForTheListToLoad() {
+        val track = SandboxRepository().library.value.tracks.first().copy(id = "1", sourceKey = "library")
+        val all = listOf(track, track.copy(id = "2"))
+        var firstRows = all
+        lateinit var rows: MutableState<List<Track>>
+        lateinit var selection: TrackSelection
+        val restore = StateRestorationTester(rule)
+        restore.setContent {
+            CompositionLocalProvider(LocalTabActive provides true) {
+                rows = remember { mutableStateOf(firstRows) }
+                selection = rememberTrackSelection("album:1", rows.value)
+            }
+        }
+        rule.runOnIdle {
+            selection.enter(all)
+            selection.toggleAll()
+        }
+        rule.waitForIdle()
+        firstRows = emptyList() // 重建时列表还没读到
+        restore.emulateSavedInstanceStateRestore()
+        rule.runOnIdle {
+            assertTrue(selection.active)
+            assertEquals("还没加载完，不能清掉已选", 2, selection.count)
+            rows.value = listOf(track)
+        }
+        rule.runOnIdle {
+            assertEquals("加载完再剔除", listOf(track), selection.ordered())
+            assertEquals(1, selection.count)
+            rows.value = emptyList()
+        }
+        rule.runOnIdle {
+            assertEquals("加载过以后，清空照旧剔除", 0, selection.count)
+            assertTrue(selection.active)
         }
     }
 }

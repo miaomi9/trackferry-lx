@@ -63,8 +63,13 @@ internal fun rememberTrackSelection(key: String, tracks: List<Track>, paged: Boo
     val selection = rememberSaveable(key, saver = selectionSaver) { TrackSelection() }
     val host = LocalBatchBar.current
     val visible = LocalTabActive.current
+    // 应用被回收后重建时列表还是空的，等第一批歌到了再剔除已选
+    val loaded = remember(selection) { booleanArrayOf(false) }
     if (selection.active && visible) {
-        SideEffect { selection.update(tracks, paged) }
+        SideEffect {
+            if (tracks.isNotEmpty() || selection.total > 0) loaded[0] = true
+            if (loaded[0]) selection.update(tracks, paged)
+        }
         DisposableEffect(selection, host) {
             host?.value = selection
             onDispose { if (host?.value === selection) host.value = null }

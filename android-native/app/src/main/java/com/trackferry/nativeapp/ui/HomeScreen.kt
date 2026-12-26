@@ -2208,7 +2208,7 @@ private fun DeckFootIconButton(
 /**
  * 底栏热评开关按钮（对齐 `comments.css:39 .foot-talk.on`）：
  * - 有热评且开启时图标激活高亮 + 轻柔圆形底；
- * - 单击切换热评气泡显示/隐藏，有热评时长按打开抽屉，读取失败时点击重试。
+ * - 单击切换热评气泡显示/隐藏，长按总能打开抽屉，读取失败时点击重试。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -2239,16 +2239,16 @@ private fun DeckFootCommentButton(
             .alpha(if (ready || failed) 1f else 0.45f)
             .semantics { contentDescription = label }
             .combinedClickable(
-                enabled = !loading,
                 role = Role.Button,
                 onClick = {
                     when {
+                        loading -> Unit
                         ready -> onToggleBubbles()
                         failed -> onRetry()
                         else -> onEmpty(label)
                     }
                 },
-                onLongClick = if (ready) onOpenComments else null,
+                onLongClick = onOpenComments,
             ),
         contentAlignment = Alignment.Center,
     ) {

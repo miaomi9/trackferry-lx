@@ -60,14 +60,19 @@ button.batch-toggle[aria-pressed='true']:hover { background-color: rgb(var(--sto
 .batch-bar-all .num { margin-left: -4px; }
 .shell:has(.batch-bar) .nowbar { visibility: hidden; }
 .shell:has(.batch-bar) .back-top { bottom: 96px; }
-.shell:has(.batch-bar) ~ .play-state { bottom: 98px; }
+body:has(.batch-bar) .play-state { bottom: 98px; }
 
 /* 写入中收起弹窗时的页脚 */
 .batch-busy { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 18px; border-top: 1px solid var(--line); }
 .batch-busy button { margin-left: auto; }
 
-@media (min-width: 761px) { .shell:has(.is-selecting) { padding-bottom: 96px; } }
+@media (min-width: 761px) {
+  .shell:has(.is-selecting) { padding-bottom: 96px; }
+  .play-state.batch-progress { bottom: 98px; }
+}
 @media (max-width: 760px) {
+  /* 本机播放没有主外壳的页脚，给操作条上方留出 12px。 */
+  .shell.listen:has(.is-selecting) .content { padding-bottom: calc(var(--dock) + 76px); }
   /* 触控仍是 44 高，底色只画中间 32 */
   button.batch-toggle.catalog-sort { padding-inline: 12px; border-block: 6px solid transparent; background-clip: padding-box; }
   .catalog-tools > button.batch-toggle.catalog-sort { padding-inline: 6px; }
@@ -83,7 +88,12 @@ button.batch-toggle[aria-pressed='true']:hover { background-color: rgb(var(--sto
   .batch-bar .btn { padding: 0 8px; }
   .batch-bar .btn-primary { padding: 0 16px; }
   .shell:has(.batch-bar) .back-top { bottom: calc(var(--dock) + 76px); }
-  .shell:has(.batch-bar) ~ .play-state { bottom: calc(max(env(safe-area-inset-bottom), 12px) + 148px); }
+  body:has(.batch-bar) .play-state { bottom: calc(max(env(safe-area-inset-bottom), 12px) + 148px); }
+}
+@media (max-width: 365px) {
+  .batch-bar { gap: 2px; padding-inline: 10px 4px; }
+  .batch-bar .batch-bar-all { min-width: 44px; padding-inline: 4px; }
+  .batch-bar .btn-primary { padding-inline: 10px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .batch-bar { animation: none; }

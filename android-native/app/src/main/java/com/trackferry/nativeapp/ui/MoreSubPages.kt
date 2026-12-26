@@ -4684,7 +4684,6 @@ fun SettingsSubPage(
     var storageTotalBytes by remember { mutableStateOf(0L) }
     var xiaomiLoginOpen by remember { mutableStateOf(false) }
     var xiaomiLoginTab by remember { mutableStateOf("qr") }
-    var xiaomiQrBytes by remember { mutableStateOf<ByteArray?>(null) }
     var xiaomiQrState by remember { mutableStateOf("") }
     var xiaomiPwUser by remember { mutableStateOf("") }
     var xiaomiPwPass by remember { mutableStateOf("") }
@@ -7083,28 +7082,11 @@ FolderSettingCard(
                             xiaomiNotice = "已更新小米账号登录（演示）"
                         } else {
                             xiaomiLoginTab = "qr"
-                            xiaomiQrBytes = null
                             xiaomiPwChallenge = ""
                             xiaomiPwCaptchaBytes = null
                             xiaomiPwCode = ""
-                            xiaomiQrState = "正在获取米家二维码…"
+                            xiaomiQrState = ""
                             xiaomiLoginOpen = true
-                            scope.launch {
-                                AdminApiHelper.requestJson(app, "POST", "/api/xiaomi/qr")
-                                    .onSuccess { qrRes ->
-                                        val qrId = qrRes.optString("id")
-                                        val pngPath = if (qrId.isNotBlank()) {
-                                            "/api/xiaomi/qr.png?id=${java.net.URLEncoder.encode(qrId, "UTF-8")}"
-                                        } else "/api/xiaomi/qr.png"
-                                        AdminApiHelper.requestBytes(app, "GET", pngPath)
-                                            .onSuccess { bytes ->
-                                                xiaomiQrBytes = bytes
-                                                xiaomiQrState = "请用米家 App 扫描二维码并确认"
-                                            }
-                                            .onFailure { xiaomiQrState = it.message ?: "二维码图片加载失败" }
-                                    }
-                                    .onFailure { xiaomiQrState = it.message ?: "启动扫码登录失败" }
-                            }
                         }
                     }
                     if (xiaomiLinked && !confirmUnlinkXiaomi) {
@@ -7131,42 +7113,15 @@ FolderSettingCard(
                     )
                 }
                 if (xiaomiLoginOpen) {
-                    LaunchedEffect(xiaomiLoginOpen, xiaomiLoginTab) {
-                        if (!xiaomiLoginOpen || xiaomiLoginTab != "qr" || !AdminApiHelper.isLive(app)) return@LaunchedEffect
-                        while (xiaomiLoginOpen && xiaomiLoginTab == "qr") {
-                            delay(1500L)
-                            AdminApiHelper.requestJson(app, "GET", "/api/xiaomi/qr").onSuccess { st ->
-                                val state = st.optString("state")
-                                when (state) {
-                                    "linked", "done", "ok", "confirmed" -> {
-                                        AdminApiHelper.requestJson(app, "GET", "/api/xiaomi").onSuccess { x ->
-                                            val acc = x.optJSONObject("account") ?: x
-                                            xiaomiLinked = acc.optBoolean("linked", true)
-                                            xiaomiUserId = acc.optString("user_id", xiaomiUserId)
-                                        }
-                                        xiaomiNotice = "小米账号已关联成功"
-                                        xiaomiLoginOpen = false
-                                    }
-                                    "expired", "failed" -> xiaomiQrState = st.optString("error").ifBlank { "二维码已失效，请重新打开" }
-                                    else -> Unit
-                                }
-                            }
+                    SubActionPill("取消") {
+                        xiaomiLoginOpen = false
+                        xiaomiPwChallenge = ""
+                        xiaomiPwPass = ""
+                        scope.launch {
+                            AdminApiHelper.requestJson(app, "DELETE", "/api/xiaomi/qr")
+                            AdminApiHelper.requestJson(app, "DELETE", "/api/xiaomi/password")
                         }
                     }
-                    SubPageGlassDialogSheet(
-                        title = "关联小米账号",
-                        subtitle = "登录凭据仅保存在你的 NAS 本机",
-                        onDismiss = {
-                            xiaomiLoginOpen = false
-                            xiaomiPwChallenge = ""
-                            if (AdminApiHelper.isLive(app)) {
-                                scope.launch {
-                                    AdminApiHelper.requestJson(app, "DELETE", "/api/xiaomi/qr")
-                                    AdminApiHelper.requestJson(app, "DELETE", "/api/xiaomi/password")
-                                }
-                            }
-                        },
-                    ) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
@@ -7177,33 +7132,11 @@ FolderSettingCard(
                                 onSelect = { xiaomiLoginTab = if (it == "米家扫码") "qr" else "password" },
                             )
                             if (xiaomiLoginTab == "qr") {
-                                val qrBmp = remember(xiaomiQrBytes) {
-                                    xiaomiQrBytes?.let { runCatching { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(DesignTokens.Layout.gutterDp))
-                                        .background(palette.elevated.copy(alpha = 0.65f))
-                                        .padding(DesignTokens.Layout.gutterDp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                                        if (qrBmp != null) {
-                                            Image(
-                                                bitmap = qrBmp.asImageBitmap(),
-                                                contentDescription = "米家登录二维码",
-                                                modifier = Modifier
-                                                    .size(DesignTokens.Layout.playerCoverDp * 2)
-                                                    .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp)),
-                                            )
-                                        }
-                                        Text(
-                                            text = xiaomiQrState.ifBlank { "请用米家 App 扫一扫" },
-                                            color = palette.ink2,
-                                            fontSize = DesignTokens.TypeSize.caption,
-                                        )
-                                    }
+                                XiaomiQr(app) { account ->
+                                    xiaomiLinked = account.optBoolean("linked", true)
+                                    xiaomiUserId = account.optString("user_id", xiaomiUserId)
+                                    xiaomiLoginOpen = false
+                                    xiaomiNotice = "小米账号已关联成功"
                                 }
                             } else {
                                 SubAddressField(label = "小米账号 / 手机号 / 邮箱", value = xiaomiPwUser, onValueChange = { xiaomiPwUser = it })
@@ -7336,7 +7269,6 @@ FolderSettingCard(
                                 }
                             }
                         }
-                    }
                 }
                 if (!xiaomiNotice.isNullOrBlank()) {
                     Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))

@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.Dialog
@@ -120,6 +121,68 @@ internal fun NeteaseLogin(app: TrackFerryApp?, close: () -> Unit, done: (JSONObj
             PwaButton(if (paste) "改用扫码" else "扫码登不上？粘贴凭据", enabled = !busy, onClick = { paste = !paste })
             Text("登录凭据只留在这台机器的 data/private", color = p.ink3, fontSize = T.caption)
             PwaButton("关闭", kind = PwaBtnKind.Quiet, onClick = close)
+        }
+    }
+}
+
+@Composable
+internal fun XiaomiQr(app: TrackFerryApp?, linked: (JSONObject) -> Unit) {
+    val p = LocalPalette.current
+    var round by remember { mutableIntStateOf(0) }
+    var backup by remember(round) { mutableStateOf(false) }
+    var session by remember(round) { mutableStateOf<JSONObject?>(null) }
+    var error by remember(round) { mutableStateOf<String?>(null) }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val id = session?.optString("id").orEmpty()
+    val state = session?.optString("state")
+    val expires = remember(session) { runCatching { java.time.Instant.parse(session?.optString("expires_at")).toEpochMilli() }.getOrNull() }
+    val remaining = expires?.let { ((it - now) / 1000).coerceAtLeast(0) }
+    val expired = state == "expired" || state == "pending" && remaining == 0L
+    LaunchedEffect(round) {
+        val path = "/api/xiaomi/qr"
+        playbackResult {
+            val pending = if (round == 0) AdminApiHelper.requestJson(app, "GET", path).getOrNull() else null
+            session = pending?.takeIf { it.optString("state") == "pending" && runCatching {
+                java.time.Instant.parse(it.optString("expires_at")).toEpochMilli() > System.currentTimeMillis() + 5000
+            }.getOrDefault(false) } ?: AdminApiHelper.requestJson(app, "POST", path).getOrThrow()
+        }.onFailure { error = it.message ?: "启动扫码登录失败" }
+    }
+    LaunchedEffect(id, expired, state) {
+        if (id.isBlank() || expired || state == "failed") return@LaunchedEffect
+        if (state == "linked") {
+            AdminApiHelper.requestJson(app, "GET", "/api/xiaomi").onSuccess { linked(it.optJSONObject("account") ?: it) }
+                .onFailure { error = it.message }
+            return@LaunchedEffect
+        }
+        while (true) {
+            delay(1500)
+            AdminApiHelper.requestJson(app, "GET", "/api/xiaomi/qr").onSuccess {
+                session = if (it.optString("id") == id) it else JSONObject().put("state", "expired")
+            }.onFailure { if ((it as? com.trackferry.nativeapp.network.AdminApiException)?.statusCode == 404) session = JSONObject().put("state", "expired") }
+        }
+    }
+    LaunchedEffect(id, expired, state) { while (id.isNotBlank() && !expired && state == "pending") { now = System.currentTimeMillis(); delay(1000) } }
+    val bitmap by produceState<android.graphics.Bitmap?>(null, id, backup) {
+        value = null
+        if (id.isBlank()) return@produceState
+        val path = "/api/xiaomi/qr.png?id=" + java.net.URLEncoder.encode(id, "UTF-8") + if (backup) "&backup=1" else ""
+        value = AdminApiHelper.requestBytes(app, "GET", path).getOrNull()?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+        if (value == null) { if (!backup) backup = true else error = "二维码图片加载失败" }
+    }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(L.spaceLgDp)) {
+        when {
+            expired -> Text("二维码已过期", color = p.bad)
+            state == "failed" -> Text(session?.optString("error").orEmpty().ifBlank { "扫码成功，但没能完成关联" }, color = p.bad)
+            state == "confirming" -> Text("已确认登录，正在换取音箱权限并读取音箱列表…", color = p.ink)
+            error != null -> Text(error.orEmpty(), color = p.bad)
+            bitmap == null -> PlaybackSpinner()
+            else -> androidx.compose.foundation.Image(bitmap!!.asImageBitmap(), "小米登录二维码", Modifier.size(L.playerCoverDp * 2))
+        }
+        Text("1. 用手机打开米家 App，点首页右上角的＋ → 扫一扫。\n2. 扫描二维码，在手机上点确认登录。\n3. 请用绑定了小爱音箱的那个小米账号，账号不对会找不到音箱。", color = p.ink2, fontSize = T.caption)
+        if (!expired && remaining != null && state == "pending") Text("二维码 $remaining 秒后过期", color = p.ink2)
+        Row {
+            if (state != "confirming") PwaButton(if (expired) "刷新二维码" else "换一张", small = true, onClick = { round++ })
+            if (id.isNotBlank() && !expired && !backup) PwaButton("换用备用码", small = true, onClick = { backup = true })
         }
     }
 }

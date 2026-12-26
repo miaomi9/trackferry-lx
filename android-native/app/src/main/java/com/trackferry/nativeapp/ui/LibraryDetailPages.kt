@@ -15,7 +15,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import com.trackferry.nativeapp.model.PlaybackNotice
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -2107,15 +2106,17 @@ internal fun PlaylistDetailScreen(
     val isLive = AdminApiHelper.rememberIsLive(app)
     val tabActive = LocalTabActive.current
     var editingMode by remember(listGuid, tabActive, session) { mutableStateOf<PlaylistEdit?>(null) }
-    val writeScope = androidx.compose.runtime.key(listGuid, tabActive, session) { rememberCoroutineScope() }
-    var removing by remember(listGuid, tabActive, session) { mutableStateOf(false) }
-    var notice by remember(listGuid, tabActive, session) { mutableStateOf<PlaybackNotice?>(null) }
+    val pageScope = androidx.compose.runtime.key(listGuid, tabActive, session) { rememberCoroutineScope() }
+    var removing by remember(listGuid, session) { mutableStateOf(false) }
+    val reads = remember(listGuid, session) { LatestWriteGate() }
 
     suspend fun refreshPlaylist() {
         val readRevision = rules.revision
         if (!isLive || app == null || session == null) return
+        val turn = reads.begin()
         val encId = URLEncoder.encode(listGuid, "UTF-8").replace("+", "%20")
         playbackResult { session.request("GET", "/api/library/playlists/$encId") }.onSuccess { root ->
+            if (!reads.isCurrent(turn)) return@onSuccess
             about = ListAbout.from(root)
             val listName = root.optJSONObject("list")?.optString("name").orEmpty().ifBlank { root.optString("name") }
             listName.takeIf { it.isNotBlank() }?.let { displayName = it }
@@ -2147,6 +2148,7 @@ internal fun PlaylistDetailScreen(
                 }
                 Triple(parsed, byTrack, byTrack.values.count { it.why.isNotBlank() })
             }
+            if (!reads.isCurrent(turn) || !session.current()) return@onSuccess
             if (parsedTracks.isNotEmpty() || root.optInt("total", -1) == 0 || root.has("entries")) {
                 remoteTracks = parsedTracks
                 entryRows = rows
@@ -2173,23 +2175,13 @@ internal fun PlaylistDetailScreen(
         if (removing || !canManage || app == null || session == null || !session.current()) return
         removing = true
         val name = displayName
-        notice = PlaybackNotice("正在从「$name」里移除", failed = false)
-        writeScope.launch {
+        app.writeScope.launch {
             try {
-                playbackResult {
-                    if (app.serverConfig.value.isSandboxMode) {
-                        app.repository.removeTrackFromPlaylist(playlist.id, track.id)
-                        true
-                    } else app.networkRepository.removePlaylistEntry(session, listGuid, ref, track.id)
-                }.onSuccess { changed ->
-                    if (!session.current()) return@launch
+                val changed = removeSong(app, session, listGuid, name, track, ref) ?: return@launch
+                reads.begin()
+                pageScope.launch {
                     if (changed) remoteTracks = remoteTracks?.filterNot { it === track }
-                    removing = false
-                    notice = PlaybackNotice(if (changed) "已从「$name」里移除《${track.title}》"
-                        else "「$name」已有变化，《${track.title}》没有移除，正在重新读取", failed = !changed)
-                    writeScope.launch { refreshPlaylist() }
-                }.onFailure {
-                    if (session.current()) notice = PlaybackNotice(it.message ?: "移除失败", true)
+                    refreshPlaylist()
                 }
             } finally { removing = false }
         }
@@ -2457,18 +2449,18 @@ internal fun PlaylistDetailScreen(
             }
         }
 
-        notice?.let { shown ->
-            BottomNotice(shown, pending = removing, onDismiss = { if (notice === shown) notice = null },
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomClearance))
-        }
         editingMode?.takeIf { if (it == PlaylistEdit.Managers) allowManagers else canManage }?.let { mode ->
             androidx.compose.runtime.key(session, listGuid, mode) {
                 PlaylistEditDialog(mode, playlist.copy(name = displayName), managerIds.orEmpty(), onClose = { editingMode = null }) { name, picked ->
                     when (mode) {
-                        PlaylistEdit.Delete -> onDeletePlaylist()
+                        PlaylistEdit.Delete -> {
+                            onDeletePlaylist()
+                            reads.begin()
+                        }
                         PlaylistEdit.Rename -> {
                             onRenamePlaylist(name)
-                            displayName = app?.networkRepository?.library?.value?.playlists?.find { it.id == playlist.id }?.name ?: name
+                            reads.begin()
+                            if (session?.current() != false) displayName = app?.networkRepository?.library?.value?.playlists?.find { it.id == playlist.id }?.name ?: name
                         }
                         PlaylistEdit.Managers -> {
                             check(session != null && app != null && app.currentMe.value.let { it.isAdmin && !it.isLocalPlayer }) { "账号已变化，请重新打开" }
@@ -2476,7 +2468,7 @@ internal fun PlaylistDetailScreen(
                             val response = session.request("PUT", "/api/lists/$id/managers", JSONObject().put("user_ids", org.json.JSONArray(picked)))
                             managerIds = playlistManagerIds(response) ?: error("服务器未确认歌单管理者")
                             managerLabel = ClientApiService.managersLabelOf(response)
-                            writeScope.launch { refreshPlaylist(); if (session.current()) app.networkRepository.refreshPlaylists() }
+                            pageScope.launch { refreshPlaylist(); if (session.current()) app.networkRepository.refreshPlaylists() }
                         }
                     }
                 }

@@ -189,10 +189,11 @@ fun LibraryScreen(
     val actions = LocalTrackFerryActions.current
     val history = rememberSaveable(saver = LibraryHistory.saver) { LibraryHistory() }
     val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    val libraryActive by androidx.compose.runtime.rememberUpdatedState(LocalTabActive.current)
     val current = history.current
     val route = current.route
     fun back() {
-        if (history.current.key == current.key) history.back(pages::removeState)?.let(onReturnToTab)
+        if (history.current.key == current.key) history.back(pages::removeState)?.takeIf { libraryActive }?.let(onReturnToTab)
     }
     val tracksById = remember(library.tracks) { library.tracks.associateBy { it.id } }
     val application = LocalContext.current.applicationContext as? TrackFerryApp

@@ -11,6 +11,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performScrollTo
+import kotlinx.coroutines.launch
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.sun.net.httpserver.HttpServer
@@ -57,7 +60,8 @@ class ListWritesUiTest {
             val path = ex.requestURI.path.removePrefix("/away").removePrefix("/other")
             val sent = ex.requestBody.bufferedReader().readText()
             var code = 200
-            val held = path == "/api/client/v1/favorites" || path == "/api/lists" || path.startsWith("/api/lists/playlist-writes")
+            val editing = path == "/api/lists/local~1" || path == "/api/lists/local~1/items"
+            val held = editing || path == "/api/client/v1/favorites" || path == "/api/lists" || path.startsWith("/api/lists/playlist-writes")
             if (held) {
                 writes += "$path $sent"
                 release.await(20, TimeUnit.SECONDS)
@@ -68,6 +72,9 @@ class ListWritesUiTest {
                 path == "/api/client/v1/favorites" -> """{"favorite":true,"targets":[{"id":"local","status":"changed"}]}"""
                 path == "/api/library/playlists" -> """{"sources":[{"id":"local","name":"TrackFerry 本地","can_create":true}],"playlists":[{"guid":"local~1","name":"测试歌单","local":true}]}"""
                 path == "/api/lists" -> """{"guid":"local~2","name":"新歌单","local":true}"""
+                editing && failing -> { code = 500; """{"message":"歌单拒绝写入"}""" }
+                editing && path.endsWith("/items") -> """{"changed":true}"""
+                editing -> """{"name":"改过的歌单"}"""
                 held -> {
                     val id = JSONObject(sent).getJSONArray("ids").getString(0)
                     if (failing) """{"targets":[{"id":"$id","name":"测试歌单","status":"failed","message":"写不进去"}]}"""
@@ -213,6 +220,58 @@ class ListWritesUiTest {
         val failure = runCatching { savePlaylistArchive(resolver, uri) { broken } }.exceptionOrNull()
         assertTrue(failure?.message.orEmpty().contains("空间不足"))
         assertEquals(1, deleted.size)
+    }
+
+    private fun editThenLeave(mode: PlaylistEdit) {
+        val playlist = SandboxRepository().library.value.playlists.first().copy(id = "local~1", name = "测试歌单")
+        var shown by mutableStateOf(true)
+        var completed = false
+        show {
+            if (shown) PlaylistEditDialog(mode, playlist, emptySet(), onClose = { fail("不能关掉后来打开的页面") }) { name, _ ->
+                if (mode == PlaylistEdit.Delete) app.networkRepository.deletePlaylist(playlist.id)
+                else app.networkRepository.renamePlaylist(playlist.id, name)
+                completed = true
+            }
+        }
+        if (mode == PlaylistEdit.Rename) rule.onNode(hasSetTextAction()).performTextReplacement("改过的歌单")
+        rule.onNodeWithText(mode.confirm).performScrollTo().performClick()
+        until { writes.size == 1 }
+        rule.runOnIdle { shown = false }
+        rule.waitForIdle()
+        release.countDown()
+        until { "测试歌单" in notice() }
+        assertEquals(!failing, completed)
+        assertEquals(failing, app.playbackStore.state.value.notice?.failed)
+    }
+
+    @Test fun renameFinishesAfterLeavingAndReportsTheNewName() {
+        editThenLeave(PlaylistEdit.Rename)
+        assertTrue("改过的歌单" in notice())
+        assertTrue("改过的歌单" in writes.single())
+    }
+
+    @Test fun deleteFailureSurvivesLeavingThePage() {
+        failing = true
+        editThenLeave(PlaylistEdit.Delete)
+        assertTrue("歌单拒绝写入" in notice())
+    }
+
+    @Test fun removeSongSurvivesLeavingAndUsesThePressedReference() {
+        val track = song("1")
+        var shown by mutableStateOf(true)
+        show { session ->
+            if (shown) PwaButton("移除", onClick = {
+                app.writeScope.launch { removeSong(app, session, "local~1", "测试歌单", track, "second") }
+            })
+        }
+        rule.onNodeWithText("移除").performClick()
+        until { writes.size == 1 }
+        rule.runOnIdle { shown = false }
+        rule.waitForIdle()
+        release.countDown()
+        until { "测试歌单" in notice() && track.title in notice() }
+        assertEquals(false, app.playbackStore.state.value.notice?.failed)
+        assertTrue("second" in writes.single())
     }
 
     @Test fun newPlaylistFollowsTheSourceFilter() {

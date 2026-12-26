@@ -3528,6 +3528,8 @@ private class SettingsExtraUiState {
     var feiniuExpired by mutableStateOf(false)
     var xiaomiRelink by mutableStateOf(false)
     var xiaomiSync by mutableStateOf("")
+    var address by mutableStateOf<JSONObject?>(null)
+    var clock by mutableStateOf<JSONObject?>(null)
     var addressKnown by mutableStateOf(false)
     var listsKnown by mutableStateOf(false)
     var listsBusy by mutableStateOf("") // "" | "home" | "copy"
@@ -4342,6 +4344,7 @@ fun SettingsSubPage(
         else AdminApiHelper.requestJson(app, "PUT", path, body)
 
     suspend fun readListening() = extraUi.listeningWrites.load({ AdminApiHelper.requestJson(app, "GET", "/api/listening") }) { obj ->
+        extraUi.clock = obj.optJSONObject("clock")
         listenOn = obj.optBoolean("listen", listenOn)
         obj.optLong("interval_ms", 0L).takeIf { it > 0L }?.let { listenIntervalSec = formatSecLabel(it) }
         listenIdleOn = obj.optBoolean("idle", listenIdleOn)
@@ -5346,6 +5349,7 @@ fun SettingsSubPage(
                 AdminApiHelper.requestJson(app, "GET", "/api/public-url").onSuccess { obj ->
                     val u = resolveJsonUrlParts(obj, "url", "url_parts")
                     streamUrlFrom = obj.optString("from")
+                    extraUi.address = obj
                     extraUi.addressKnown = true
                     if (u.isNotBlank()) {
                         savedStreamUrl = u
@@ -7429,7 +7433,7 @@ FolderSettingCard(
                         }
                     }
                     if (streamUrlFrom == "page") {
-                        SubActionPill("恢复默认") {
+                        SubActionPill("恢复成安装时的地址", enabled = !streamUrlTesting) {
                             scope.launch {
                                 AdminApiHelper.requestJson(app, "PUT", "/api/public-url", JSONObject().put("empty", true))
                                     .onSuccess { res ->
@@ -7443,6 +7447,13 @@ FolderSettingCard(
                             }
                         }
                     }
+                }
+                val current = app?.activeBaseUrl().orEmpty().trimEnd('/')
+                val lan = extraUi.address?.optJSONArray("lan_urls")
+                val candidates = listOf(current) + List(lan?.length() ?: 0) { lan!!.optString(it) }
+                candidates.distinct().filter { it.isNotBlank() && it != savedStreamUrl && it != draftStreamUrl && relayAddressLabel(it) == null }.forEach { url ->
+                    PwaButton((if (url == current) "填入当前访问地址" else "填入本机局域网地址") + " ${url.substringAfter("://")}",
+                        small = true, enabled = !streamUrlTesting, onClick = { draftStreamUrl = url; streamUrlResult = null })
                 }
                 if (isLocalDraft && streamUrlResult == null) {
                     Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
@@ -7607,7 +7618,11 @@ FolderSettingCard(
                         subtitle = "这段时间完全不读，说话点歌没反应，网页送歌照常",
                         checked = listenSleepOn,
                         onCheckedChange = {
-                            saveListening(currentListening().copy(sleepOn = it))
+                            val offset = extraUi.clock?.takeIf { c -> c.has("offset_min") }?.optInt("offset_min")
+                            val shift = nasShift(offset)
+                            saveListening(if (it && shift != 0 && listenSleepFrom == "01:00" && listenSleepTo == "07:00")
+                                currentListening().copy(sleepOn = true, sleepFrom = clockText(60 - shift), sleepTo = clockText(420 - shift))
+                                else currentListening().copy(sleepOn = it))
                         },
                     )
                     if (listenSleepOn) {
@@ -7615,61 +7630,23 @@ FolderSettingCard(
                         Text("从几点到几点", color = palette.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
                         Text("结束早于开始时跨过零点，例如 23:00 到 07:00", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
                         Spacer(Modifier.height(6.dp))
-                        val hhmmRe = remember { Regex("^([01]\\d|2[0-3]):[0-5]\\d$") }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                        ) {
-                            Box(modifier = Modifier.weight(1f)) {
-                                SubAddressField(
-                                    label = "开始",
-                                    value = listenSleepFrom,
-                                    onValueChange = { v ->
-                                        val prev = currentListening()
-                                        val next = prev.copy(sleepFrom = v.take(5))
-                                        applyListening(next)
-                                        if (!hhmmRe.matches(next.sleepFrom)) {
-                                            listenSleepError = "请按 HH:MM 填写（例如 01:00）"
-                                        } else if (next.sleepFrom == next.sleepTo) {
-                                            listenSleepError = "开始与结束时间不能相同"
-                                        } else {
-                                            listenSleepError = null
-                                            saveListening(next)
-                                        }
-                                    },
-                                )
-                            }
-                            Text("到", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption, modifier = Modifier.padding(top = 14.dp))
-                            Box(modifier = Modifier.weight(1f)) {
-                                SubAddressField(
-                                    label = "结束",
-                                    value = listenSleepTo,
-                                    onValueChange = { v ->
-                                        val prev = currentListening()
-                                        val next = prev.copy(sleepTo = v.take(5))
-                                        applyListening(next)
-                                        if (!hhmmRe.matches(next.sleepTo)) {
-                                            listenSleepError = "请按 HH:MM 填写（例如 07:00）"
-                                        } else if (next.sleepFrom == next.sleepTo) {
-                                            listenSleepError = "开始与结束时间不能相同"
-                                        } else {
-                                            listenSleepError = null
-                                            saveListening(next)
-                                        }
-                                    },
-                                )
-                            }
+                        val clock = extraUi.clock
+                        val offset = clock?.takeIf { it.has("offset_min") }?.optInt("offset_min")
+                        val shift = nasShift(offset)
+                        fun update(from: String, to: String) {
+                            listenSleepError = if (from == to) "开始与结束时间不能相同" else null
+                            if (from != to) saveListening(currentListening().copy(sleepFrom = from, sleepTo = to))
                         }
-                        if (!listenSleepError.isNullOrBlank()) {
-                            Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                            Text(listenSleepError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            MinutePicker(clockText(clockMinutes(listenSleepFrom) + shift)) { update(clockText(clockMinutes(it) - shift), listenSleepTo) }
+                            Text("到", color = palette.ink2)
+                            MinutePicker(clockText(clockMinutes(listenSleepTo) + shift)) { update(listenSleepFrom, clockText(clockMinutes(it) - shift)) }
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "按你这台设备的时间填。NAS 和你这里同一个时区。",
-                            color = palette.ink3,
-                            fontSize = 11.5.sp,
-                        )
+                        SettingRowError(listenSleepError)
+                        if (offset != null) Text(if (shift == 0) "按你这台设备的时间填。NAS 和你这里同一个时区。"
+                            else "上面是你这台设备的时间。NAS 和你不在一个时区，会自己换算，实际在它的 $listenSleepFrom 到 $listenSleepTo 不读。" +
+                                if (offset == 0) "NAS 用的是 UTC，多半是容器没设时区。" else "",
+                            color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
                     }
                 }
                 if (!extraUi.listenError.isNullOrBlank()) {

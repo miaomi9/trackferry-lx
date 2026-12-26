@@ -582,7 +582,7 @@ fun TrackFerryRoot(
                             .nestedScroll(dockScrollConnection),
                     ) {
                         if (mountedTabs[RootTab.Home] == true) {
-                            KeepAliveTabSlot(active = activeTab == RootTab.Home, foreground = isForeground, animateInitialMount = false) {
+                            KeepAliveTabSlot(active = activeTab == RootTab.Home, animateInitialMount = false) {
                                 val homeSpectrum by app.playbackStore.spectrum.collectAsState()
                                 val measuredDockClearance = if (dockHeightPx > 0) {
                                     with(densityLocal) { dockHeightPx.toDp() } + navBarBottom() + DesignTokens.Layout.dockBottomMarginDp
@@ -716,7 +716,7 @@ fun TrackFerryRoot(
                         }
 
                         if (mountedTabs[RootTab.Library] == true) {
-                            KeepAliveTabSlot(active = activeTab == RootTab.Library, foreground = isForeground, constrainWidth = true) {
+                            KeepAliveTabSlot(active = activeTab == RootTab.Library, constrainWidth = true) {
                                 LibraryScreen(
                                     library = library,
                                     currentTrackId = currentTrack?.id,
@@ -743,7 +743,7 @@ fun TrackFerryRoot(
                         }
 
                         if (mountedTabs[RootTab.Charts] == true) {
-                            KeepAliveTabSlot(active = activeTab == RootTab.Charts, foreground = isForeground, constrainWidth = true) {
+                            KeepAliveTabSlot(active = activeTab == RootTab.Charts, constrainWidth = true) {
                                 ChartsScreen(
                                     currentTrackId = currentTrack?.id,
                                     boardsProvider = { platform -> app.repository.getCharts(platform) },
@@ -764,7 +764,7 @@ fun TrackFerryRoot(
                         }
 
                         if (mountedTabs[RootTab.Search] == true) {
-                            KeepAliveTabSlot(active = activeTab == RootTab.Search, foreground = isForeground, constrainWidth = true) {
+                            KeepAliveTabSlot(active = activeTab == RootTab.Search, constrainWidth = true) {
                                 SearchScreen(
                                     library = library,
                                     currentTrackId = currentTrack?.id,
@@ -810,7 +810,7 @@ fun TrackFerryRoot(
                         }
 
                         if (mountedTabs[RootTab.More] == true) {
-                            KeepAliveTabSlot(active = activeTab == RootTab.More, foreground = isForeground, constrainWidth = true) {
+                            KeepAliveTabSlot(active = activeTab == RootTab.More, constrainWidth = true) {
                                 MoreScreen(
                                     themePreset = themePreset,
                                     themeMode = themeMode,
@@ -2234,7 +2234,6 @@ private fun MiniNowBar(
 @Composable
 internal fun KeepAliveTabSlot(
     active: Boolean,
-    foreground: Boolean = true,
     constrainWidth: Boolean = false,
     animateInitialMount: Boolean = true,
     content: @Composable () -> Unit,
@@ -2256,7 +2255,7 @@ internal fun KeepAliveTabSlot(
         }
     }
 
-    CompositionLocalProvider(LocalTabActive provides (active && foreground)) {
+    CompositionLocalProvider(LocalTabActive provides active) {
         Box(
             contentAlignment = if (constrainWidth) Alignment.TopCenter else Alignment.TopStart,
             modifier = Modifier

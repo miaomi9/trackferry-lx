@@ -1928,9 +1928,10 @@ private fun MvWideDeck(
     val playBtnWidth = if (compactMain) DesignTokens.Layout.flowSpeakerDp else DesignTokens.Layout.announceRowDp
     val tenBtnWidth = if (compactMain) DesignTokens.Layout.chipHeightDp else DesignTokens.Layout.trackCoverSizeDp
     val rightStartPad = if (narrowWide) DesignTokens.Layout.spaceMdDp else DesignTokens.Layout.spaceXlDp
-    val availWidthDp = (screenWidthDp - startPad.value - endPad.value).coerceAtLeast(0f)
+    val availWidthDp = (minOf(screenWidthDp, maxWideBar.value) - startPad.value - endPad.value).coerceAtLeast(0f)
     val slots = resolveWideDeckSlots(
         availWidthDp = availWidthDp,
+        equalSides = !narrowWide,
         on = on,
         playBtnDp = playBtnWidth.value,
         tenBtnDp = tenBtnWidth.value,
@@ -2150,6 +2151,7 @@ internal data class WideDeckSlots(
 /** 横屏底栏空间不够时按优先级裁剪：始终保留播放键和最右侧退出/全屏键。 */
 internal fun resolveWideDeckSlots(
     availWidthDp: Float,
+    equalSides: Boolean,
     on: Boolean,
     playBtnDp: Float,
     tenBtnDp: Float,
@@ -2177,11 +2179,17 @@ internal fun resolveWideDeckSlots(
         return true
     }
     val showTen = take((tenBtnDp + mainGapDp) * 2f)
+    // 左右都有 weight(1f) 时，中间播放区之外的空间只能分到一半。
+    // 等分连退出键都放不下时，和极窄横屏一样让出左侧。
+    val reserved = actBtnDp + rightGapDp
+    val side = (left + reserved) / 2f
+    val split = equalSides && side >= maxOf(88f, reserved)
+    if (split) left = side - reserved
     val showFit = take(actBtnDp, wantFit)
     val showPip = take(actBtnDp, wantPip)
     val showSwap = take(actBtnDp, wantSwap)
     val showComments = take(actBtnDp)
-    val showMeta = left >= 88f
+    val showMeta = if (equalSides) split else left >= 88f
     return WideDeckSlots(
         showMeta = showMeta,
         showTen = showTen,

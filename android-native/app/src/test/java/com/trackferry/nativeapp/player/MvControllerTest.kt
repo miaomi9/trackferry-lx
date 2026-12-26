@@ -673,6 +673,7 @@ class MvControllerTest {
 
     @Test
     fun folderScanRefreshesMvListAfterCompletionWithoutUiAndCancelsOnAccountReset() = runTest {
+        host.canAdmin = true
         val mv = controller()
         host.lists += Result.success(MvList("\"r1\"", emptySet(), rev = "r1"))
         host.lists += Result.success(MvList("\"r2\"", setOf(11L), rev = "r2"))
@@ -725,5 +726,82 @@ class MvControllerTest {
         runCurrent()
         assertEquals(0, afterResetPolls)
         assertEquals(null, mv.folderScanPayload.value)
+    }
+
+    private fun folders(label: String, scanning: Boolean = false) = MvController.MvFolderSnapshot(scanning, 0, label)
+
+    @Test fun savingOutlivesPickerAndRejectsLateGetAndPreviousScan() = runTest {
+        host.canAdmin = true
+        val mv = controller()
+        val old = CompletableDeferred<Unit>()
+        val put = CompletableDeferred<Unit>()
+        mv.trackFolderScan(folders("cached", true), waitsMs = longArrayOf(10L)) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { old.await() }
+            folders("old scan")
+        }
+        advanceTimeBy(11)
+        launch { assertFalse(mv.readFolders { old.await(); folders("old get") }) }
+        runCurrent()
+        var saves = 0
+        val picker = launch {
+            mv.saveFolders({ saves++; put.await(); folders("new", true) }) { folders("complete") }
+        }
+        runCurrent()
+        picker.cancel()
+        runCurrent()
+        assertTrue(runCatching { mv.saveFolders({ saves++; folders("duplicate") }) { folders("bad") } }.isFailure)
+        assertEquals(1, saves)
+        put.complete(Unit)
+        runCurrent()
+        old.complete(Unit)
+        runCurrent()
+        assertEquals("new", mv.folderScanPayload.value)
+        advanceTimeBy(1001)
+        assertEquals("complete", mv.folderScanPayload.value)
+    }
+
+    @Test fun scanPausesWhileInvisibleAndRetriesThroughFinalRefresh() = runTest {
+        host.canAdmin = true
+        val mv = controller()
+        var polls = 0
+        mv.trackFolderScan(folders("start", true), waitsMs = longArrayOf(100L)) {
+            if (++polls == 1) throw java.io.IOException("offline")
+            folders("done")
+        }
+        runCurrent()
+        mv.setVisible(false)
+        advanceTimeBy(1000)
+        assertEquals(0, polls)
+        mv.setVisible(true)
+        runCurrent()
+        assertEquals(1, polls)
+        advanceTimeBy(101)
+        assertEquals("done", mv.folderScanPayload.value)
+        assertEquals(1, host.etags.size)
+        assertNull(mv.folderScanError.value)
+    }
+
+    @Test fun scanStopsAfterRepeatedFailureOrLossOfPermission() = runTest {
+        host.canAdmin = true
+        val mv = controller()
+        var polls = 0
+        fun start() = mv.trackFolderScan(folders("start", true), waitsMs = longArrayOf(10L)) {
+            polls++
+            throw java.io.IOException("offline")
+        }
+        start()
+        advanceTimeBy(1000)
+        assertEquals(3, polls)
+        assertEquals("offline", mv.folderScanError.value)
+        start()
+        host.canAdmin = false
+        advanceTimeBy(1000)
+        assertEquals(3, polls)
+        assertNull(mv.folderScanPayload.value)
+        host.canAdmin = true
+        mv.setVisible(false)
+        mv.setVisible(true)
+        advanceTimeBy(1000)
+        assertEquals(3, polls)
     }
 }

@@ -164,6 +164,9 @@ import com.trackferry.nativeapp.model.RouteStatus
 import com.trackferry.nativeapp.model.SandboxSimulationState
 import com.trackferry.nativeapp.model.ServerConfig
 import com.trackferry.nativeapp.stage.CoverArtwork
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -323,6 +326,15 @@ internal fun SpeakerBodyIcon(
     }
 }
 
+@Composable
+internal fun CastPolling(enabled: Boolean, app: TrackFerryApp?, scanning: Boolean, poll: suspend () -> Unit) {
+    val owner = LocalLifecycleOwner.current
+    val active = LocalTabActive.current
+    LaunchedEffect(owner, app, enabled, active, scanning) {
+        if (enabled && active) owner.repeatOnLifecycle(Lifecycle.State.STARTED) { poll() }
+    }
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // 2. 电视和投放子页 (TVSubPage —— 1:1 复刻 TVDevices.tsx + CastDevices.tsx)
 // ═════════════════════════════════════════════════════════════════════════════
@@ -407,6 +419,7 @@ fun TVSubPage(onBack: () -> Unit) {
     var castRead by remember { mutableStateOf(!isLive) }
     var castHint by remember { mutableStateOf("") }
     var castError by remember { mutableStateOf<String?>(null) }
+    var pollError by remember { mutableStateOf<String?>(null) }
     var castBusy by remember { mutableStateOf<String?>(null) }
     val castSettingsIntent = remember(ctx) { android.content.Intent(android.provider.Settings.ACTION_CAST_SETTINGS) }
     val hasSystemCast = remember(castSettingsIntent) {
@@ -423,7 +436,6 @@ fun TVSubPage(onBack: () -> Unit) {
     }
 
     fun applyCastDevicesJson(root: JSONObject) {
-        castError = null
         castHint = if (root.isNull("error")) "" else root.optString("error")
         scanning = root.optBoolean("scanning", false)
         castPollBackoff = false
@@ -461,18 +473,18 @@ fun TVSubPage(onBack: () -> Unit) {
         tvsRead = true
     }
     // 正在找时很快再看一次，平时隔一会儿看设备上没上线，同网页 CastDevices.tsx
-    val castPageActive = LocalTabActive.current
-    LaunchedEffect(app, isLive, castPageActive, scanning) {
+    CastPolling(isLive && castAvailable, app, scanning) {
         if (castPollBackoff) delay(8_000L)
-        while (isLive && castPageActive && castAvailable) {
+        while (castAvailable) {
             AdminApiHelper.requestJson(app, "GET", "/api/cast")
                 .onSuccess {
+                    pollError = null
                     castPollBackoff = false
                     if (castBusy == null) applyCastDevicesJson(it)
                 }
                 .onFailure { err ->
                     if ((err as? AdminApiException)?.statusCode == 404) castAvailable = false else {
-                        castError = err.message
+                        pollError = err.message
                         castPollBackoff = true
                         scanning = false
                     }
@@ -839,7 +851,7 @@ fun TVSubPage(onBack: () -> Unit) {
                         Text(localCastNote.orEmpty(), color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
                     }
                 }
-                if (!castError.isNullOrBlank()) Text(castError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
+                (castError ?: pollError)?.let { Text(it, color = palette.bad, fontSize = DesignTokens.TypeSize.caption) }
             }
         }
         }
@@ -3418,6 +3430,25 @@ private data class SubsonicServerItem(
     val down: Boolean = false,
 )
 
+/** 与网页一样，同一项保存成功才更新选中值。 */
+internal class QualityWrites {
+    private val pending = mutableSetOf<String>()
+    var error by mutableStateOf<String?>(null)
+        private set
+
+    suspend fun save(key: String, request: suspend () -> Result<JSONObject>, apply: () -> Unit) {
+        if (!pending.add(key)) return
+        try {
+            request().onSuccess {
+                apply()
+                error = null
+            }.onFailure { error = it.message?.takeIf(String::isNotBlank) ?: "音质设置没有保存，请重试" }
+        } finally {
+            pending.remove(key)
+        }
+    }
+}
+
 private class SettingsExtraUiState {
     var folderForgetMsg by mutableStateOf<String?>(null)
     var folderNoticeIsError by mutableStateOf(false)
@@ -3878,6 +3909,7 @@ fun SettingsSubPage(
     var feiniuTracks by remember(libraryScope, liveMode) { mutableIntStateOf(cached?.feiniuTracks ?: defaultTrackCount) }
     var folderWhy by remember(libraryScope, liveMode) { mutableStateOf(cached?.folderWhy.orEmpty()) }
     val extraUi = remember { SettingsExtraUiState() }
+    val qualityWrites = remember(libraryScope, currentMe.userId, canSettings) { QualityWrites() }
     var xiaomiLinkedAt by remember(libraryScope, liveMode) { mutableStateOf(cached?.xiaomiLinkedAt.orEmpty()) }
     var xiaomiTokenNote by remember(libraryScope, liveMode) { mutableStateOf(cached?.xiaomiTokenNote.orEmpty()) }
     var xiaomiLastPoll by remember(libraryScope, liveMode) { mutableStateOf(cached?.xiaomiLastPoll.orEmpty()) }
@@ -6316,7 +6348,7 @@ FolderSettingCard(
 
             item(key = "library_folders") {
                 Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
-                    FoldersViewCard(app, extraUi.folderView, visibleLibraries, isExpanded("folders_view"), { toggleCard("folders_view") }, actionScope = scope)
+                    FoldersViewCard(app, extraUi.folderView, visibleLibraries, isExpanded("folders_view"), { toggleCard("folders_view") }, onSaveFailed = { openCard("folders_view") }, actionScope = scope)
                     MvFoldersCard(app, extraUi.mv, isExpanded("mv_folders"), { toggleCard("mv_folders") }, actionScope = scope)
                 }
             }
@@ -6350,6 +6382,13 @@ FolderSettingCard(
                 "128k" -> com.trackferry.nativeapp.model.QualityTier.Saver128
                 else -> com.trackferry.nativeapp.model.QualityTier.Original
             }
+            fun saveQuality(path: String, body: JSONObject, method: String = "PUT", apply: () -> Unit) {
+                if (!canSettings) return
+                if (!liveMode) return apply()
+                scope.launch {
+                    qualityWrites.save(path, { AdminApiHelper.requestJson(app, method, path, body) }, apply)
+                }
+            }
             val convertingSpeakers = qualitySpeakers.count { it.third }
             val localSummary = if (hasBoth) {
                 "在家 ${tierLabel(serverCfg.lanQuality)} · 在外 ${tierLabel(serverCfg.wanQuality)}"
@@ -6360,9 +6399,9 @@ FolderSettingCard(
             }
             val qualitySays = listOfNotNull(
                 localSummary,
-                if (castMp3) "投屏 MP3" else null,
-                if (convertingSpeakers > 0) "$convertingSpeakers 台音箱转 MP3" else null,
-                if (onlineQuality == "standard") "线上省流量" else null,
+                if (canSettings && castMp3) "投屏 MP3" else null,
+                if (canSettings && convertingSpeakers > 0) "$convertingSpeakers 台音箱转 MP3" else null,
+                if (canSettings && onlineQuality == "standard") "线上省流量" else null,
             ).joinToString(" · ")
 
             SettingAccordionCard(
@@ -6417,151 +6456,132 @@ FolderSettingCard(
                             },
                         )
                     }
-                    SettingThinDivider()
-                    SettingSegmentedRow(
-                        title = "投屏",
-                        subtitle = if (castMp3) "无损歌先转成 320k MP3" else "电视或投放设备放不了 FLAC 时选 MP3",
-                        options = listOf("原文件", "MP3"),
-                        selected = if (castMp3) "MP3" else "原文件",
-                        onSelect = { sel ->
-                            val next = sel == "MP3"
-                            castMp3 = next
-                            if (AdminApiHelper.isLive(app)) {
-                                scope.launch {
-                                    AdminApiHelper.requestJson(app, "PUT", "/api/library/cast", JSONObject().put("mp3", next))
-                                }
-                            }
-                        },
-                    )
-                    if (qualitySpeakers.isNotEmpty()) {
+                    if (canSettings) {
                         SettingThinDivider()
-                        qualitySpeakers.forEachIndexed { idx, (spkId, spkName, mp3On) ->
-                            SubToggleRow(
-                                title = spkName,
-                                subtitle = if (mp3On) "无损歌先转成 320k MP3" else "音箱放无损不出声时打开",
-                                checked = mp3On,
-                                onCheckedChange = { next ->
-                                    qualitySpeakers[idx] = Triple(spkId, spkName, next)
-                                    if (AdminApiHelper.isLive(app)) {
-                                        scope.launch {
-                                            AdminApiHelper.requestJson(app, "PATCH", "/api/devices/$spkId", JSONObject().put("mp3", next))
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-
-                // 块 2：在线音源（1:1 对齐 QualityCard.tsx）
-                SettingQualityTile(title = "在线音源", subtitle = "酷我、酷狗、咪咕、网易云") {
-                    SettingSegmentedRow(
-                        title = "音质",
-                        subtitle = if (onlineQuality == "high") "免费接口多是 128k，网易云会员可到 320k" else "一律 128k，起播快；音乐服务器的歌也给 MP3",
-                        options = listOf("要最高", "省流量"),
-                        selected = if (onlineQuality == "high") "要最高" else "省流量",
-                        onSelect = { sel ->
-                            val next = if (sel == "要最高") "high" else "standard"
-                            onlineQuality = next
-                            if (AdminApiHelper.isLive(app)) {
-                                scope.launch {
-                                    AdminApiHelper.requestJson(app, "PUT", "/api/sources/quality", JSONObject().put("quality", next))
-                                }
-                            }
-                        },
-                    )
-                }
-
-                Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-
-                // 块 3：音乐服务器（1:1 对齐 QualityCard.tsx）
-                SettingQualityTile(title = "音乐服务器", subtitle = "") {
-                    if (subsonicServers.isEmpty()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("还没加服务器", color = palette.ink, fontSize = DesignTokens.TypeSize.body, fontWeight = FontWeight.Medium)
-                                Text("加了之后，投屏和存到本机的格式在这里选", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
-                            }
-                            Text(
-                                text = "去添加",
-                                color = palette.stone,
-                                fontSize = DesignTokens.TypeSize.caption,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier
-                                    .clickable { openCard("servers") }
-                                    .padding(horizontal = DesignTokens.Layout.sheetHandleHeightDp, vertical = DesignTokens.Layout.dockCapsulePaddingDp),
-                            )
-                        }
-                    } else {
-                        subsonicServers.forEachIndexed { idx, srv ->
-                            if (idx > 0) SettingThinDivider()
-                            Text(srv.name, color = palette.inkBright, fontSize = DesignTokens.TypeSize.body, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
-                            SettingSegmentedRow(
-                                title = "投屏",
-                                subtitle = if (srv.castMp3) "MP3，哪台设备都认得" else "原文件，取不到时给 MP3",
-                                options = listOf("原文件", "MP3"),
-                                selected = if (srv.castMp3) "MP3" else "原文件",
-                                onSelect = { sel ->
-                                    val next = srv.copy(castMp3 = sel == "MP3")
-                                    subsonicServers[idx] = next
-                                    if (AdminApiHelper.isLive(app)) {
-                                        scope.launch {
-                                            val body = JSONObject()
-                                                .put("keep", next.keep)
-                                                .put("mp3", next.keepMp3)
-                                                .put("cast_mp3", next.castMp3)
-                                            AdminApiHelper.requestJson(app, "PUT", "/api/sources/subsonic/${srv.id}/keep", body)
-                                        }
-                                    }
-                                },
-                            )
-                            if (srv.keep) {
-                                Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
-                                SettingSegmentedRow(
-                                    title = "存到本机",
-                                    subtitle = if (srv.keepMp3) "存 MP3，哪台设备都能放" else "存原文件，放不了无损的设备另取 MP3",
-                                    options = listOf("原文件", "MP3"),
-                                    selected = if (srv.keepMp3) "MP3" else "原文件",
-                                    onSelect = { sel ->
-                                        val next = srv.copy(keepMp3 = sel == "MP3")
-                                        subsonicServers[idx] = next
-                                        if (AdminApiHelper.isLive(app)) {
-                                            scope.launch {
-                                                val body = JSONObject()
-                                                    .put("keep", next.keep)
-                                                    .put("mp3", next.keepMp3)
-                                                    .put("cast_mp3", next.castMp3)
-                                                AdminApiHelper.requestJson(app, "PUT", "/api/sources/subsonic/${srv.id}/keep", body)
-                                            }
+                        SettingSegmentedRow(
+                            title = "投屏",
+                            subtitle = if (castMp3) "无损歌先转成 320k MP3" else "电视或投放设备放不了 FLAC 时选 MP3",
+                            options = listOf("原文件", "MP3"),
+                            selected = if (castMp3) "MP3" else "原文件",
+                            onSelect = { sel ->
+                                val next = sel == "MP3"
+                                saveQuality("/api/library/cast", JSONObject().put("mp3", next)) { castMp3 = next }
+                            },
+                        )
+                        if (qualitySpeakers.isNotEmpty()) {
+                            SettingThinDivider()
+                            qualitySpeakers.forEach { (spkId, spkName, mp3On) ->
+                                SubToggleRow(
+                                    title = spkName,
+                                    subtitle = if (mp3On) "无损歌先转成 320k MP3" else "音箱放无损不出声时打开",
+                                    checked = mp3On,
+                                    onCheckedChange = { next ->
+                                        saveQuality("/api/devices/$spkId", JSONObject().put("mp3", next), "PATCH") {
+                                            val index = qualitySpeakers.indexOfFirst { it.first == spkId }
+                                            if (index >= 0) qualitySpeakers[index] = qualitySpeakers[index].copy(third = next)
                                         }
                                     },
                                 )
-                            } else {
+                            }
+                        }
+                    }
+                }
+
+                if (canSettings) {
+                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+
+                    // 块 2：在线音源（1:1 对齐 QualityCard.tsx）
+                    SettingQualityTile(title = "在线音源", subtitle = "酷我、酷狗、咪咕、网易云") {
+                        SettingSegmentedRow(
+                            title = "音质",
+                            subtitle = if (onlineQuality == "high") "免费接口多是 128k，网易云会员可到 320k" else "一律 128k，起播快；音乐服务器的歌也给 MP3",
+                            options = listOf("要最高", "省流量"),
+                            selected = if (onlineQuality == "high") "要最高" else "省流量",
+                            onSelect = { sel ->
+                                val next = if (sel == "要最高") "high" else "standard"
+                                saveQuality("/api/sources/quality", JSONObject().put("quality", next)) { onlineQuality = next }
+                            },
+                        )
+                    }
+
+                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+
+                    // 块 3：音乐服务器（1:1 对齐 QualityCard.tsx）
+                    SettingQualityTile(title = "音乐服务器", subtitle = "") {
+                        if (subsonicServers.isEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("还没加服务器", color = palette.ink, fontSize = DesignTokens.TypeSize.body, fontWeight = FontWeight.Medium)
+                                    Text("加了之后，投屏和存到本机的格式在这里选", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
+                                }
+                                Text(
+                                    text = "去添加",
+                                    color = palette.stone,
+                                    fontSize = DesignTokens.TypeSize.caption,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clickable { openCard("servers") }
+                                        .padding(horizontal = DesignTokens.Layout.sheetHandleHeightDp, vertical = DesignTokens.Layout.dockCapsulePaddingDp),
+                                )
+                            }
+                        } else {
+                            subsonicServers.forEachIndexed { idx, srv ->
+                                if (idx > 0) SettingThinDivider()
+                                Text(srv.name, color = palette.inkBright, fontSize = DesignTokens.TypeSize.body, fontWeight = FontWeight.SemiBold)
                                 Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("存到本机", color = palette.ink, fontSize = DesignTokens.TypeSize.body)
-                                        Text("没打开，听过的歌不存", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
-                                    }
-                                    Text(
-                                        text = "去打开",
-                                        color = palette.stone,
-                                        fontSize = DesignTokens.TypeSize.caption,
-                                        modifier = Modifier.clickable { openCard("servers") },
+                                SettingSegmentedRow(
+                                    title = "投屏",
+                                    subtitle = if (srv.castMp3) "MP3，哪台设备都认得" else "原文件，取不到时给 MP3",
+                                    options = listOf("原文件", "MP3"),
+                                    selected = if (srv.castMp3) "MP3" else "原文件",
+                                    onSelect = { sel ->
+                                        val next = sel == "MP3"
+                                        saveQuality("/api/sources/subsonic/${srv.id}/keep", JSONObject().put("cast_mp3", next)) {
+                                            val index = subsonicServers.indexOfFirst { it.id == srv.id }
+                                            if (index >= 0) subsonicServers[index] = subsonicServers[index].copy(castMp3 = next)
+                                        }
+                                    },
+                                )
+                                if (srv.keep) {
+                                    Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
+                                    SettingSegmentedRow(
+                                        title = "存到本机",
+                                        subtitle = if (srv.keepMp3) "存 MP3，哪台设备都能放" else "存原文件，放不了无损的设备另取 MP3",
+                                        options = listOf("原文件", "MP3"),
+                                        selected = if (srv.keepMp3) "MP3" else "原文件",
+                                        onSelect = { sel ->
+                                            val next = sel == "MP3"
+                                            saveQuality("/api/sources/subsonic/${srv.id}/keep", JSONObject().put("mp3", next)) {
+                                                val index = subsonicServers.indexOfFirst { it.id == srv.id }
+                                                if (index >= 0) subsonicServers[index] = subsonicServers[index].copy(keepMp3 = next)
+                                            }
+                                        },
                                     )
+                                } else {
+                                    Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("存到本机", color = palette.ink, fontSize = DesignTokens.TypeSize.body)
+                                            Text("没打开，听过的歌不存", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
+                                        }
+                                        Text(
+                                            text = "去打开",
+                                            color = palette.stone,
+                                            fontSize = DesignTokens.TypeSize.caption,
+                                            modifier = Modifier.clickable { openCard("servers") },
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                    qualityWrites.error?.let { Text(it, color = palette.bad, fontSize = DesignTokens.TypeSize.caption) }
                 }
 
                 Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))

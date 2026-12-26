@@ -6,6 +6,7 @@ import com.trackferry.nativeapp.data.NetworkRepository
 import com.trackferry.nativeapp.model.ArtworkPalette
 import com.trackferry.nativeapp.model.LibrarySnapshot
 import com.trackferry.nativeapp.model.Track
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -45,20 +46,8 @@ class QueueAndAllSongsTest {
 
     @Test
     fun offlineMirrorAllSongsPagesFullLibraryAndDisablesNameSort() = runBlocking {
-        val totalTracks = 230
-        val allTracks = (1..totalTracks).map { idx ->
-            Track(
-                id = "t-$idx",
-                title = "虚构歌曲 $idx",
-                artist = "虚构歌手",
-                artistId = "art-1",
-                album = "虚构专辑",
-                albumId = "alb-1",
-                durationMs = 180_000L,
-                qualityLabel = "FLAC",
-                artwork = ArtworkPalette(Color(0xFF111111), Color(0xFF222222), Color(0xFF333333)),
-            )
-        }
+        val totalTracks = 5030
+        val allTracks = tracks(totalTracks)
         // 模拟 publishMirror 只放前 60 首到内存快照，trackCount 为完整总数
         val snapshot = LibrarySnapshot(
             tracks = allTracks.take(60),
@@ -76,14 +65,14 @@ class QueueAndAllSongsTest {
         }
 
         val state = AllSongsState(pageSize = 50)
-        // 假设之前在线选了按名称排序，断网后加载应回退到最近收录，标记名称排序不可用，且能完整翻到第 5 页
+        // 假设之前在线选了按名称排序，断网后加载应回退到最近收录，标记名称排序不可用，且能完整翻到第 101 页
         state.sortBy("name")
         state.load(app = null, mirror = null, library = snapshot, live = false, fetchMirrorPage = fetcher)
 
         assertFalse(state.nameSortAvailable)
         assertEquals("added", state.sort)
         assertEquals(totalTracks, state.total)
-        assertEquals(5, state.pages)
+        assertEquals(101, state.pages)
         assertEquals(50, state.items.size)
         assertEquals("t-1", state.items.first().id)
 
@@ -94,12 +83,12 @@ class QueueAndAllSongsTest {
         assertEquals(reqBefore, state.request)
 
         // 翻到最后一页（超过 60 首预览，验证不截断、逐页游标直达）
-        state.go(5)
+        state.go(101)
         state.load(app = null, mirror = null, library = snapshot, live = false, fetchMirrorPage = fetcher)
-        assertEquals(5, state.page)
+        assertEquals(101, state.page)
         assertEquals(30, state.items.size)
-        assertEquals("t-201", state.items.first().id)
-        assertEquals("t-230", state.items.last().id)
+        assertEquals("t-5001", state.items.first().id)
+        assertEquals("t-5030", state.items.last().id)
         assertTrue(fetchCalls > 1)
     }
 
@@ -141,5 +130,110 @@ class QueueAndAllSongsTest {
         assertEquals(3, state.page)
         assertEquals(20, state.items.size)
         assertEquals("r-101", state.items.first().id)
+    }
+
+    private fun tracks(n: Int) = (1..n).map { i ->
+        Track("t-$i", if (i == n) "阿" else "张$i", "歌手", "art", "专辑", "alb", 180000L, "FLAC",
+            artwork = ArtworkPalette(Color.Red, Color.Blue, Color.Gray))
+    }
+
+    @Test fun nameSortAtLimitReadsOnlyOnIoAndReturnsOnePage() = runBlocking {
+        val source = tracks(5000)
+        val snapshot = LibrarySnapshot(tracks = source.take(60), trackCount = source.size)
+        val main = Thread.currentThread()
+        val state = AllSongsState(50)
+        state.sortBy("name")
+        var read = 0
+        state.load(null, null, snapshot, false) { _, size ->
+            assertTrue(Thread.currentThread() !== main)
+            val rows = source.subList(read, read + size)
+            read += size
+            NetworkRepository.CatalogPage(rows, if (read == source.size) null else JSONObject().put("n", read), false)
+        }
+        assertEquals(5000, read)
+        assertTrue(state.nameSortAvailable)
+        assertEquals(50, state.items.size)
+        assertEquals("阿", state.items.first().title)
+        val before = state.items
+        read = 0
+        state.load(null, null, snapshot, false) { _, size ->
+            read += size
+            NetworkRepository.CatalogPage(source.take(size), JSONObject().put("n", read), false)
+        }
+        assertEquals(5000, read)
+        assertTrue(state.error != null)
+        assertEquals(before, state.items)
+    }
+
+    @Test fun failedOnlineNameRequestKeepsOrderAndAllowsRetry() = runBlocking {
+        val state = AllSongsState()
+        val snapshot = LibrarySnapshot(tracks = tracks(60), trackCount = 5001)
+        state.sortBy("name")
+        state.load(null, null, snapshot, true) { _, _ -> error("不能用收录时间冒充歌名顺序") }
+        assertTrue(state.nameSortAvailable)
+        assertEquals("name", state.sort)
+        assertTrue(state.items.isEmpty())
+        assertEquals(5001, state.total)
+        val prev = state.request
+        state.sortBy("name")
+        assertTrue(state.request > prev)
+        state.load(null, null, snapshot, false) { _, size -> NetworkRepository.CatalogPage(snapshot.tracks.take(size), JSONObject(), false) }
+        assertEquals("added", state.sort)
+        state.load(null, null, snapshot, true)
+        assertEquals("name", state.sort)
+    }
+
+    @Test fun emptyAndRepeatedResetsKeepPreviousPageAndRetryTarget() = runBlocking {
+        val source = tracks(120)
+        val snapshot = LibrarySnapshot(tracks = source.take(60), trackCount = source.size)
+        val state = AllSongsState(50)
+        val read = { after: JSONObject?, size: Int ->
+            val pos = after?.getInt("n") ?: 0
+            NetworkRepository.CatalogPage(source.drop(pos).take(size), JSONObject().put("n", pos + size), false)
+        }
+        state.load(null, null, snapshot, false, read)
+        state.go(3)
+        for (mode in 0..2) {
+            state.load(null, null, snapshot, false) { after, size -> when {
+                mode == 0 -> null
+                after == null -> read(null, size)
+                else -> NetworkRepository.CatalogPage(emptyList(), null, mode == 2)
+            } }
+            assertTrue(state.error != null)
+            assertEquals(120, state.total)
+            assertEquals(source.take(50), state.items)
+            assertEquals(1, state.page)
+            state.retry()
+        }
+        state.load(null, null, snapshot, false, read)
+        assertEquals(source.takeLast(20), state.items)
+        assertEquals(3, state.page)
+    }
+
+    @Test fun cancelledWalkDoesNotPublishIntermediateCursors() = runBlocking {
+        val source = tracks(120)
+        val snapshot = LibrarySnapshot(tracks = source.take(60), trackCount = 120)
+        val state = AllSongsState(50)
+        val read = { after: JSONObject?, size: Int ->
+            val pos = after?.getInt("n") ?: 0
+            NetworkRepository.CatalogPage(source.drop(pos).take(size), JSONObject().put("n", pos + size), false)
+        }
+        state.load(null, null, snapshot, false, read)
+        state.go(3)
+        launch {
+            val job = coroutineContext[kotlinx.coroutines.Job]!!
+            state.load(null, null, snapshot, false) { after, size ->
+                if (after != null) job.cancel()
+                read(after, size)
+            }
+        }.join()
+        assertEquals(1, state.page)
+        var first = true
+        state.load(null, null, snapshot, false) { after, size ->
+            if (first) assertEquals(null, after)
+            first = false
+            read(after, size)
+        }
+        assertEquals(3, state.page)
     }
 }

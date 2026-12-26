@@ -472,7 +472,7 @@ internal fun reorderableQueueIndices(queueSize: Int, currentIndex: Int): List<In
 
 /** 未进入编辑态时只按实际可排序首数决定入口；进入编辑态后始终保留「完成排序」。 */
 internal fun showQueueReorderButton(queueSize: Int, currentIndex: Int, editingOrder: Boolean): Boolean =
-    editingOrder || reorderableQueueIndices(queueSize, currentIndex).size > 1
+    editingOrder || (currentIndex in 0 until queueSize && queueSize - currentIndex > 2)
 
 /** 顶行：左边「本机　歌单名」，右边「顺序循环　N 首」；没有歌时不写首数（网页 `.q-of`）。 */
 @Composable

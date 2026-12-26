@@ -402,6 +402,7 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
             combine(_currentMe, _routeStatus, networkRepository.library) { me, route, library ->
                 listOf(me.userId, me.canSettings, route.kind != RouteKind.Offline, library.catalogRevision)
             }.distinctUntilChanged().collectLatest { key ->
+                if (key[1] == false) mv.stopFolderScan()
                 val user = key[0] as Long
                 val online = key[2] as Boolean
                 if (user <= 0 || !online) return@collectLatest

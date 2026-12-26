@@ -1238,7 +1238,7 @@ internal fun NeteasePlaylistDetailScreen(
                                 },
                             )
                         }
-                        if (online == null && canManage) PwaButton(
+                        if (online == null && canSyncNetease) PwaButton(
                             text = "不再同步",
                             kind = PwaBtnKind.Quiet,
                             small = true,
@@ -1410,7 +1410,7 @@ internal fun NeteasePlaylistDetailScreen(
             }
         }
 
-        if (confirmDrop) {
+        if (confirmDrop && canSyncNetease) {
             Dialog(
                 onDismissRequest = { confirmDrop = false },
                 properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -1655,7 +1655,10 @@ internal fun LibraryCatalogScreen(
     // 一页 50 首，同网页的「全部歌曲」目录
     val songs = remember(repository) { AllSongsState(CATALOG_PAGE) }
     var drawing by remember { mutableStateOf(false) }
-    if (isTracks) LaunchedEffect(songs, songs.request, catalogRevision, live) { songs.load(app, repository, library, live) }
+    if (isTracks) {
+        val online = songsOnline(app, live)
+        LaunchedEffect(songs, songs.request, catalogRevision, library.trackCount, online) { songs.load(app, repository, library, online) }
+    }
     var albumSort by remember { mutableStateOf(CatalogSort.Added) }
     var artistSort by remember { mutableStateOf(CatalogSort.Tracks) }
     var sortSheetOpen by remember { mutableStateOf(false) }
@@ -1852,7 +1855,7 @@ internal fun LibraryCatalogScreen(
             }
 
             if (isTracks) {
-                songs.error?.let { item(key = "cat_songs_error") { Text(it, color = palette.bad, fontSize = DesignTokens.TypeSize.body) } }
+                songs.error?.let { item(key = "cat_songs_error") { Text(it, modifier = Modifier.clickable { songs.retry() }, color = palette.bad, fontSize = DesignTokens.TypeSize.body) } }
                 if (songs.items.isEmpty() && songs.error == null) item(key = "cat_songs_empty") {
                     Text(if (songs.loading) "正在加载歌曲…" else "曲库里还没有歌曲。", color = palette.ink3, fontSize = DesignTokens.TypeSize.body)
                 }
@@ -1997,10 +2000,9 @@ internal fun LibraryCatalogScreen(
                     title = "${title}排序",
                     onDismiss = { sortSheetOpen = false },
                 ) {
-                    val tracksNameSortAvailable = songs.nameSortAvailable && (live || repository == null || library.trackCount == null)
                     Column(modifier = Modifier.fillMaxWidth()) {
                         options.forEachIndexed { idx, opt ->
-                            val enabled = !(isTracks && opt == CatalogSort.Name && !tracksNameSortAvailable)
+                            val enabled = !(isTracks && opt == CatalogSort.Name && !songs.nameSortAvailable)
                             val selected = opt == activeSort && enabled
                             if (idx > 0) {
                                 Box(
@@ -2849,8 +2851,6 @@ internal fun AlbumDetailScreen(
     val context = LocalContext.current
     val app = remember(context) { context.applicationContext as? TrackFerryApp }
     val isLive = AdminApiHelper.rememberIsLive(app)
-    val currentMe by (app?.currentMe?.collectAsState() ?: remember { mutableStateOf(ClientMeInfo()) })
-    val canSyncNetease = !isLive || currentMe.canSettings
     val scope = rememberCoroutineScope()
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
     var sortByTitle by remember(album.id) { mutableStateOf(false) }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,6 +28,7 @@ import com.trackferry.nativeapp.network.AdminApiHelper
 import com.trackferry.nativeapp.player.MvController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -65,6 +67,7 @@ internal fun FoldersViewCard(
     sourcesKey: Any?,
     expanded: Boolean,
     onToggleExpand: () -> Unit,
+    onSaveFailed: () -> Unit,
     actionScope: CoroutineScope = rememberCoroutineScope(),
 ) = with(state) {
     val palette = LocalPalette.current
@@ -127,7 +130,7 @@ internal fun FoldersViewCard(
                         .onFailure {
                             enabled = before
                             error = it.message ?: "没有保存，请重试"
-                            if (!expanded) onToggleExpand() // 收着时也要看得到原因
+                            onSaveFailed()
                         }
                 } finally {
                     busy = false
@@ -225,7 +228,6 @@ internal object MvFolderWords {
 private const val MV_FOLDERS = "/api/client/v1/mv/folders"
 
 internal class MvFoldersState {
-    var data by mutableStateOf<MvFolders?>(null)
     var packaged by mutableStateOf(false)
     var busy by mutableStateOf("")
     var error by mutableStateOf("")
@@ -247,59 +249,47 @@ internal fun MvFoldersCard(
 
     suspend fun request(method: String, path: String, body: JSONObject?) = AdminApiHelper.requestJson(app, method, path, body).getOrThrow()
 
-    fun trackScan(now: MvFolders, saved: Boolean) {
-        val targetApp = app ?: return
-        targetApp.mv.trackFolderScan(
-            initial = MvController.MvFolderSnapshot(now.scanning, now.videos, now),
-            saved = saved,
-        ) {
-            val next = mvFolders(AdminApiHelper.requestJson(targetApp, "GET", MV_FOLDERS).getOrThrow())
-            MvController.MvFolderSnapshot(next.scanning, next.videos, next)
-        }
+    if (!live || app == null) return@with
+    val payload by app.mv.folderScanPayload.collectAsState()
+    val scanError by app.mv.folderScanError.collectAsState()
+    val data = payload as? MvFolders
+    // 上次的目录仅供展示。只有本次进入读成功后才允许用整份目录覆盖服务端。
+    var fresh by remember(app, state) { mutableStateOf(false) }
+    val editable = fresh && data != null && busy.isEmpty()
+    fun snapshot(root: JSONObject): MvController.MvFolderSnapshot {
+        val now = mvFolders(root)
+        return MvController.MvFolderSnapshot(now.scanning, now.videos, now)
     }
+    suspend fun fetch() = snapshot(request("GET", MV_FOLDERS, null))
 
-    // 扫描跟踪在 MvController 应用级作用域里跑，离开设置页不断；卡片在场时同步最新进度
-    LaunchedEffect(app) {
-        val targetApp = app ?: return@LaunchedEffect
-        launch {
-            targetApp.mv.folderScanPayload.collect { payload ->
-                val folders = payload as? MvFolders ?: return@collect
-                data = folders
-                error = ""
-            }
-        }
-        launch {
-            targetApp.mv.folderScanError.collect { err ->
-                if (!err.isNullOrEmpty()) {
-                    data = data?.copy(scanning = false)
-                    error = err
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(app, live) {
-        if (!live) return@LaunchedEffect
-        AdminApiHelper.requestJson(app, "GET", MV_FOLDERS).onSuccess {
-            val now = mvFolders(it)
-            data = now
-            error = ""
-            trackScan(now, saved = false)
-        }.onFailure {
-            if ((it as? AdminApiException)?.statusCode != 404) error = it.message ?: "暂时读不到 MV 文件夹。"
+    LaunchedEffect(app, state) {
+        try {
+            fresh = app.mv.readFolders(::fetch)
+            if (fresh) error = ""
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if ((failure as? AdminApiException)?.statusCode != 404) error = failure.message ?: "暂时读不到 MV 文件夹。"
         }
         AdminApiHelper.requestJson(app, "GET", "/api/library").onSuccess { packaged = it.optBoolean("packaged") }
     }
-    // 演示模式没有真的文件夹可管
-    if (!live || data == null && error.isEmpty()) return@with
+    if (data == null && error.isEmpty()) return@with
 
-    suspend fun save(dirs: List<String>, added: String = "") {
-        val before = data?.folders.orEmpty().map { it.dir }
-        val now = mvFolders(request("PUT", MV_FOLDERS, JSONObject().put("folders", JSONArray(dirs))))
-        data = now
-        error = ""
-        note = MvFolderWords.saved(before, now, added)
-        trackScan(now, saved = true)
+    suspend fun save(dir: String, add: Boolean) {
+        val before = app.mv.folderScanPayload.value as? MvFolders ?: return
+        check(fresh && busy.isEmpty()) { "暂时不能保存 MV 文件夹" }
+        busy = dir
+        note = ""
+        try {
+            val dirs = if (add) before.custom + dir else before.custom - dir
+            val saved = app.mv.saveFolders({
+                snapshot(request("PUT", MV_FOLDERS, JSONObject().put("folders", JSONArray(dirs))))
+            }, ::fetch)
+            error = ""
+            note = MvFolderWords.saved(before.folders.map { it.dir }, saved.payload as MvFolders, if (add) dir else "")
+        } finally {
+            busy = ""
+        }
     }
 
     val folders = data?.folders.orEmpty()
@@ -330,35 +320,32 @@ internal fun MvFoldersCard(
                 for (folder in folders) {
                     val name = MvFolderWords.last(folder.dir)
                     val bad = folder.error.isNotEmpty() && folder.error != "covered"
-                    FolderLine(name, folder.dir, MvFolderWords.status(folder, auto, data?.scanning == true), quiet = !bad) {
+                    FolderLine(name, folder.dir, MvFolderWords.status(folder, auto, data?.scanning == true && scanError == null), quiet = !bad) {
                         if (folder.deploy) Text("安装时指定", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
                         else SubActionPill(
                             if (busy == folder.dir) "正在移除…" else "移除",
                             modifier = Modifier.semantics { contentDescription = "移除 $name" },
-                            enabled = busy.isEmpty(),
+                            enabled = editable,
                         ) {
-                            busy = folder.dir
-                            note = ""
                             actionScope.launch {
                                 try {
-                                    save(data?.custom.orEmpty() - folder.dir)
+                                    save(folder.dir, add = false)
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (failure: Exception) {
                                     error = failure.message ?: "文件夹没有移除，请重试"
-                                } finally {
-                                    busy = ""
                                 }
                             }
                         }
                     }
                 }
-                SubActionPill("添加文件夹", enabled = data != null && busy.isEmpty()) {
+                SubActionPill("添加文件夹", enabled = editable) {
                     note = ""
                     adding = true
                 }
                 MvFolderWords.deploy(folders, packaged).let { if (it.isNotEmpty()) CardHint(it) }
                 if (note.isNotEmpty()) CardHint(note)
+                scanError?.let { CardHint(it, bad = true) }
                 if (error.isNotEmpty()) CardHint(error, bad = true)
             }
         }
@@ -370,7 +357,7 @@ internal fun MvFoldersCard(
             packaged,
             ::request,
             add = { dir ->
-                save(data?.custom.orEmpty() + dir, dir)
+                actionScope.async { save(dir, add = true) }.await()
                 JSONObject()
             },
         ) { adding = false }

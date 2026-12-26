@@ -426,4 +426,36 @@ class MvUiTest {
         assertTrue("300dp 宽横屏最右侧退出/全屏键不能被挤出屏幕", grow.left >= root.left - 1f && grow.right <= root.right + 1f)
         assertTrue("退出键应仍在播放键右侧", grow.left >= play.right - 1f)
     }
+
+    private fun checkRightButtons(width: Int, expected: Int) {
+        host.videos = listOf(FakeMvHost.video(1), FakeMvHost.video(2))
+        page(comments = sampleComments(), seen = true, motion = false, canPip = true)
+        val density = rule.density.density
+        val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
+        assertEquals(width.toFloat(), root.width / density, 1f)
+        val center = rule.onNodeWithTag("mv.mainControls").fetchSemanticsNode().boundsInRoot
+        assertEquals(root.center.x, center.center.x, 1f)
+        var edge = center.right
+        for (tag in listOf("mv.swapBtn", "mv.pipBtn", "mv.fitBtn", "mv.growBtn")) {
+            val bounds = rule.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(bounds.left >= edge - 1f)
+            assertEquals(expected.toFloat(), bounds.width / density, 0.5f)
+            edge = bounds.right
+        }
+        assertTrue(edge <= root.right)
+        if (width == 720) rule.onNodeWithContentDescription("收起热评弹幕").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w600dp-h360dp-xhdpi", sdk = [34], application = android.app.Application::class)
+    fun wideControls600() = checkRightButtons(600, 40)
+
+    @Test
+    @Config(qualifiers = "w641dp-h360dp-xhdpi", sdk = [34], application = android.app.Application::class)
+    fun wideControls641() = checkRightButtons(641, 48)
+
+    @Test
+    @Config(qualifiers = "w720dp-h360dp-xhdpi", sdk = [34], application = android.app.Application::class)
+    fun wideControls720() = checkRightButtons(720, 48)
+
 }

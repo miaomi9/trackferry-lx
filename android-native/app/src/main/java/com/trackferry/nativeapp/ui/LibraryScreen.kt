@@ -77,7 +77,11 @@ import com.trackferry.nativeapp.data.NetworkRepository
 import com.trackferry.nativeapp.network.AdminApiHelper
 import com.trackferry.nativeapp.network.ClientApiService
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.net.URLEncoder
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -694,8 +698,9 @@ private fun LibraryHomeContent(
 
     val allSongs = remember(mirrorRepository) { AllSongsState() }
     val homeListState = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(allSongs, allSongs.request, library.catalogRevision, isLive) {
-        allSongs.load(app, mirrorRepository, library, isLive)
+    val online = songsOnline(app, isLive)
+    LaunchedEffect(allSongs, allSongs.request, library.catalogRevision, library.trackCount, online) {
+        allSongs.load(app, mirrorRepository, library, online)
     }
     val allSongsScope = rememberCoroutineScope()
     var drawingSongs by remember { mutableStateOf(false) }
@@ -1210,7 +1215,6 @@ private fun LibraryHomeContent(
         allSongsSection(
             state = allSongs,
             knownTotal = library.trackCount,
-            nameSortAvailable = allSongs.nameSortAvailable && (isLive || mirrorRepository == null || library.trackCount == null),
             drawingSongs = drawingSongs,
             onRandom = {
                 if (!drawingSongs) allSongsScope.launch {
@@ -1257,12 +1261,21 @@ internal suspend fun playLibraryRandom(
     }
 }
 
+// 已经填过服务器地址时，离线也有备用地址。恢复线路后要重新请求当前排序。
+@Composable
+internal fun songsOnline(app: TrackFerryApp?, live: Boolean): Boolean =
+    live && app != null && app.routeStatus.collectAsState().value.kind != com.trackferry.nativeapp.model.RouteKind.Offline
+
+private const val LOCAL_NAME_LIMIT = 5000
+private typealias TrackPageReader = (JSONObject?, Int) -> NetworkRepository.CatalogPage<Track>?
+
 /**
  * 曲库最下方「全部歌曲」：与网页同一份服务端分页，手机一页 20 首，翻页只换这一页。
  * 几万首的曲库也只有一页在内存里；连不上服务器时退回本地已同步的曲库。
  */
 internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
-    var sort by mutableStateOf("added")
+    private var preferredSort by mutableStateOf("added")
+    val sort get() = if (nameSortAvailable) preferredSort else "added"
     var page by mutableStateOf(1)
     var pages by mutableStateOf(1)
     var total by mutableStateOf(0)
@@ -1271,23 +1284,30 @@ internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
     var items by mutableStateOf<List<Track>>(emptyList())
     var loading by mutableStateOf(true)
     var error by mutableStateOf<String?>(null)
-    /** 断网仅走本地镜像游标分页时，镜像只支持按收录时间，名称排序不可用。 */
     var nameSortAvailable by mutableStateOf(true)
+        private set
     var request by mutableStateOf(0)
     private var wanted = 1
-    private val mirrorCursors = HashMap<Int, org.json.JSONObject?>()
+    private var retryRemote = false
+    private var cursorRevision: Long? = null
+    private var mirrorCursors = HashMap<Int, JSONObject>()
 
     fun go(target: Int) {
         wanted = target.coerceIn(1, pages.coerceAtLeast(1))
         request += 1
     }
 
+    fun retry() { request++ }
+
     fun sortBy(next: String) {
         if (next == "name" && !nameSortAvailable) return
-        if (next == sort) return
-        sort = next
+        if (next == preferredSort) {
+            if (error != null || retryRemote) request++
+            return
+        }
+        preferredSort = next
         wanted = 1
-        request += 1
+        request++
     }
 
     suspend fun load(
@@ -1295,100 +1315,105 @@ internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
         mirror: NetworkRepository?,
         library: LibrarySnapshot,
         live: Boolean,
-        fetchMirrorPage: ((org.json.JSONObject?, Int) -> NetworkRepository.CatalogPage<Track>?)? =
-            mirror?.let { repo -> { after, size -> repo.trackPage(after, size) } },
+        fetchMirrorPage: TrackPageReader? = mirror?.let { it::trackPage },
     ) {
         loading = true
         val target = wanted
+        val count = library.trackCount ?: library.tracks.size
+        nameSortAvailable = live || count <= LOCAL_NAME_LIMIT
         val sortKey = sort
+        retryRemote = false
         if (live && app != null) {
             val result = AdminApiHelper.requestJson(app, "GET", "/api/library/tracks?page=$target&size=$pageSize&sort=$sortKey")
             val root = result.getOrNull()
             if (root != null && root.has("items")) {
-                nameSortAvailable = true
-                val baseUrl = app.activeBaseUrl()
-                val quality = app.playbackStore.state.value.qualityTier.key
                 show(
-                    ClientApiService.parseSearchJson(root.toString(), baseUrl = baseUrl, qualityKey = quality),
+                    ClientApiService.parseSearchJson(root.toString(), baseUrl = app.activeBaseUrl(), qualityKey = app.playbackStore.state.value.qualityTier.key),
                     root.optInt("page", target), root.optInt("pages", 1), root.optInt("total", 0),
                 )
                 return
             }
         }
-        if (fetchMirrorPage != null && library.trackCount != null) {
-            nameSortAvailable = false
-            if (sort == "name") sort = "added"
-            val size = pageSize
-            val total = library.trackCount ?: 0
-            val pageCount = ((total + size - 1) / size).coerceAtLeast(1)
-            val goal = target.coerceIn(1, pageCount)
-            if (cursorRevision != library.catalogRevision) {
-                mirrorCursors.clear()
-                cursorRevision = library.catalogRevision
-            }
-            // 本地镜像只有按收录时间的游标：记下每页起点，跳页从最近一个已知页往后走，不把整库读进内存
-            val walked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                walkMirror(fetchMirrorPage, goal, size)
-            }
-            val rows = walked?.second
-            val at = walked?.first ?: 1
-            if (rows != null) {
-                show(rows, at, pageCount, total)
-                return
+        retryRemote = live
+        val pageCount = ((count + pageSize - 1) / pageSize).coerceAtLeast(1)
+        val goal = target.coerceIn(1, pageCount)
+        // 只在成功回到主线程后提交游标。取消、失败时丢掉这次走过的部分。
+        var cursors = if (cursorRevision == library.catalogRevision) mirrorCursors else hashMapOf()
+        val rows = withContext(Dispatchers.IO) {
+            when {
+                count == 0 -> if (live) null else emptyList()
+                sortKey == "name" && count > LOCAL_NAME_LIMIT -> null
+                library.trackCount == null -> slice(library.tracks, goal, sortKey == "name")
+                fetchMirrorPage == null -> null
+                sortKey == "name" -> readByName(fetchMirrorPage, count, goal)
+                else -> {
+                    cursors = HashMap(cursors)
+                    walkMirror(fetchMirrorPage, cursors, goal, count)
+                }
             }
         }
-        if (library.tracks.isNotEmpty()) {
-            nameSortAvailable = true
-            val paged = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val all = if (sortKey == "name") {
-                    val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
-                    library.tracks.sortedWith { a, b -> collator.compare(a.title, b.title) }
-                } else {
-                    library.tracks
-                }
-                val pageCount = ((all.size + pageSize - 1) / pageSize).coerceAtLeast(1)
-                val goal = target.coerceIn(1, pageCount)
-                val from = (goal - 1) * pageSize
-                val to = (from + pageSize).coerceAtMost(all.size)
-                Triple(all.subList(from, to), goal, Pair(pageCount, all.size))
+        if (rows == null) {
+            if (!loaded) {
+                total = count
+                pages = pageCount
             }
-            show(paged.first, paged.second, paged.third.first, paged.third.second)
+            loading = false
+            error = "没取到歌曲列表，点这里重试。"
             return
         }
-        loading = false
-        error = if (live) "没取到歌曲列表，稍后再试。" else null
+        mirrorCursors = cursors
+        cursorRevision = library.catalogRevision
+        show(rows, goal, pageCount, count)
     }
 
-    private var cursorRevision: Any? = null
-
     private companion object {
-        /** 手机一屏放不下 50 首，一页 20 首，翻页按钮离得近。 */
+        /** 手机一页 20 首，完整目录一页 50 首。 */
         const val PAGE_SIZE = ListRules.LIBRARY_PAGE
     }
 
-    /** 从最近一个已知页往后走到 goal；返回实际到达的页和这一页的歌。 */
-    private suspend fun walkMirror(
-        fetchPage: (org.json.JSONObject?, Int) -> NetworkRepository.CatalogPage<Track>?,
-        goal: Int,
-        size: Int,
-    ): Pair<Int, List<Track>>? {
+    private fun slice(tracks: List<Track>, goal: Int, byName: Boolean): List<Track> {
+        val ordered = if (byName) {
+            val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
+            tracks.sortedWith { a, b -> collator.compare(a.title, b.title) }
+        } else tracks
+        val start = (goal - 1) * pageSize
+        return ordered.subList(start, minOf(start + pageSize, ordered.size)).toList()
+    }
+
+    private suspend fun readByName(fetch: TrackPageReader, count: Int, goal: Int): List<Track>? {
+        val tracks = ArrayList<Track>(count)
+        var after: JSONObject? = null
+        while (tracks.size < count) {
+            currentCoroutineContext().ensureActive()
+            val limit = minOf(1000, count - tracks.size, LOCAL_NAME_LIMIT - tracks.size)
+            val got = fetch(after, limit) ?: return null
+            if (got.reset || got.rows.isEmpty() || got.rows.size > limit) return null
+            tracks.addAll(got.rows)
+            if (got.next == null) break
+            if (tracks.size == count || got.next.toString() == after?.toString()) return null
+            after = got.next
+        }
+        if (tracks.size != count) return null
+        return slice(tracks, goal, true)
+    }
+
+    private suspend fun walkMirror(fetch: TrackPageReader, cursors: MutableMap<Int, JSONObject>, goal: Int, count: Int): List<Track>? {
         var retriedReset = false
-        var at = mirrorCursors.keys.filter { it <= goal }.maxOrNull() ?: 1
-        var after = if (at == 1) null else mirrorCursors[at]
+        var at = cursors.keys.filter { it <= goal }.maxOrNull() ?: 1
         while (true) {
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            val got = fetchPage(after, size) ?: return null
-            if (got.reset && after != null && !retriedReset) {
-                mirrorCursors.clear()
+            currentCoroutineContext().ensureActive()
+            val got = fetch(cursors[at], pageSize) ?: return null
+            if (got.reset) {
+                if (retriedReset || at == 1) return null
+                cursors.clear()
                 at = 1
-                after = null
                 retriedReset = true
                 continue
             }
-            if (at == goal || got.next == null) return at to got.rows
-            after = got.next
-            at += 1
-            mirrorCursors[at] = after
+            if (got.rows.size != minOf(pageSize, count - (at - 1) * pageSize)) return null
+            if (at == goal) return got.rows
+            at++
+            cursors[at] = got.next ?: return null
         }
     }
 
@@ -1407,7 +1432,6 @@ internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
 private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(
     state: AllSongsState,
     knownTotal: Int? = null,
-    nameSortAvailable: Boolean = state.nameSortAvailable,
     drawingSongs: Boolean,
     onRandom: () -> Unit,
     currentTrackId: String?,
@@ -1417,6 +1441,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(
     onSeeAll: () -> Unit,
     onTurnPage: (Int) -> Unit,
 ) {
+    val nameSortAvailable = state.nameSortAvailable
     val shownTotal = if (state.loaded) state.total else knownTotal ?: state.total
     if (shownTotal == 0 && state.items.isEmpty() && state.error == null) return
     item(key = "all_songs_head") {
@@ -1505,7 +1530,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(
             }
             Spacer(Modifier.height(DesignTokens.Layout.spaceSmDp))
             state.error?.let {
-                Text(text = it, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption, modifier = Modifier.padding(vertical = DesignTokens.Layout.spaceLgDp))
+                Text(text = it, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption, modifier = Modifier.clickable { state.retry() }.padding(vertical = DesignTokens.Layout.spaceLgDp))
             }
             if (state.items.isEmpty() && state.error == null) {
                 Text(text = "正在加载歌曲…", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption, modifier = Modifier.padding(vertical = DesignTokens.Layout.spaceLgDp))

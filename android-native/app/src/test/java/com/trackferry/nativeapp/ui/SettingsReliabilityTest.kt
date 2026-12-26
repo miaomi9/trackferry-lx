@@ -390,24 +390,53 @@ class SettingsReliabilityTest {
     }
 
     @Test
-    fun keepAliveTabSlotMarksTabInactiveWhenAppGoesBackground() {
-        var fg by mutableStateOf(true)
+    fun lifecycleStopsOnlyCastingAndSwitchingTabsStopsItToo() {
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            override val lifecycle = androidx.lifecycle.LifecycleRegistry.createUnsafe(this)
+        }
+        var active by mutableStateOf(true)
         var seenActive = false
+        var polls = 0
+        var polling = false
         rule.setContent {
-            KeepAliveTabSlot(active = true, foreground = fg, animateInitialMount = false) {
-                seenActive = LocalTabActive.current
+            androidx.compose.runtime.CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) {
+                KeepAliveTabSlot(active = active, animateInitialMount = false) {
+                    seenActive = LocalTabActive.current
+                    CastPolling(true, null, false) {
+                        polls++
+                        polling = true
+                        try { kotlinx.coroutines.awaitCancellation() } finally { polling = false }
+                    }
+                }
             }
         }
+        fun move(state: androidx.lifecycle.Lifecycle.State) {
+            rule.runOnIdle { owner.lifecycle.currentState = state }
+            rule.waitForIdle()
+        }
+        move(androidx.lifecycle.Lifecycle.State.STARTED)
+        assertTrue(polling)
+        move(androidx.lifecycle.Lifecycle.State.CREATED)
+        assertTrue(seenActive)
+        assertFalse(polling)
+        move(androidx.lifecycle.Lifecycle.State.STARTED)
+        assertEquals(2, polls)
+        active = false
         rule.waitForIdle()
-        assertTrue("前台激活页应为活跃状态", seenActive)
+        assertFalse(seenActive)
+        assertFalse(polling)
+    }
 
-        fg = false
-        rule.waitForIdle()
-        assertFalse("退到后台后 LocalTabActive 应变为 false 以停止轮询", seenActive)
-
-        fg = true
-        rule.waitForIdle()
-        assertTrue("回到前台后 LocalTabActive 应恢复为 true", seenActive)
+    @Test
+    fun failedQualityWriteKeepsSelectionAndCanRetry() = kotlinx.coroutines.runBlocking {
+        val writes = QualityWrites()
+        var mp3 = false
+        writes.save("cast", { Result.failure(Exception("failed")) }) { mp3 = true }
+        assertFalse(mp3)
+        assertEquals("failed", writes.error)
+        writes.save("cast", { Result.success(JSONObject()) }) { mp3 = true }
+        assertTrue(mp3)
+        assertNull(writes.error)
     }
 
     private fun speaker(id: String, mode: String, inAccount: Boolean) = SpeakerDeviceState(

@@ -1338,11 +1338,7 @@ internal fun NeteasePlaylistDetailScreen(
                 }
             }
 
-            keyedItemsIndexed(
-                items = playableEntries,
-                key = { _, e -> "ne_e_${playlist.id}_${e.ref}" },
-                contentType = { _, _ -> "synced_entry" },
-            ) { idx, entry ->
+            keyedItemsIndexed(playableEntries, "ne_e", SyncedPlaylistEntry::ref) { idx, entry ->
                 SyncedEntryRow(
                     entry = entry,
                     isCurrent = entry.track?.id != null && entry.track.id == currentTrackId,
@@ -1401,8 +1397,7 @@ internal fun NeteasePlaylistDetailScreen(
                         }
                     }
                 }
-                if (showMissingExpanded) items(missingEntries.size, key = { "ne_missing_$it" }) { index ->
-                    val entry = missingEntries[index]
+                if (showMissingExpanded) keyedItemsIndexed(missingEntries, "ne_missing", SyncedPlaylistEntry::ref) { _, entry ->
                     SyncedEntryRow(entry, isCurrent = false, onClick = { onOpenSearch("${entry.title} ${entry.artist}".trim()) })
                 }
             }
@@ -2454,8 +2449,7 @@ internal fun PlaylistDetailScreen(
                     )
                 }
             } else {
-                items(filteredTracks.size, key = { "pl_${filteredTracks[it].id}_$it" }) { idx ->
-                    val track = filteredTracks[idx]
+                keyedItemsIndexed(filteredTracks, "pl", Track::id) { _, track ->
                     val row = entryRows[track] ?: track.asEntryRow()
                     val shownTrack = hearts[track.id]?.let { track.copy(isFavorite = it) } ?: track
                     val start: () -> Unit = {
@@ -2653,8 +2647,7 @@ internal fun FavoritesDetailScreen(
                 )
             }
         } else {
-            items(tracks.size, key = { "fav_${tracks[it].id}_$it" }) { idx ->
-                val track = tracks[idx]
+            keyedItemsIndexed(tracks, "fav", Track::id) { idx, track ->
                 val play = { onPlay(track) }
                 val menu = { actions?.openEntryMenu?.invoke(track, play, null, null) ?: onOpenTrackMenu(track) }
                 if (page.mixed) FavoriteEntryRow(
@@ -2860,8 +2853,8 @@ internal fun AlbumDetailScreen(
 
     val changeRule = rememberRuleChange(albumListId, rules) { refreshAlbumMeta() }
 
-    val orderedTracks = remember(tracks, sortByTitle) {
-        if (!sortByTitle) tracks else TitleOrder.sorted(tracks) { it.title }
+    val orderedTracks by androidx.compose.runtime.produceState(tracks, tracks, sortByTitle) {
+        value = if (!sortByTitle) tracks else withContext(Dispatchers.Default) { TitleOrder.sorted(tracks) { it.title } }
     }
     val resolvedResumeIdx = remember(orderedTracks, rememberProgress, resumeTrackId, resumeIdx) {
         if (!rememberProgress) -1
@@ -2875,11 +2868,11 @@ internal fun AlbumDetailScreen(
             }
         }
     }
-    val hasResume = resolvedResumeIdx >= 0 && (resolvedResumeIdx > 0 || resumePosMs > 0L)
+    val hasResume = resolvedResumeIdx in orderedTracks.indices && (resolvedResumeIdx > 0 || resumePosMs > 0L)
     val resumeTrack = if (hasResume) orderedTracks[resolvedResumeIdx] else null
     val activeAlbumListId = if (rememberProgress) albumListId else null
-    val totalMinutes = remember(tracks) {
-        (tracks.sumOf { it.durationMs } / 60_000L).coerceAtLeast(1L)
+    val totalMinutes by androidx.compose.runtime.produceState(0L, tracks) {
+        value = withContext(Dispatchers.Default) { (tracks.sumOf { it.durationMs } / 60_000L).coerceAtLeast(1L) }
     }
 
     val albumCoverUrl = album.coverUrl ?: tracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
@@ -3054,11 +3047,7 @@ internal fun AlbumDetailScreen(
         item(key = "alb_random_rule") {
             LibraryRandomRuleSection("专辑", rules, changeRule)
         }
-        keyedItemsIndexed(
-            items = orderedTracks,
-            key = { _, t -> "alb_${album.id}_${t.id}" },
-            contentType = { _, _ -> "detail_track" },
-        ) { idx, track ->
+        keyedItemsIndexed(orderedTracks, "alb", Track::id) { idx, track ->
             DetailTrackRow(
                 selection = selection,
                 track = track,
@@ -3100,15 +3089,14 @@ internal fun ArtistDetailScreen(
     val palette = LocalPalette.current
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
     var query by rememberSaveable(artist.id) { mutableStateOf("") }
-    val lead = remember(albums) { albums.sortedByDescending { it.songCount }.firstOrNull { !it.coverUrl.isNullOrBlank() } }
+    val lead = remember(albums) { albums.firstOrNull { !it.coverUrl.isNullOrBlank() } }
     if (lead != null) WaterBackdrop(WaterPicture.Cover(lead.coverUrl.orEmpty(), lead.artwork))
-    val filteredTracks = remember(tracks, query) {
+    val filteredTracks by androidx.compose.runtime.produceState(if (query.isBlank()) tracks else emptyList(), tracks, query) {
         val k = query.trim().lowercase()
-        if (k.isEmpty()) tracks
-        else tracks.filter {
-            it.title.lowercase().contains(k) ||
-                it.album.lowercase().contains(k) ||
-                PinyinSearch.matches(it.title, k)
+        value = if (k.isEmpty()) tracks else withContext(Dispatchers.Default) {
+            tracks.filter {
+                it.title.lowercase().contains(k) || it.album.lowercase().contains(k) || PinyinSearch.matches(it.title, k)
+            }
         }
     }
 
@@ -3282,11 +3270,7 @@ internal fun ArtistDetailScreen(
                 )
             }
         } else {
-            keyedItemsIndexed(
-                items = filteredTracks,
-                key = { _, t -> "art_${artist.id}_${t.id}" },
-                contentType = { _, _ -> "detail_track" },
-            ) { idx, track ->
+            keyedItemsIndexed(filteredTracks, "art", Track::id) { idx, track ->
                 Box(modifier = Modifier.padding(horizontal = DesignTokens.Layout.gutterDp)) {
                     DetailTrackRow(
                         selection = selection,

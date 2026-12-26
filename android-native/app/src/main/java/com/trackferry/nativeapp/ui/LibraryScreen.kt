@@ -327,7 +327,7 @@ fun LibraryScreen(
                             ?: NetworkRepository.filterTracksForArtist(library.tracks, artist.name, artist.id)
                         val albums = if (mirrorRepository != null) tracks.map { it.albumId }.distinct().mapNotNull(mirrorRepository::findAlbum)
                             else NetworkRepository.filterAlbumsForArtist(library.albums, artist.name, artist.id)
-                        Triple(artist, tracks, albums)
+                        Triple(artist, tracks, albums.sortedByDescending { it.songCount })
                     }
                 }
                 data?.let { (artist, tracks, artistAlbums) ->

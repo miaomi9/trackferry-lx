@@ -1699,7 +1699,7 @@ paths:
               properties:
                 folders:
                   type: array
-                  description: 整份名单；清空写 []
+                  description: 手动目录的整份名单，清空写 []。略过带 deploy 标记的目录，服务端保留此前手动添加的同路径记录。被覆盖的手动子目录仍列入名单。
                   items: { type: string }
       responses:
         '200':

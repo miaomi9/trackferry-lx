@@ -790,6 +790,15 @@ func (l *Library) SetMVFolders(ctx context.Context, raw []string) (covered []str
 	}
 	deploy := l.deployMVDir()
 	dirs, covered := []string{}, []string{}
+	// 同路径只显示安装项，客户端保存时会略过它。被安装目录覆盖的子目录
+	// 仍有移除按钮，留在提交名单里的才保留。新加的重叠目录照常去掉。
+	if deploy != "" {
+		for _, dir := range had {
+			if dir == deploy || (slices.Contains(raw, dir) && within(dir, deploy)) {
+				dirs = append(dirs, dir)
+			}
+		}
+	}
 	for _, r := range raw {
 		dir := r
 		if !slices.Contains(had, r) {

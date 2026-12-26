@@ -927,6 +927,62 @@ func TestMVScanningStopsOnErrorAndEmpty(t *testing.T) {
 	}
 }
 
+func TestDeployKeepsManualMVFolders(t *testing.T) {
+	t.Parallel()
+	for _, parent := range []bool{false, true} {
+		t.Run(map[bool]string{false: "same", true: "parent"}[parent], func(t *testing.T) {
+			ctx := t.Context()
+			l, _ := newLib(t, nil)
+			a, b := filepath.Join(t.TempDir(), "manual"), t.TempDir()
+			put(t, a, "video.mp4", mp4(200, "avc1", "mp4a", 1280, 720))
+			deploy := a
+			if parent {
+				deploy = filepath.Dir(a)
+			}
+			save := func(dirs ...string) {
+				t.Helper()
+				if _, err := l.SetMVFolders(ctx, dirs); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setDeploy := func(dir string) {
+				t.Helper()
+				if err := l.SetDeployMVDir(dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			save(a)
+			setDeploy(deploy)
+			// Clients PUT the full list except for entries marked deploy.
+			folders, _, err := l.MVFolders(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var custom []string
+			for _, f := range folders {
+				if !f.Deploy {
+					custom = append(custom, f.Dir)
+				}
+			}
+			save(append(custom, b)...)
+			setDeploy("")
+			scan(t, l, 0)
+			folders, _, err = l.MVFolders(ctx)
+			if err != nil || !slices.Equal(folders, []MVFolder{{Dir: a, Videos: 1}, {Dir: b, Error: "empty"}}) {
+				t.Fatalf("manual directories after removing deployment: %+v %v", folders, err)
+			}
+			if parent {
+				setDeploy(deploy)
+			} // a visible child can still be removed explicitly
+			save(b)
+			setDeploy("")
+			if dirs, err := l.mvFolders(ctx); err != nil || !slices.Equal(dirs, []string{b}) {
+				t.Fatal(dirs, err)
+			}
+		})
+	}
+}
+
 func TestDeployMVDir(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -21,6 +21,25 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class QueueAndAllSongsTest {
+    @Test fun failedRulesKeepConfirmedValuesAndRejectOverlapAndLateReads() = runBlocking {
+        val rules = LibraryRules()
+        rules.read(JSONObject("""{"listening":{"remember":true}}"""), rules.revision)
+        val previous = rules.value
+        val old = rules.revision
+        assertFalse(rules.save(previous.copy(excluded = true)) { _, _ ->
+            assertTrue(rules.busy)
+            assertFalse(rules.save(previous.copy(ordered = true)) { _, _ -> error("重复写入") })
+            error("服务拒绝")
+        })
+        assertEquals(previous, rules.value)
+        assertFalse(rules.busy)
+        assertEquals("服务拒绝", rules.error)
+        assertTrue(rules.save(previous.copy(byTitle = true)) { _, body -> body })
+        rules.read(JSONObject(), old)
+        assertEquals(previous.copy(byTitle = true), rules.value)
+        assertEquals(null, rules.error)
+    }
+
     @Test fun duetHidesOnlyTheCurrentArtistAndKeepsEachGuestOnce() {
         assertEquals(true to listOf("乙", "Guest"), artistCredits("甲 / 乙 feat. Guest & guest", "甲"))
         assertEquals(true to emptyList<String>(), artistCredits("甲", "甲 & 乙"))

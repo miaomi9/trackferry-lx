@@ -77,8 +77,6 @@ import com.trackferry.nativeapp.network.ClientApiService
 import com.trackferry.nativeapp.network.ListAbout
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -947,10 +945,9 @@ internal fun NeteasePlaylistDetailScreen(
     var remoteSummary by remember(playlist.id) { mutableStateOf<SyncedPlaylistSummary?>(null) }
     var remoteSyncedAtMs by remember(playlist.id) { mutableStateOf(playlist.syncedAtMs) }
     var canManage by remember(playlist.id, isLive) { mutableStateOf(!isLive) }
-    var randomExcluded by remember(playlist.id) { mutableStateOf(false) }
-    var orderedOnce by remember(playlist.id) { mutableStateOf(false) }
-    var rememberProgress by remember(playlist.id) { mutableStateOf(false) }
-    var sortByTitle by remember(playlist.id) { mutableStateOf(false) }
+    val rules = remember(playlist.id) { LibraryRules() }
+    val orderedOnce = rules.value.ordered
+    val sortByTitle = rules.value.byTitle
     // 在线专辑、歌手页以服务端给的名字、出处、封面为准（同网页 FixedListPage 读 list）
     var shownName by remember(playlist.id) { mutableStateOf(playlist.name) }
     var shownFrom by remember(playlist.id) { mutableStateOf(online?.from.orEmpty()) }
@@ -966,6 +963,7 @@ internal fun NeteasePlaylistDetailScreen(
     var reading by remember(playlist.id, session) { mutableStateOf(isLive && session != null) }
     LaunchedEffect(playlist.id, isLive, syncNonce, session, active) {
         if (!active || !isLive || app == null || session == null) return@LaunchedEffect
+        val readRevision = rules.revision
         reading = true
         readError = null
         val encId = URLEncoder.encode(playlist.id, "UTF-8").replace("+", "%20")
@@ -974,12 +972,7 @@ internal fun NeteasePlaylistDetailScreen(
             check(root.has("entries") || root.has("summary")) { "没有读到曲目" }
             about = ListAbout.from(root)
             canManage = root.optBoolean("can_manage", false)
-            randomExcluded = root.optBoolean("random_excluded", false)
-            root.optJSONObject("listening")?.let { l ->
-                orderedOnce = l.optBoolean("ordered", false)
-                rememberProgress = l.optBoolean("remember", false)
-                sortByTitle = l.optBoolean("by_title", false)
-            }
+            rules.read(root, readRevision)
             val listObj = root.optJSONObject("list") ?: root
             syncError = listObj.optString("sync_error").takeIf { it.isNotBlank() }
             if (online != null) {
@@ -1103,18 +1096,7 @@ internal fun NeteasePlaylistDetailScreen(
         reading = false
     }
 
-    fun syncNeteaseListening(ordered: Boolean = orderedOnce, rememberProg: Boolean = rememberProgress, byTitle: Boolean = sortByTitle) {
-        if (!isLive || app == null) return
-        scope.launch {
-            val encId = URLEncoder.encode(playlist.id, "UTF-8").replace("+", "%20")
-            val body = JSONObject()
-                .put("ordered", ordered)
-                .put("remember", rememberProg)
-                .put("by_title", byTitle)
-            AdminApiHelper.requestJson(app, "PUT", "/api/lists/$encId/listening", body)
-        }
-    }
-
+    val changeRule = rememberRuleChange(playlist.id, rules) { syncNonce++ }
     val effectiveEntries = remoteEntries ?: playlist.entries
     val effectiveSummary = remoteSummary ?: playlist.summary
 
@@ -1336,43 +1318,7 @@ internal fun NeteasePlaylistDetailScreen(
             }
 
             if (online == null && canManage) item(key = "ne_random_rule") {
-                LibraryRandomRuleSection(
-                    noun = "歌单",
-                    listeningEnabled = true,
-                    sortByTitle = sortByTitle,
-                    onSortByTitleChange = {
-                        sortByTitle = it
-                        syncNeteaseListening(byTitle = it)
-                    },
-                    randomExcluded = randomExcluded,
-                    onRandomExcludedChange = { ex ->
-                        val prev = randomExcluded
-                        randomExcluded = ex
-                        if (isLive && app != null) {
-                            scope.launch {
-                                val encId = URLEncoder.encode(playlist.id, "UTF-8").replace("+", "%20")
-                                AdminApiHelper.requestJson(app, "PUT", "/api/lists/$encId/random-exclusion", JSONObject().put("exclude", ex))
-                                    .onFailure { err ->
-                                        rollbackIfCurrent(randomExcluded, ex) {
-                                            randomExcluded = prev
-                                            app.playbackStore.setErrorMessage(err.message ?: "随机规则没有保存")
-                                            syncNonce += 1
-                                        }
-                                    }
-                            }
-                        }
-                    },
-                    orderedOnce = orderedOnce,
-                    onOrderedOnceChange = {
-                        orderedOnce = it
-                        syncNeteaseListening(ordered = it)
-                    },
-                    rememberProgress = rememberProgress,
-                    onRememberProgressChange = {
-                        rememberProgress = it
-                        syncNeteaseListening(rememberProg = it)
-                    },
-                )
+                LibraryRandomRuleSection("歌单", rules, changeRule, randomOnly = true)
             }
 
             syncError?.takeIf { it.isNotBlank() }?.let { error -> item(key = "ne_sync_error") {
@@ -2234,7 +2180,6 @@ internal fun PlaylistDetailScreen(
     val palette = LocalPalette.current
     val context = LocalContext.current
     val app = remember(context) { context.applicationContext as? TrackFerryApp }
-    val scope = rememberCoroutineScope()
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
     var query by rememberSaveable(playlist.id) { mutableStateOf("") }
     var displayName by remember(playlist.id, playlist.name) { mutableStateOf(playlist.name) }
@@ -2255,10 +2200,9 @@ internal fun PlaylistDetailScreen(
     var managerIds by remember(session, playlist.id) { mutableStateOf<Set<Long>?>(null) }
     var managerLabel by remember(session, playlist.id, playlist.managersLabel) { mutableStateOf(playlist.managersLabel) }
     val allowManagers = me?.isAdmin == true && !me.isLocalPlayer && managerIds != null
-    var sortByTitle by remember(playlist.id) { mutableStateOf(false) }
-    var randomExcluded by remember(playlist.id) { mutableStateOf(false) }
-    var orderedOnce by remember(playlist.id) { mutableStateOf(false) }
-    var rememberProgress by remember(playlist.id) { mutableStateOf(false) }
+    val rules = remember(playlist.id, session) { LibraryRules() }
+    val orderedOnce = rules.value.ordered
+    val sortByTitle = rules.value.byTitle
     var remoteTracks by remember(session, playlist.id) { mutableStateOf<List<Track>?>(null, androidx.compose.runtime.referentialEqualityPolicy()) }
     var resumeIdx by remember(playlist.id) { mutableStateOf(playlist.lastPlayedIndex) }
     var resumePosMs by remember(playlist.id) { mutableStateOf(playlist.lastPlayedPositionMs) }
@@ -2277,6 +2221,7 @@ internal fun PlaylistDetailScreen(
     var notice by remember(listGuid, tabActive, session) { mutableStateOf<PlaybackNotice?>(null) }
 
     suspend fun refreshPlaylist() {
+        val readRevision = rules.revision
         if (!isLive || app == null || session == null) return
         val encId = URLEncoder.encode(listGuid, "UTF-8").replace("+", "%20")
         playbackResult { session.request("GET", "/api/library/playlists/$encId") }.onSuccess { root ->
@@ -2286,12 +2231,7 @@ internal fun PlaylistDetailScreen(
             detailPermission = root.opt("can_manage") as? Boolean
             managerIds = playlistManagerIds(root)
             if (managerIds != null) managerLabel = ClientApiService.managersLabelOf(root)
-            randomExcluded = root.optBoolean("random_excluded", false)
-            root.optJSONObject("listening")?.let { l ->
-                orderedOnce = l.optBoolean("ordered", false)
-                rememberProgress = l.optBoolean("remember", false)
-                sortByTitle = l.optBoolean("by_title", false)
-            }
+            rules.read(root, readRevision)
             val r = root.optJSONObject("resume")
             if (r != null) {
                 resumeIdx = r.optInt("index", 0)
@@ -2320,7 +2260,7 @@ internal fun PlaylistDetailScreen(
                 remoteTracks = parsedTracks
                 entryRows = rows
                 entriesRevision++
-                remoteByTitle = sortByTitle
+                remoteByTitle = root.optJSONObject("listening")?.optBoolean("by_title") == true
                 failedCount = dead
                 withContext(Dispatchers.IO) {
                     if (!session.current()) return@withContext
@@ -2397,28 +2337,7 @@ internal fun PlaylistDetailScreen(
     val hasResume = (resumeAt > 0 || resumePosMs > 0L) && resumeAt in sortedTracks.indices
     val resumeTrack = if (hasResume) sortedTracks[resumeAt] else null
 
-    // 连着点几个开关时一个一个存，只有最后一次存完才读回，旧回答不会盖掉新选择
-    val listeningLock = remember(listGuid) { Mutex() }
-    val listeningTurn = remember(listGuid) { intArrayOf(0) }
-
-    fun syncListening(ordered: Boolean = orderedOnce, rememberProg: Boolean = rememberProgress, byTitle: Boolean = sortByTitle) {
-        if (!isLive || app == null) return
-        val turn = ++listeningTurn[0]
-        scope.launch {
-            listeningLock.withLock {
-                if (turn != listeningTurn[0]) return@withLock // 后面还有更新的，带着全部开关
-                val encId = URLEncoder.encode(listGuid, "UTF-8").replace("+", "%20")
-                val body = JSONObject()
-                    .put("ordered", ordered)
-                    .put("remember", rememberProg)
-                    .put("by_title", byTitle)
-                AdminApiHelper.requestJson(app, "PUT", "/api/lists/$encId/listening", body)
-                    .onFailure { app.playbackStore.setErrorMessage(it.message ?: "顺序与进度没有保存") }
-                // 没存上时也读回服务端的设置，不留着假的开关
-                if (turn == listeningTurn[0]) refreshPlaylist()
-            }
-        }
-    }
+    val changeRule = rememberRuleChange(listGuid, rules) { refreshPlaylist() }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -2584,43 +2503,7 @@ internal fun PlaylistDetailScreen(
 
             if (canManage) {
                 item(key = "pl_random_rule") {
-                    LibraryRandomRuleSection(
-                        noun = "歌单",
-                        listeningEnabled = true,
-                        sortByTitle = sortByTitle,
-                        onSortByTitleChange = {
-                            sortByTitle = it
-                            syncListening(byTitle = it)
-                        },
-                        randomExcluded = randomExcluded,
-                        onRandomExcludedChange = { ex ->
-                            val prev = randomExcluded
-                            randomExcluded = ex
-                            if (isLive && app != null) {
-                                scope.launch {
-                                    val encId = URLEncoder.encode(listGuid, "UTF-8").replace("+", "%20")
-                                    AdminApiHelper.requestJson(app, "PUT", "/api/lists/$encId/random-exclusion", JSONObject().put("exclude", ex))
-                                        .onFailure { err ->
-                                            rollbackIfCurrent(randomExcluded, ex) {
-                                                randomExcluded = prev
-                                                app.playbackStore.setErrorMessage(err.message ?: "随机规则没有保存")
-                                                refreshPlaylist()
-                                            }
-                                        }
-                                }
-                            }
-                        },
-                        orderedOnce = orderedOnce,
-                        onOrderedOnceChange = {
-                            orderedOnce = it
-                            syncListening(ordered = it)
-                        },
-                        rememberProgress = rememberProgress,
-                        onRememberProgressChange = {
-                            rememberProgress = it
-                            syncListening(rememberProg = it)
-                        },
-                    )
+                    LibraryRandomRuleSection("歌单", rules, changeRule)
                 }
             }
 
@@ -3015,12 +2898,12 @@ internal fun AlbumDetailScreen(
     val context = LocalContext.current
     val app = remember(context) { context.applicationContext as? TrackFerryApp }
     val isLive = AdminApiHelper.rememberIsLive(app)
-    val scope = rememberCoroutineScope()
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
-    var sortByTitle by remember(album.id) { mutableStateOf(false) }
-    var randomExcluded by remember(album.id) { mutableStateOf(false) }
-    var orderedOnce by remember(album.id) { mutableStateOf(false) }
-    var rememberProgress by remember(album.id) { mutableStateOf(false) }
+    val session = LocalListSession.current
+    val rules = remember(album.id, session) { LibraryRules() }
+    val orderedOnce = rules.value.ordered
+    val rememberProgress = rules.value.remember
+    val sortByTitle = rules.value.byTitle
     var resumeTrackId by remember(album.id) { mutableStateOf("") }
     var resumeIdx by remember(album.id) { mutableStateOf(-1) }
     var resumePosMs by remember(album.id) { mutableStateOf(0L) }
@@ -3028,16 +2911,12 @@ internal fun AlbumDetailScreen(
     var about by remember(album.id) { mutableStateOf<ListAbout?>(null) }
 
     suspend fun refreshAlbumMeta() {
-        if (!isLive || app == null) return
+        val readRevision = rules.revision
+        if (!isLive || session == null) return
         val encAlbId = URLEncoder.encode(album.id, "UTF-8").replace("+", "%20")
-        AdminApiHelper.requestJson(app, "GET", "/api/library/albums/$encAlbId").onSuccess { root ->
+        playbackResult { session.request("GET", "/api/library/albums/$encAlbId") }.onSuccess { root ->
             about = ListAbout.from(root)
-            randomExcluded = root.optBoolean("random_excluded", false)
-            root.optJSONObject("listening")?.let { l ->
-                orderedOnce = l.optBoolean("ordered", false)
-                rememberProgress = l.optBoolean("remember", false)
-                sortByTitle = l.optBoolean("by_title", false)
-            }
+            rules.read(root, readRevision)
             val r = root.optJSONObject("resume")
             if (r != null) {
                 val tid = r.optLong("track_id", 0L)
@@ -3058,28 +2937,7 @@ internal fun AlbumDetailScreen(
         if (tabActive) refreshAlbumMeta()
     }
 
-    // 连着点几个开关时一个一个存，只有最后一次存完才读回，旧回答不会盖掉新选择
-    val listeningLock = remember(albumListId) { Mutex() }
-    val listeningTurn = remember(albumListId) { intArrayOf(0) }
-
-    fun syncAlbumListening(ordered: Boolean = orderedOnce, rememberProg: Boolean = rememberProgress, byTitle: Boolean = sortByTitle) {
-        if (!isLive || app == null) return
-        val turn = ++listeningTurn[0]
-        scope.launch {
-            listeningLock.withLock {
-                if (turn != listeningTurn[0]) return@withLock // 后面还有更新的，带着全部开关
-                val encId = URLEncoder.encode(albumListId, "UTF-8").replace("+", "%20")
-                val body = JSONObject()
-                    .put("ordered", ordered)
-                    .put("remember", rememberProg)
-                    .put("by_title", byTitle)
-                AdminApiHelper.requestJson(app, "PUT", "/api/lists/$encId/listening", body)
-                    .onFailure { app.playbackStore.setErrorMessage(it.message ?: "顺序与进度没有保存") }
-                // 没存上时也读回服务端的设置，不留着假的开关
-                if (turn == listeningTurn[0]) refreshAlbumMeta()
-            }
-        }
-    }
+    val changeRule = rememberRuleChange(albumListId, rules) { refreshAlbumMeta() }
 
     val orderedTracks = remember(tracks, sortByTitle) {
         if (!sortByTitle) tracks else TitleOrder.sorted(tracks) { it.title }
@@ -3161,16 +3019,12 @@ internal fun AlbumDetailScreen(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (orderedTracks.size > 1) {
+                    if (orderedTracks.size > 1 && rules.listening) {
                         Row(
                             modifier = Modifier
                                 .heightIn(min = DesignTokens.Layout.chipHeightDp)
                                 .clip(RoundedCornerShape(DesignTokens.Layout.sheetHandleHeightDp + DesignTokens.Layout.dockCapsulePaddingDp / 2))
-                                .clickable {
-                                    val next = !sortByTitle
-                                    sortByTitle = next
-                                    syncAlbumListening(byTitle = next)
-                                }
+                                .clickable(enabled = !rules.busy) { changeRule(rules.value.copy(byTitle = !sortByTitle)) }
                                 .padding(horizontal = DesignTokens.Layout.trackCoverRadiusDp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
@@ -3277,35 +3131,7 @@ internal fun AlbumDetailScreen(
             }
         }
         item(key = "alb_random_rule") {
-            LibraryRandomRuleSection(
-                noun = "专辑",
-                listeningEnabled = true,
-                sortByTitle = sortByTitle,
-                onSortByTitleChange = {
-                    sortByTitle = it
-                    syncAlbumListening(byTitle = it)
-                },
-                randomExcluded = randomExcluded,
-                onRandomExcludedChange = { ex ->
-                    randomExcluded = ex
-                    if (isLive && app != null) {
-                        scope.launch {
-                            val encId = URLEncoder.encode(albumListId, "UTF-8").replace("+", "%20")
-                            AdminApiHelper.requestJson(app, "PUT", "/api/lists/$encId/random-exclusion", JSONObject().put("exclude", ex))
-                        }
-                    }
-                },
-                orderedOnce = orderedOnce,
-                onOrderedOnceChange = {
-                    orderedOnce = it
-                    syncAlbumListening(ordered = it)
-                },
-                rememberProgress = rememberProgress,
-                onRememberProgressChange = {
-                    rememberProgress = it
-                    syncAlbumListening(rememberProg = it)
-                },
-            )
+            LibraryRandomRuleSection("专辑", rules, changeRule)
         }
         keyedItemsIndexed(
             items = orderedTracks,
@@ -3566,24 +3392,16 @@ internal fun ArtistDetailScreen(
 @Composable
 private fun LibraryRandomRuleSection(
     noun: String,
-    listeningEnabled: Boolean,
-    sortByTitle: Boolean,
-    onSortByTitleChange: (Boolean) -> Unit,
-    randomExcluded: Boolean? = null,
-    onRandomExcludedChange: ((Boolean) -> Unit)? = null,
-    orderedOnce: Boolean? = null,
-    onOrderedOnceChange: ((Boolean) -> Unit)? = null,
-    rememberProgress: Boolean? = null,
-    onRememberProgressChange: ((Boolean) -> Unit)? = null,
+    state: LibraryRules,
+    change: (ListRulesValue) -> Unit,
+    randomOnly: Boolean = false,
 ) {
     val palette = LocalPalette.current
-    var expanded by remember { mutableStateOf(false) }
-    var localRandomExcluded by remember { mutableStateOf(false) }
-    var localOrderedOnce by remember { mutableStateOf(false) }
-    var localRememberProgress by remember { mutableStateOf(false) }
-    val curRandomExcluded = randomExcluded ?: localRandomExcluded
-    val curOrderedOnce = orderedOnce ?: localOrderedOnce
-    val curRememberProgress = rememberProgress ?: localRememberProgress
+    val value = state.value
+    val listeningEnabled = state.listening && !randomOnly
+    val defaultOpen = listeningEnabled && (value.ordered || value.remember)
+    var expanded by rememberSaveable(defaultOpen) { mutableStateOf(defaultOpen) }
+    LaunchedEffect(state.error) { if (state.error != null) expanded = true }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -3620,30 +3438,24 @@ private fun LibraryRandomRuleSection(
                 RuleSwitchItem(
                     title = "其中的曲目不参与音乐随机",
                     subtitle = "适合故事、有声书等${noun}。主动播放这张${noun}照常。",
-                    checked = curRandomExcluded,
-                    onCheckedChange = {
-                        localRandomExcluded = it
-                        onRandomExcludedChange?.invoke(it)
-                    },
+                    checked = value.excluded,
+                    enabled = !state.busy,
+                    onCheckedChange = { change(value.copy(excluded = it)) },
                 )
                 if (listeningEnabled) {
                     RuleSwitchItem(
                         title = "按顺序播放一次",
                         subtitle = "播放到这张${noun}的最后一首就停。",
-                        checked = curOrderedOnce,
-                        onCheckedChange = {
-                            localOrderedOnce = it
-                            onOrderedOnceChange?.invoke(it)
-                        },
+                        checked = value.ordered,
+                        enabled = !state.busy,
+                        onCheckedChange = { change(value.copy(ordered = it)) },
                     )
                     RuleSwitchItem(
                         title = "跨设备记住播放进度",
                         subtitle = "记住上次的曲目和位置，听完一集就从下一集继续。",
-                        checked = curRememberProgress,
-                        onCheckedChange = {
-                            localRememberProgress = it
-                            onRememberProgressChange?.invoke(it)
-                        },
+                        checked = value.remember,
+                        enabled = !state.busy,
+                        onCheckedChange = { change(value.copy(remember = it)) },
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -3656,13 +3468,15 @@ private fun LibraryRandomRuleSection(
                             fontSize = DesignTokens.TypeSize.caption,
                             fontWeight = FontWeight.Medium,
                         )
-                        PwaKindChips(
+                        SettingPickIndexButton(
                             options = listOf("${noun}原顺序", "按名称和集数"),
-                            selected = if (sortByTitle) 1 else 0,
-                            onSelect = { onSortByTitleChange(it == 1) },
+                            selectedIndex = if (value.byTitle) 1 else 0,
+                            enabled = !state.busy,
+                            onSelectIndex = { change(value.copy(byTitle = it == 1)) },
                         )
                     }
                 }
+                state.error?.let { Text(it, color = palette.bad, fontSize = DesignTokens.TypeSize.caption) }
             }
         }
     }
@@ -3673,6 +3487,7 @@ private fun RuleSwitchItem(
     title: String,
     subtitle: String,
     checked: Boolean,
+    enabled: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -3696,6 +3511,7 @@ private fun RuleSwitchItem(
         Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
         TfSwitch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = onCheckedChange,
         )
     }

@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -134,5 +135,26 @@ func TestCueSupersededScanCannotPublish(t *testing.T) {
 	}
 	if err := l.verifyCues(t.Context(), old); err != nil || l.Size() != 0 {
 		t.Fatal(err, l.Size())
+	}
+}
+
+func TestCuePublishBatches(t *testing.T) {
+	l, _ := newLib(t, nil)
+	songs := makeSongs(260)
+	for i := range songs {
+		songs[i].Cue, songs[i].Duration = true, 3960
+	}
+	l.Servers = []Server{Feiniu{&fakeRemote{linked: true, songs: songs, total: len(songs)}}}
+	l.CueCache = &fakeCueCache{}
+	if err := l.Scan(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var published []int
+	l.SetLoadHook(func(context.Context) { published = append(published, l.Size()) })
+	if err := l.verifyCues(t.Context(), <-l.cueJobs); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(published, []int{1, 257, 260}) || l.Status().Last.CuePending != 0 {
+		t.Fatal(published, l.Status().Last)
 	}
 }

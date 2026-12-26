@@ -101,7 +101,7 @@ func (l *Library) verifyCues(ctx context.Context, b *cueBatch) error {
 			t.Cue, t.Size, t.DurationMS, t.SampleRate = cue, size, got.Duration.Round(time.Millisecond).Milliseconds(), got.SampleRate
 		}
 		checks = append(checks, cueCheck{t, why})
-		if i == len(b.tracks)-1 || len(checks) >= 32 || time.Since(last) >= 30*time.Second {
+		if i == 0 || i == len(b.tracks)-1 || len(checks) >= 256 || time.Since(last) >= 5*time.Minute {
 			if err := l.publishCues(ctx, b, checks); err != nil {
 				return err
 			}

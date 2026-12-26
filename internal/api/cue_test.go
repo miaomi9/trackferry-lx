@@ -25,7 +25,7 @@ import (
 func TestFeiniuCuePlayback(t *testing.T) {
 	// The original would serve an entire album. No playback path may ask for it.
 	var originals, starts atomic.Int32
-	var broken atomic.Bool
+	var broken, changed atomic.Bool
 	frame := make([]byte, 960)
 	copy(frame, []byte{0xff, 0xfb, 0xe4, 0x64})
 	audio := bytes.Repeat(frame, 80)
@@ -51,6 +51,12 @@ func TestFeiniuCuePlayback(t *testing.T) {
 		case "/track/hls/cue/index.m3u8":
 			fmt.Fprint(w, "#EXTM3U\n#EXTINF:1.92,\n1.m4s\n#EXTINF:0.96,\n2.m4s\n#EXT-X-ENDLIST\n")
 		case "/track/hls/cue/1.m4s":
+			if changed.Load() {
+				other := bytes.Clone(segment)
+				other[len(other)-1]++ // different encoding, same frame count, size and bitrate
+				w.Write(other)
+				return
+			}
 			w.Write(segment)
 		case "/track/hls/cue/2.m4s":
 			http.NotFound(w, r)
@@ -174,6 +180,38 @@ func TestFeiniuCuePlayback(t *testing.T) {
 	}
 	if starts.Load() != 1 {
 		t.Fatal(starts.Load())
+	}
+	// Rebuilding different bytes must not mix versions across a ranged download.
+	changed.Store(true)
+	s.Stream.MP3.SetDir(t.TempDir())
+	path := clientAPI + "/download/" + id
+	if r := clientCall(h, "GET", path, token, "", nil, ""); r.Code != 502 || s.Stream.Openable(song.Path) {
+		t.Fatal("old version still available", r.Code)
+	}
+	if err := lib.Scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for lib.Status().Last.CuePending != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("reverification did not finish")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	next, ok := lib.Track(song.ID)
+	if !ok || !s.Stream.Openable(song.Path) || next.Cue.Version == song.Cue.Version {
+		t.Fatal("next scan did not publish a new version")
+	}
+	w = clientCall(h, "GET", path, token, "", map[string]string{"Range": "bytes=123-456", "If-Range": etag}, "")
+	want := bytes.Clone(audio)
+	want[len(want)-1]++
+	if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), want) || w.Header().Get("ETag") != strconv.Quote(next.Cue.Version) {
+		t.Fatal(w.Code, w.Header())
+	}
+	w = httptest.NewRecorder()
+	s.Stream.ServeHTTP(w, httptest.NewRequest("GET", tr.URL, nil))
+	if w.Code != 502 {
+		t.Fatal("old speaker token served new audio", w.Code)
 	}
 	// Eviction followed by failure must not reach a fallback even with ffmpeg configured.
 	broken.Store(true)

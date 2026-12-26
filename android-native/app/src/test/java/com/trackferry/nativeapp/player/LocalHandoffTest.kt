@@ -601,4 +601,59 @@ class LocalHandoffTest {
         }
         reopened.release()
     }
+
+    @Test fun replacedListComesBackWhereItStoppedWithoutPlaying() = runBlocking {
+        val phone = controller()
+        val exo = player()
+        phone.attachExternalPlayer(exo)
+        try {
+            phone.listening.bind(me.copy(userId = 7), base) { true }
+            fun song(id: String) = FakeMvHost.track(id).copy(streamUrl = "$base/$id", durationMs = 180_000L)
+            phone.playQueue(listOf(song("11"), song("12")), 1, startFromMs = 23_000L, playlistId = "first")
+            waitForPlayer { exo.isPlaying }
+            phone.playQueue(listOf(song("21"), song("22")), playlistId = "second")
+            waitForPlayer { phone.listening.kept.value.size == 1 && exo.isPlaying }
+            assertEquals("普通换列表不弹提示", null, phone.store.state.value.notice)
+            val row = phone.listening.kept.value.single()
+            assertEquals("12", row.track.id)
+
+            phone.putBack(row.id)
+            waitForPlayer { phone.store.state.value.currentTrack?.id == "12" }
+            waitForPlayer { phone.listening.kept.value.singleOrNull()?.track?.id == "21" }
+            assertFalse(phone.store.state.value.isPlaying)
+            assertFalse(exo.isPlaying)
+            assertTrue(phone.store.currentPositionMs() in 23_000L..30_000L)
+            assertEquals("first", phone.playlist)
+            assertEquals(listOf("11", "12"), phone.store.state.value.queue.map { it.id })
+
+            phone.stopAndClear()
+            waitForPlayer { phone.listening.kept.value.size == 2 }
+            phone.listening.detach()
+            assertTrue("换账号后看不到", phone.listening.kept.value.isEmpty())
+            phone.listening.bind(me.copy(userId = 8), base) { true }
+            assertTrue(phone.listening.kept.value.isEmpty())
+        } finally { phone.release() }
+    }
+
+    @Test fun returningToThePhoneOffersItsOldList() = runBlocking {
+        repository.refreshOutputs().getOrThrow()
+        val phone = controller()
+        val exo = player()
+        phone.attachExternalPlayer(exo)
+        try {
+            phone.listening.bind(me.copy(userId = 9), base) { true }
+            phone.store.setQueue(listOf(FakeMvHost.track("11"), FakeMvHost.track("12")), 1, false)
+            phone.selectOutputForControl("tv")
+            waitForPlayer { phone.store.state.value.currentTrack?.id == "99" }
+            val move = async { phone.switchOutputTo("local") }
+            waitForPlayer { move.isCompleted }
+            assertTrue(move.await().isSuccess)
+            val notice = phone.store.state.value.notice!!
+            assertEquals("放回", notice.action?.label)
+            notice.action!!.run()
+            waitForPlayer { phone.store.state.value.currentTrack?.id == "12" }
+            waitForPlayer { phone.listening.kept.value.singleOrNull()?.track?.id == "99" }
+            assertFalse(phone.store.state.value.isPlaying)
+        } finally { phone.release() }
+    }
 }

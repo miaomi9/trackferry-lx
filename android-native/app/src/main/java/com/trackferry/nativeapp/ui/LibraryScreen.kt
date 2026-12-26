@@ -199,8 +199,8 @@ fun LibraryScreen(
     val openMenu: (Track) -> Unit = { track ->
         actions?.openTrackMenu(track) ?: onPlayTrack(track)
     }
-    val openCreate: () -> Unit = {
-        actions?.openCreatePlaylist()
+    val openCreate: (String) -> Unit = { source ->
+        actions?.openCreatePlaylist(source)
     }
 
     // 在线专辑、歌手是从搜索页点进来的：返回回到上一层（歌手页或搜索），跟网页的后退一致
@@ -264,7 +264,7 @@ fun LibraryScreen(
                 onOpenTracksCatalog = { route = LibraryRoute.TracksCatalog },
                 onOpenFolders = { route = LibraryRoute.Folders() },
                 onOpenMissing = { route = LibraryRoute.Missing },
-                onOpenCreatePlaylist = openCreate,
+                onOpenCreatePlaylist = { openCreate("local") },
                 onPlayQueue = onPlayQueue,
                 onToggleFavorite = onToggleFavorite,
                 onOpenTrackMenu = openMenu,

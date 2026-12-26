@@ -102,6 +102,7 @@ import com.trackferry.nativeapp.model.NeteaseAccountPlaylist
 import com.trackferry.nativeapp.model.NeteasePlaylist
 import com.trackferry.nativeapp.model.OutputTarget
 import com.trackferry.nativeapp.model.Playlist
+import com.trackferry.nativeapp.model.PlaylistSource
 import com.trackferry.nativeapp.model.SyncedPlaylistEntry
 import com.trackferry.nativeapp.model.SyncedPlaylistSummary
 import com.trackferry.nativeapp.model.Track
@@ -252,6 +253,10 @@ private fun PwaKindChips(
  * - 下方完整移植 `NeteaseShelf`（网易云歌单 + 添加/收起展开 `FollowNetease` + 2 列网格点击直达 `NeteasePlaylistDetailScreen`）。
  */
 @OptIn(ExperimentalLayoutApi::class)
+/** 新建歌单默认存到正在看的来源，同网页的 initial。这个来源不能新建时表单会退回本地。 */
+internal fun createSourceFor(filter: String, sources: List<PlaylistSource>): String =
+    if (filter == "曲库歌单") sources.firstOrNull { it.id != "local" && it.canCreate }?.id ?: "local" else "local"
+
 @Composable
 internal fun PlaylistsCatalogScreenV2(
     library: LibrarySnapshot,
@@ -263,7 +268,7 @@ internal fun PlaylistsCatalogScreenV2(
     onOpenNeteasePlaylist: (String) -> Unit,
     onPlayNeteasePlaylist: (NeteasePlaylist) -> Unit,
     onFollowNetease: suspend (String?, Boolean) -> Result<NeteasePlaylist>,
-    onOpenCreatePlaylist: () -> Unit,
+    onOpenCreatePlaylist: (String) -> Unit,
 ) {
     val app = LocalContext.current.applicationContext as? TrackFerryApp
     RefreshListCovers(app)
@@ -357,7 +362,7 @@ internal fun PlaylistsCatalogScreenV2(
                             .size(DesignTokens.Layout.sheetHandleWidthDp)
                             .clip(CircleShape)
                             .semantics { contentDescription = createPlaylistTitle(library.playlistSources) }
-                            .clickable(onClick = onOpenCreatePlaylist),
+                            .clickable { onOpenCreatePlaylist(createSourceFor(sourceFilter, library.playlistSources)) },
                         contentAlignment = Alignment.Center,
                     ) {
                         TfVectorIcon(
@@ -2225,9 +2230,10 @@ internal fun PlaylistDetailScreen(
                     } else app.networkRepository.removePlaylistEntry(session, listGuid, ref, track.id)
                 }.onSuccess { changed ->
                     if (!session.current()) return@launch
-                    remoteTracks = remoteTracks?.filterNot { it === track }
+                    if (changed) remoteTracks = remoteTracks?.filterNot { it === track }
                     removing = false
-                    notice = PlaybackNotice(if (changed) "已从「$name」里移除《${track.title}》" else "「$name」里已经没有这首了", false)
+                    notice = PlaybackNotice(if (changed) "已从「$name」里移除《${track.title}》"
+                        else "「$name」已有变化，《${track.title}》没有移除，正在重新读取", failed = !changed)
                     writeScope.launch { refreshPlaylist() }
                 }.onFailure {
                     if (session.current()) notice = PlaybackNotice(it.message ?: "移除失败", true)

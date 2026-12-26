@@ -32,6 +32,9 @@ func (h *Handle) Lost() bool {
 
 // source reads a song's bytes from an offset; end < 0 reads to its end.
 func (it *item) source(ctx context.Context, from, end int64) (io.ReadCloser, int64, error) {
+	if it.media != nil {
+		return it.mediaSource(ctx, from, end)
+	}
 	if it.open == nil {
 		f, err := os.Open(it.path)
 		if err != nil {
@@ -118,7 +121,7 @@ func (h *Handle) Resume(ctx context.Context, at time.Duration) (*Handle, time.Du
 	if err != nil {
 		return nil, 0, err
 	}
-	n := &item{h: &Handle{Label: h.Label, Duration: h.Duration - start}, path: it.path, open: it.open, ctype: it.ctype, head: head, off: off, total: int64(len(head)) + total - off}
+	n := &item{h: &Handle{Label: h.Label, Duration: h.Duration - start}, media: it.media, path: it.path, open: it.open, ctype: it.ctype, head: head, off: off, total: int64(len(head)) + total - off}
 	nh, err := s.register(n, ext)
 	return nh, start, err
 }

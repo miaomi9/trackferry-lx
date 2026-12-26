@@ -225,6 +225,15 @@ func mp4Head(info []byte, starts, times []int64, lastLen, size int64) []byte {
 // SongHere answers a browser's request for a library song. Nothing is registered, so it works
 // without a public base URL. With index, FLAC comes as an MP4.
 func (s *Server) SongHere(w http.ResponseWriter, r *http.Request, rel, label string, index bool) error {
+	if m := s.representation(rel); m != nil {
+		it := mediaItem(m, label)
+		if index && m.Format == "flac" {
+			http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Hour))
+			s.index(r.Context(), m.Version, it)
+		}
+		s.heard(w, r, it, rel)
+		return nil
+	}
 	if !s.remote(rel) && NeedsTranscode(filepath.Ext(rel)) {
 		out, err := s.mp3At(r.Context(), rel, Rates[0], true, false)
 		if err != nil {

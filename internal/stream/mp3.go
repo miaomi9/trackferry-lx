@@ -401,6 +401,9 @@ func (s *Server) SongMP3(ctx context.Context, rel, label string, d time.Duration
 	if err := s.Ready(); err != nil {
 		return nil, err
 	}
+	if m := s.representation(rel); m != nil {
+		return s.registerMedia(ctx, m, label)
+	}
 	out, err := s.mp3Of(ctx, rel)
 	if err != nil {
 		return nil, err
@@ -419,6 +422,12 @@ func (s *Server) WarmMP3(rel string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), s.MP3.Limit)
 		defer cancel()
+		if m := s.representation(rel); m != nil {
+			if f, err := m.Open(ctx); err == nil {
+				f.Close()
+			}
+			return
+		}
 		if _, err := s.mp3Of(ctx, rel); err != nil && !errors.Is(err, ErrNotLossless) && !errors.Is(err, ErrNoConverter) && s.Log != nil {
 			s.Log.Warn("转码　提前转下一首失败", "原因", err)
 		}
@@ -441,6 +450,10 @@ func (s *Server) SongHereAt(w http.ResponseWriter, r *http.Request, rel, label s
 	if !Rate(kbps) {
 		return fmt.Errorf("码率只能是 %v", Rates)
 	}
+	if m := s.representation(rel); m != nil {
+		s.heard(w, r, mediaItem(m, label), rel)
+		return nil
+	}
 	aac = aac && s.AAC()
 	out, err := s.mp3At(r.Context(), rel, kbps, true, aac)
 	if err != nil {
@@ -460,7 +473,7 @@ func (s *Server) SongHereAt(w http.ResponseWriter, r *http.Request, rel, label s
 // HasAt reports whether a converted copy of a song at kbps (AAC when aac and AAC() allows) is
 // kept: what a browser that asked for that rate is playing.
 func (s *Server) HasAt(rel string, kbps int, aac bool) bool {
-	if s.MP3 == nil || !Rate(kbps) {
+	if s.MP3 == nil || !Rate(kbps) || s.representation(rel) != nil {
 		return false
 	}
 	aac = aac && s.AAC()

@@ -411,6 +411,7 @@ class NetworkRepository(
 
     @Volatile private var homeAllowed = true
     val canUseHomeControl get() = homeAllowed
+    internal val isOffline get() = routeStatusProvider().kind == RouteKind.Offline
     private val homeGeneration = AtomicLong()
     val liveClient = LiveEventClient(scope = scope) { if (homeAllowed) resolveConnection() else null }
     val liveState: StateFlow<LiveSnapshot> = liveClient.state

@@ -1255,16 +1255,19 @@ class PlaybackController(
                 delay(sim.slowNetworkMs)
             }
             val exo = ensurePlayer()
-            val qualityKey = keepQualityKey ?: store.state.value.qualityTier.key
+            val requested = keepQualityKey ?: store.state.value.qualityTier.key
+            val network = activeNetworkRepository()
+            val cachedLocal = audioCacheManager?.playbackEntry(track.id, requested,
+                offline = keepQualityKey == null && network?.isOffline == true)
+            val qualityKey = cachedLocal?.quality ?: requested
             activeQualityKey = qualityKey
-            val cachedLocal = audioCacheManager?.getCompleteFile(track.id, qualityKey)
-            val resolvedStreamUrl = track.streamUrl?.takeIf { it.isNotBlank() }
-                ?: activeNetworkRepository()?.resolveStreamUrlForTrack(track, qualityKey)
+            val resolvedStreamUrl = if (cachedLocal != null) null else track.streamUrl?.takeIf { it.isNotBlank() }
+                ?: network?.resolveStreamUrlForTrack(track, qualityKey)
             val mediaUri: Uri
             val synthMode: Boolean
             when {
                 cachedLocal != null -> {
-                    mediaUri = Uri.fromFile(cachedLocal)
+                    mediaUri = Uri.fromFile(java.io.File(cachedLocal.filePath))
                     synthMode = false
                 }
                 !resolvedStreamUrl.isNullOrBlank() -> {

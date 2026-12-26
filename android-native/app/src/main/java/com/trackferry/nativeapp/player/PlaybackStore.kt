@@ -79,8 +79,9 @@ class PlaybackStore(
     private fun queueCommand(op: String, args: JSONObject.() -> Unit = {}): TfCoreBridge.QueueChange? =
         if (queueHandle == 0L) null else TfCoreBridge.clientQueueCall(queueHandle, op, args)
 
-    private fun resetNativeQueue(tracks: List<Track>, index: Int): Int =
+    private fun resetNativeQueue(tracks: List<Track>, index: Int, ranks: List<Int> = emptyList()): Int =
         queueCommand("reset") {
+            if (ranks.isNotEmpty()) put("ranks", JSONArray(ranks))
             put("ids", JSONArray(tracks.map(Track::id)))
             put("index", index)
             put("seed", kotlin.random.Random.nextLong())
@@ -121,12 +122,15 @@ class PlaybackStore(
         )
     }
 
-    fun setQueue(tracks: List<Track>, startIndex: Int = 0, autoPlay: Boolean = true) = synchronized(queueLock) {
+    fun setQueue(
+        tracks: List<Track>, startIndex: Int = 0, autoPlay: Boolean = true, originalRanks: List<Int> = emptyList(),
+    ) = synchronized(queueLock) {
         if (tracks.isEmpty()) return@synchronized
-        val safeIdx = resetNativeQueue(tracks, startIndex.coerceAtLeast(0)).coerceAtMost(tracks.lastIndex)
+        val safeIdx = resetNativeQueue(tracks, startIndex.coerceAtLeast(0), originalRanks).coerceAtMost(tracks.lastIndex)
         _state.update { s ->
             s.copy(
                 queue = tracks,
+                originalRanks = originalRanks,
                 currentIndex = safeIdx,
                 isPlaying = autoPlay,
                 positionMs = 0L,
@@ -145,6 +149,7 @@ class PlaybackStore(
         _state.update { s ->
             s.copy(
                 queue = emptyList(),
+                originalRanks = emptyList(),
                 currentIndex = 0,
                 isPlaying = false,
                 isBuffering = false,
@@ -174,10 +179,11 @@ class PlaybackStore(
         val saved = savedLocal ?: return@synchronized null
         savedLocal = null
         val s = saved.state
-        resetNativeQueue(s.queue, if (s.queue.isEmpty()) -1 else s.currentIndex)
+        resetNativeQueue(s.queue, if (s.queue.isEmpty()) -1 else s.currentIndex, s.originalRanks)
         syncClockAnchor(s.positionMs, s.durationMs, false)
         _state.update {
-            it.copy(queue = s.queue, currentIndex = s.currentIndex, playMode = s.playMode, isPlaying = false,
+            it.copy(queue = s.queue, originalRanks = s.originalRanks, currentIndex = s.currentIndex,
+                playMode = s.playMode, isPlaying = false,
                 positionMs = s.positionMs, durationMs = s.durationMs, pendingSeekTargetMs = null, isScrubbing = false)
         }
         saved
@@ -192,6 +198,7 @@ class PlaybackStore(
         _state.update { s ->
             s.copy(
                 queue = emptyList(),
+                originalRanks = emptyList(),
                 currentIndex = 0,
                 isPlaying = false,
                 isBuffering = false,
@@ -234,9 +241,19 @@ class PlaybackStore(
             if (fresh.isEmpty()) return@update s
             s.copy(
                 queue = s.queue + fresh,
+                originalRanks = ranksAfterEdit(s),
                 remoteQueueListName = listName.ifBlank { s.remoteQueueListName },
             )
         }
+    }
+
+    // 只有随机时编辑列表才需问核心。插歌的原始位置、拖动只改这一轮等规则都由它决定。
+    private fun ranksAfterEdit(s: PlaybackSnapshot): List<Int> {
+        if (s.originalRanks.isEmpty()) return emptyList()
+        val order = queueCommand("original_order")?.order ?: return emptyList()
+        val ranks = MutableList(order.size) { 0 }
+        order.forEachIndexed { rank, index -> ranks[index] = rank }
+        return ranks
     }
 
     fun playOrAddTrack(track: Track) = synchronized(queueLock) {
@@ -248,6 +265,7 @@ class PlaybackStore(
             }
             s.copy(
                 queue = updatedQueue,
+                originalRanks = ranksAfterEdit(s),
                 currentIndex = selected,
                 isPlaying = true,
                 positionMs = 0L,
@@ -276,7 +294,7 @@ class PlaybackStore(
                 if (next) (s.currentIndex + 1).coerceIn(0, s.queue.size) else s.queue.size
             }
             val mutable = s.queue.toMutableList().apply { add(insertAt, track) }
-            s.copy(queue = mutable)
+            s.copy(queue = mutable, originalRanks = ranksAfterEdit(s))
         }
     }
 
@@ -297,6 +315,7 @@ class PlaybackStore(
             s.copy(
                 queue = mutable,
                 currentIndex = nextIdx,
+                originalRanks = ranksAfterEdit(s),
                 durationMs = mutable[nextIdx].durationMs,
             )
         }
@@ -319,7 +338,7 @@ class PlaybackStore(
                 fromIndex > s.currentIndex && toIndex <= s.currentIndex -> s.currentIndex + 1
                 else -> s.currentIndex
             }
-            s.copy(queue = mutable, currentIndex = nextCurrent)
+            s.copy(queue = mutable, currentIndex = nextCurrent, originalRanks = ranksAfterEdit(s))
         }
     }
 
@@ -459,14 +478,20 @@ class PlaybackStore(
      * 「接下来」看到的就是真正要放的顺序。
      */
     fun arrange(shuffle: Boolean) = synchronized(queueLock) {
-        queueCommand("arrange") { put("shuffle", shuffle) }?.let(::applyOrder)
+        queueCommand("arrange") { put("shuffle", shuffle) }?.let { applyOrder(it, shuffle) }
     }
 
-    private fun applyOrder(change: TfCoreBridge.QueueChange) {
+    private fun applyOrder(change: TfCoreBridge.QueueChange, shuffle: Boolean) {
         if (change.order.isEmpty()) return
         _state.update { s ->
             if (change.order.size != s.queue.size) return@update s
-            s.copy(queue = change.order.map(s.queue::get), currentIndex = change.current.coerceIn(0, s.queue.lastIndex))
+            val ranks = when {
+                !shuffle -> emptyList()
+                s.originalRanks.isEmpty() -> change.order
+                else -> change.order.map(s.originalRanks::get) // 新一轮仍沿用第一轮打乱前的顺序
+            }
+            s.copy(queue = change.order.map(s.queue::get), originalRanks = ranks,
+                currentIndex = change.current.coerceIn(0, s.queue.lastIndex))
         }
     }
 
@@ -480,7 +505,7 @@ class PlaybackStore(
             put("previous", false)
             put("mode", s.playMode.coreValue)
             put("flags", policy)
-        }?.let { applyOrder(it); return@synchronized it.position }
+        }?.let { applyOrder(it, shuffle = true); return@synchronized it.position }
         when (s.playMode) {
             PlayMode.RepeatOne -> if (autoAdvance) s.currentIndex else (s.currentIndex + 1) % s.queue.size
             PlayMode.Shuffle -> (s.currentIndex + 1) % s.queue.size // 列表已真打乱，按列表往下

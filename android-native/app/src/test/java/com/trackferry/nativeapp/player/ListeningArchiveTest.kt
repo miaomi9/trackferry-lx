@@ -57,6 +57,7 @@ class ListeningArchiveTest {
             assertEquals("102", readA.queue[readA.index].id)
             assertEquals(45_000L, readA.positionMs)
             assertEquals(PlayMode.Shuffle, readA.mode)
+            assertTrue(readA.originalRanks.isEmpty()) // 旧版随机存档没有原序号
             assertEquals("pl-1", readA.playlist)
 
             // 账号 A 清空队列后，必须删除存档文件，冷启动不得复活旧队列
@@ -81,17 +82,18 @@ class ListeningArchiveTest {
             val queue = listOf(
                 sampleTrack("remote-9", "临时占位"),
                 sampleTrack("201", "真实曲库歌"),
+                sampleTrack("201", "同一首的另一条"),
             )
             archive.save(
-                state = PlaybackSnapshot(queue = queue, currentIndex = 1),
+                state = PlaybackSnapshot(queue = queue, currentIndex = 2, originalRanks = listOf(1, 2, 0)),
                 positionMs = 12_000L,
                 playlist = null,
                 recent = emptyList(),
             )
             val restored = ListeningArchive(root, "srv-1", 3L).read("http://127.0.0.1:18561")
-            assertEquals(1, restored.queue.size)
-            assertEquals("201", restored.queue[0].id)
-            assertEquals(0, restored.index)
+            assertEquals(listOf("201", "201"), restored.queue.map { it.id })
+            assertEquals(listOf(2, 0), restored.originalRanks)
+            assertEquals(1, restored.index)
             assertEquals(12_000L, restored.positionMs)
         } finally {
             root.deleteRecursively()

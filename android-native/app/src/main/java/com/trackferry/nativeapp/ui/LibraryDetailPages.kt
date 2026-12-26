@@ -2177,7 +2177,6 @@ internal fun PlaylistDetailScreen(
                 PinyinSearch.matches(it.title, k)
         }
     }
-    val selection = rememberTrackSelection("playlist:" + listGuid, filteredTracks)
     val resumeAt = remember(sortedTracks, resumeIdx, resumeTrackId) {
         when {
             resumeTrackId.isBlank() || sortedTracks.getOrNull(resumeIdx)?.id == resumeTrackId -> resumeIdx
@@ -2278,7 +2277,6 @@ internal fun PlaylistDetailScreen(
                                 fontSize = DesignTokens.TypeSize.body,
                             )
                         }
-                        if (!loadingTracks) BatchSelectButton(selection, filteredTracks)
                         if (playableSorted.isNotEmpty()) {
                             PwaButton(
                                 text = if (hasResume) "继续播放" else "播放歌单",
@@ -2456,7 +2454,6 @@ internal fun PlaylistDetailScreen(
                     val isMissing = track.sourceKey == "missing"
                     Box(modifier = Modifier.alpha(if (isMissing) 0.48f else 1f)) {
                         DetailTrackRow(
-                            selection = selection,
                             track = track,
                             indexNumber = null,
                             showAlbum = true,
@@ -2586,7 +2583,6 @@ internal fun FavoritesDetailScreen(
 ) {
     val palette = LocalPalette.current
     val tracks = page.tracks
-    val selection = rememberTrackSelection("favorites:" + source, tracks)
     val sources = remember(page.sources) { listOf("" to "全部收藏") + page.sources }
     val playable = remember(tracks) { tracks.filterNot { it.sourceKey == "missing" } }
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
@@ -2650,7 +2646,6 @@ internal fun FavoritesDetailScreen(
                         )
                     }
                     if (tracks.isNotEmpty()) {
-                        BatchSelectButton(selection, tracks)
                         var favExportOpen by remember { mutableStateOf(false) }
                         val favApp = LocalContext.current.applicationContext as? TrackFerryApp
                         PwaButton(
@@ -2708,7 +2703,6 @@ internal fun FavoritesDetailScreen(
                     if (track.sourceKey != "missing") onPlayFromIndex(playable, tracks.take(idx).count { it.sourceKey != "missing" })
                 }
                 if (page.mixed) FavoriteEntryRow(
-                    selection = selection,
                     row = page.rows[idx],
                     isCurrent = track.id == currentTrackId,
                     onClick = {
@@ -2716,7 +2710,6 @@ internal fun FavoritesDetailScreen(
                     },
                     onOpenMenu = { onOpenTrackMenu(track) },
                 ) else DetailTrackRow(
-                    selection = selection,
                     track = track,
                     indexNumber = null,
                     showAlbum = true,
@@ -2734,7 +2727,6 @@ internal fun FavoritesDetailScreen(
 /** 收藏里带来源的一行：歌手 · 收藏在哪，右边是曲库、平台或放不了。取消收藏在右边的菜单里，同网页。 */
 @Composable
 private fun FavoriteEntryRow(
-    selection: TrackSelection,
     row: ClientApiService.FavoriteRow,
     isCurrent: Boolean,
     onClick: () -> Unit,
@@ -2746,14 +2738,12 @@ private fun FavoriteEntryRow(
     val missing = row.state == "missing"
     val platform = !failed && row.state == "online" && !row.byName && !track.sourceKey.isNullOrBlank()
     val dim = if (missing || failed) 0.45f else 1f
-    val batch = batchRow(selection, track)
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = DesignTokens.Layout.dockHeightDp)
-                .then(batch?.modifier ?: Modifier
-                    .clickable(onClick = onClick))
+                .clickable(onClick = onClick)
                 .padding(vertical = DesignTokens.Layout.folderTagRadiusDp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceLgDp),
@@ -2768,16 +2758,14 @@ private fun FavoriteEntryRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = track.title,
-                    color = if (isCurrent) {
-                        if (batch?.checked == true) palette.stoneHi else palette.stone
-                    } else if (missing) palette.ink2 else palette.inkBright,
+                    color = if (isCurrent) palette.stone else if (missing) palette.ink2 else palette.inkBright,
                     fontSize = DesignTokens.TypeSize.body,
                     fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.alpha(if (failed) dim else 1f),
                 )
-                MvLine(track.takeIf { row.linked }, interactive = batch == null) {
+                MvLine(track.takeIf { row.linked }) {
                     Text(
                         text = favoriteMeta(row),
                         color = palette.ink3,
@@ -2817,18 +2805,14 @@ private fun FavoriteEntryRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (batch != null) {
-                BatchCheck(batch, DesignTokens.Layout.nowBarCoverSizeDp)
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(DesignTokens.Layout.nowBarCoverSizeDp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onOpenMenu),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = DesignTokens.Layout.gutterDp)
-                }
+            Box(
+                modifier = Modifier
+                    .size(DesignTokens.Layout.nowBarCoverSizeDp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onOpenMenu),
+                contentAlignment = Alignment.Center,
+            ) {
+                TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = DesignTokens.Layout.gutterDp)
             }
         }
         Box(
@@ -3562,7 +3546,7 @@ private fun RuleSwitchItem(
 
 @Composable
 private fun DetailTrackRow(
-    selection: TrackSelection,
+    selection: TrackSelection? = null,
     track: Track,
     indexNumber: Int?,
     showAlbum: Boolean,
@@ -3574,7 +3558,7 @@ private fun DetailTrackRow(
 ) {
     val palette = LocalPalette.current
     val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp > DesignTokens.Layout.folderWideDp.value
-    val batch = batchRow(selection, track)
+    val batch = selection?.let { batchRow(it, track) }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier

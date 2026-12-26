@@ -1267,6 +1267,7 @@ internal fun PlaylistImportDialog(
             playbackResult { checkNotNull(session) { "未连接服务器" }.request("POST", "/api/client/v1/playlists/import/commit", body) }
                 .onSuccess { res ->
                     val imp = res.optJSONArray("imported")
+                    val changed = mutableSetOf<String>()
                     val lines = buildList {
                         if (imp != null) {
                             for (i in 0 until imp.length()) {
@@ -1278,7 +1279,10 @@ internal fun PlaylistImportDialog(
                                     "copied" -> "已建副本"
                                     else -> if (o.optString("id") == "favorites") "已合入收藏" else o.optString("action")
                                 }
-                                if (target == null) target = o.optString("id").takeIf { it.isNotBlank() && it != "favorites" }
+                                o.optString("id").takeIf { it.isNotBlank() && it != "favorites" }?.let {
+                                    changed += it
+                                    if (target == null) target = it
+                                }
                                 val skipped = o.optInt("skipped")
                                 add("${o.optString("name")}\n$action · 写入 ${o.optInt("added")} 首" +
                                     (if (skipped > 0) "，跳过 $skipped 首" else "") + o.optString("warning").let { if (it.isBlank()) "" else "\n$it" })
@@ -1286,6 +1290,7 @@ internal fun PlaylistImportDialog(
                         }
                     }
                     doneSummary = lines.joinToString("\n\n").ifBlank { "导入完成" }
+                    app?.networkRepository?.invalidatePlaylistTracks(changed)
                     onImported()
                 }
                 .onFailure { err -> errorMsg = err.message ?: "落库失败" }

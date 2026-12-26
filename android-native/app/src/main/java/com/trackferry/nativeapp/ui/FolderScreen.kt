@@ -394,6 +394,18 @@ private fun FolderArtContent(
     }
 }
 
+/** 点过滤后的行也按本层原序播放，重新加载等值曲目或有重复歌曲时不依赖对象身份。 */
+internal class FolderRows(tracks: List<Track>, filter: String = "") {
+    private val indices = filter.trim().lowercase().takeIf { it.isNotEmpty() }?.let { k ->
+        tracks.indices.filter { index ->
+            val track = tracks[index]
+            "${track.title} ${track.artist} ${track.album}".lowercase().contains(k)
+        }
+    }
+    val shown = indices?.map(tracks::get) ?: tracks
+    fun sourceIndex(row: Int) = indices?.get(row) ?: row
+}
+
 private data class FlatFolderTreeRow(
     val node: FolderNodePayload,
     val depth: Int,
@@ -740,12 +752,16 @@ fun FolderBrowseScreen(
                             val isPureCategory = folder.directTracks == 0 && folder.totalTracks > 0
                             val isMixed = folder.directTracks > 0 && folder.childCount > 0
                             val effSort = trackSort.ifBlank { if (d.listening.byTitle) "title" else "source" }
-                            val filteredTracks by androidx.compose.runtime.produceState(d.tracks, d.tracks, trackFilter) {
-                                val k = trackFilter.trim().lowercase()
-                                value = if (k.isEmpty()) d.tracks else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                                    d.tracks.filter { "${it.title} ${it.artist} ${it.album}".lowercase().contains(k) }
+                            val rows = androidx.compose.runtime.key(d.tracks) {
+                                val all = remember { FolderRows(d.tracks) }
+                                androidx.compose.runtime.produceState(all, trackFilter) {
+                                    val filter = trackFilter
+                                    value = if (filter.isBlank()) all else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                        FolderRows(d.tracks, filter)
+                                    }
                                 }
-                            }
+                            }.value
+                            val filteredTracks = rows.shown
                             val selection = rememberTrackSelection("folder:" + activeFolderId, filteredTracks)
                             val bottomPad = contentBottomClearance(hasNowBar = currentTrackId != null || selection.active)
                             val activeRuleBadges = remember(d.randomExcluded, d.inheritedFrom, d.listening) {
@@ -1272,10 +1288,7 @@ fun FolderBrowseScreen(
                                             onClick = {
                                                 playJob?.cancel()
                                                 if (d.tracks.size > ListRules.MAX_QUEUE) failed("一次最多播放 20,000 首，请选择较小的歌单")
-                                                else {
-                                                    val at = if (filteredTracks === d.tracks) idx else d.tracks.indexOfFirst { it === track }
-                                                    if (at >= 0) onPlayFolderQueue(d.tracks, at, 0L, d.listId, d.listening.ordered)
-                                                }
+                                                else onPlayFolderQueue(d.tracks, rows.sourceIndex(idx), 0L, d.listId, d.listening.ordered)
                                             }, onToggleFavorite = { favoriteAction?.invoke(song) }, onOpenMenu = { onOpenTrackMenu(song) })
                                     }
                                 }
@@ -1288,13 +1301,17 @@ fun FolderBrowseScreen(
 
         // 页面在底栏和迷你播放条下面，抽屉要开在自己的窗口里才盖得住它们；返回键也先关抽屉
         val activeTree = tree
-        if (treeSheetOpen && activeTree != null) FolderTreeSheet(
-            tree = activeTree,
-            activeId = activeFolderId,
-            onDismiss = { treeSheetOpen = false },
-            onSelect = navigateFolder,
-            onPlay = { playFolder(it.id, it.directTracks == 0) },
-        )
+        if (treeSheetOpen && activeTree != null) {
+            // 在多选之后注册，系统返回交给页面时也先收起目录树。
+            BackHandler(enabled = active) { treeSheetOpen = false }
+            FolderTreeSheet(
+                tree = activeTree,
+                activeId = activeFolderId,
+                onDismiss = { treeSheetOpen = false },
+                onSelect = navigateFolder,
+                onPlay = { playFolder(it.id, it.directTracks == 0) },
+            )
+        }
     }
 }
 

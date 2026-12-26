@@ -2037,6 +2037,10 @@ private fun SortGlyph(tint: Color) {
     }
 }
 
+internal fun playlistResumeIndex(sorted: List<Track>, resumeIdx: Int, resumeTrackId: String): Int =
+    if (resumeTrackId.isBlank() || sorted.getOrNull(resumeIdx)?.id == resumeTrackId) resumeIdx
+    else sorted.indexOfFirst { it.id == resumeTrackId }.takeIf { it >= 0 } ?: resumeIdx
+
 private class PlaylistView(
     val sorted: List<Track>, val shown: List<Track>, val playable: List<Track>,
     val positions: Map<Track, Int>, val resume: Int,
@@ -2201,8 +2205,7 @@ internal fun PlaylistDetailScreen(
                 it.title.lowercase().contains(k) || it.artist.lowercase().contains(k) ||
                     it.album.lowercase().contains(k) || PinyinSearch.matches(it.title, k)
             }
-            val resume = if (resumeTrackId.isBlank()) resumeIdx else sorted.indexOfFirst { it.id == resumeTrackId }
-                .takeIf { it >= 0 } ?: resumeIdx
+            val resume = playlistResumeIndex(sorted, resumeIdx, resumeTrackId)
             val positions = java.util.IdentityHashMap<Track, Int>()
             val playable = sorted.filter {
                 val row = rows[it]

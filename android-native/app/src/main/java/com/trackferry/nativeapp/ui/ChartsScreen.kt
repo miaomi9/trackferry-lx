@@ -626,6 +626,7 @@ fun ChartsScreen(
                                                 val row = res.optJSONObject("list") ?: res
                                                 check(row.optString("guid").isNotBlank() || row.optString("id").isNotBlank()) { "没有收到新歌单" }
                                                 val created = com.trackferry.nativeapp.network.ClientApiService.parsePlaylistObject(row, app.activeBaseUrl())
+                                                app.networkRepository.invalidatePlaylistTracks(setOf(created.guid, created.id))
                                                 created to res.optInt("added", activeBoard.items.size)
                                             } else {
                                                 check(app.switchingRepository.isSandboxMode()) { "未能连接榜单，无法保存" }

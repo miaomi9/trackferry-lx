@@ -21,6 +21,23 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class QueueAndAllSongsTest {
+    @Test fun folderRowsKeepTheOriginalIndexAcrossReloadAndFiltering() {
+        val song = tracks(1).single().copy(title = "甲")
+        val source = listOf(song, song.copy(id = "other", title = "乙"), song)
+        val refreshed = source.map { it.copy() }
+        val rows = FolderRows(source, "甲")
+        assertEquals(listOf(0, 2), rows.shown.indices.map(rows::sourceIndex))
+        assertEquals(2, FolderRows(refreshed, "甲").sourceIndex(1))
+        assertEquals(2, FolderRows(refreshed).sourceIndex(2))
+    }
+
+    @Test fun playlistResumeUsesTheSavedOccurrenceBeforeLookingUpTheSong() {
+        val songs = tracks(2)
+        val queue = songs + songs.first().copy()
+        assertEquals(2, playlistResumeIndex(queue, 2, queue.first().id))
+        assertEquals(1, playlistResumeIndex(queue, 2, queue[1].id))
+    }
+
     @Test fun playbackFailureMarksOnlyThePressedRowAndRetryClearsIt() = runBlocking {
         val track = tracks(1).single()
         val loading = com.trackferry.nativeapp.model.PlaybackSnapshot(listOf(track), isBuffering = true)

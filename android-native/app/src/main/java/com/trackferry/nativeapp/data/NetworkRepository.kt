@@ -503,6 +503,24 @@ class NetworkRepository(
 
     fun getCachedPlaylistTracks(playlistId: String): List<Track> = playlistTracksCache[playlistId].orEmpty()
 
+    /** 快捷播放先读曲目缓存，再读目录里的编号。写入后两份都要失效，避免目录刷新沿用旧编号。 */
+    internal fun invalidatePlaylistTracks(ids: Set<String>, countDelta: Int = 0) {
+        if (ids.isEmpty()) return
+        playlistRevision.incrementAndGet()
+        ids.forEach { playlistTracksCache.remove(it) }
+        _library.value.playlists.forEach { list ->
+            if (list.id in ids) playlistTracksCache.remove(list.guid)
+            if (list.guid in ids) playlistTracksCache.remove(list.id)
+        }
+        _library.update { snapshot ->
+            snapshot.copy(playlists = snapshot.playlists.map { list ->
+                if (list.id !in ids && list.guid !in ids) list
+                else list.copy(trackIds = emptyList(), trackCount = (list.trackCount + countDelta).coerceAtLeast(0))
+            })
+        }
+        persistMirrorAsync()
+    }
+
     fun streamRefForTrackId(trackId: String): String =
         if (trackId.toLongOrNull() != null) trackId else "online:${trackId.removePrefix("online:")}"
 
@@ -926,7 +944,9 @@ class NetworkRepository(
             WriteResults.parse(session.request("POST", "/api/lists/playlist-writes/batch", body.put("songs", songs)), ids)
         }
         session.checkCurrent()
-        ids.forEach { playlistTracksCache.remove(it) }
+        invalidatePlaylistTracks(results.targets.filter {
+            it.status in setOf("changed", "queued", "unchanged") || it.added > 0 || it.queued > 0
+        }.mapTo(mutableSetOf()) { it.id })
         scope.launch { if (session.current()) refreshPlaylists() }
         return results
     }
@@ -981,10 +1001,11 @@ class NetworkRepository(
             song.remove("title")
             song.remove("artist")
             val reply = confirmedWrite("POST", "/api/library/playlists/${encodePathSegment(playlistId)}/tracks", song).getOrThrow()
-            if (reply.optBoolean("queued")) onWriteError("正在转存，入库后自动加入歌单")
-            else if (reply.getBoolean("changed")) {
-                if (track != null) playlistTracksCache.computeIfPresent(playlistId) { _, rows -> rows + track }
-                updatePlaylist(playlistId) { it.copy(trackIds = it.trackIds + trackId, trackCount = it.trackCount + 1) }
+            if (reply.optBoolean("queued")) {
+                invalidatePlaylistTracks(setOf(playlistId))
+                onWriteError("正在转存，入库后自动加入歌单")
+            } else if (reply.getBoolean("changed")) {
+                invalidatePlaylistTracks(setOf(playlistId), countDelta = 1)
             }
             return
         }
@@ -993,12 +1014,12 @@ class NetworkRepository(
         val result = TfCoreBridge.writeOutcome(response, listOf(playlistId)) ?: error("未收到歌单写入结果")
         check(result.getString("error").isBlank()) { result.getString("error") }
         if (result.optInt("queued") > 0) {
+            invalidatePlaylistTracks(setOf(playlistId))
             onWriteError("正在转存，入库后自动加入歌单")
             return
         }
         if (result.optInt("changed") > 0) {
-            if (track != null) playlistTracksCache.computeIfPresent(playlistId) { _, rows -> rows + track }
-            updatePlaylist(playlistId) { it.copy(trackIds = it.trackIds + trackId, trackCount = it.trackCount + 1) }
+            invalidatePlaylistTracks(setOf(playlistId), countDelta = 1)
         }
     }
 
@@ -1022,13 +1043,8 @@ class NetworkRepository(
         val changed = response.opt("changed") as? Boolean ?: error("服务器未确认移除结果，请刷新歌单")
         // 条目标识过期时歌还在，本地不能先删
         if (!changed) return false
-        playlistTracksCache.remove(playlistId)
         playlistEntryRefMap.remove("$playlistId|$trackId", ref)
-        updatePlaylist(playlistId) { playlist ->
-            val ids = playlist.trackIds.toMutableList()
-            val present = ids.remove(trackId)
-            playlist.copy(trackIds = ids, trackCount = if (present) (playlist.trackCount - 1).coerceAtLeast(0) else playlist.trackCount)
-        }
+        invalidatePlaylistTracks(setOf(playlistId), countDelta = -1)
         return true
     }
 
@@ -1045,6 +1061,8 @@ class NetworkRepository(
         if (!response.has("local")) response.put("local", source == "local")
         if (!response.has("name")) response.put("name", trimmed)
         val playlist = ClientApiService.parsePlaylistObject(response).copy(updatedLabel = "刚刚创建")
+        playlistTracksCache.remove(guid)
+        playlistTracksCache.remove(playlist.id)
         playlistRevision.incrementAndGet()
         _library.update { snap ->
             snap.copy(playlists = listOf(playlist) + snap.playlists.filterNot { it.id == playlist.id || it.guid == guid })
@@ -1095,6 +1113,7 @@ class NetworkRepository(
         val list = response.optJSONObject("list") ?: response
         val id = list.optString("guid").ifBlank { list.optString("id") }
         if (id.isBlank()) return Result.failure(IllegalStateException("未收到歌单编号"))
+        playlistTracksCache.remove(id)
         val created = NeteasePlaylist(
             id = id,
             name = list.optString("name", "网易云歌单"),
@@ -1123,12 +1142,12 @@ class NetworkRepository(
             check(it.optString("guid") == id) { "服务端未确认这张歌单" }
             check(it.optString("sync_error").isBlank()) { it.optString("sync_error") }
             it
-        }.onSuccess { playlistTracksCache.remove(id) }
+        }.onSuccess { invalidatePlaylistTracks(setOf(id)) }
         _library.update { current ->
             current.copy(
                 neteasePlaylists = current.neteasePlaylists.map { pl ->
                     if (pl.id != id) pl else result.fold(
-                        onSuccess = { pl.copy(syncedAtMs = it.optLong("synced_ms", pl.syncedAtMs), trackCount = it.optInt("trackCount", pl.trackCount), syncError = null) },
+                        onSuccess = { pl.copy(syncedAtMs = it.optLong("synced_ms", pl.syncedAtMs), trackCount = it.optInt("trackCount", pl.trackCount), syncError = null, entries = emptyList()) },
                         onFailure = { pl.copy(syncError = it.message ?: "同步失败") },
                     )
                 }
@@ -1139,6 +1158,7 @@ class NetworkRepository(
 
     override suspend fun unfollowNeteasePlaylist(id: String): Result<Unit> {
         confirmedWrite("DELETE", "/api/lists/${encodePathSegment(id)}", null).getOrElse { return Result.failure(it) }
+        playlistTracksCache.remove(id)
         val rawKey = id.substringAfterLast(':')
         _library.update { current ->
             current.copy(
@@ -1170,12 +1190,11 @@ class NetworkRepository(
             updatedLabel = "刚刚转存",
             trackCount = saved.optInt("trackCount", tracks.size),
         )
-        if (tracks.isNotEmpty()) {
-            playlistTracksCache[savedId] = tracks
-        }
+        playlistRevision.incrementAndGet()
+        if (tracks.isNotEmpty()) playlistTracksCache[savedId] = tracks else playlistTracksCache.remove(savedId)
         _library.update { snap ->
             snap.copy(
-                playlists = listOf(playlist) + snap.playlists,
+                playlists = listOf(playlist) + snap.playlists.filterNot { it.id == savedId || it.guid == savedId },
             )
         }
         persistMirrorAsync()

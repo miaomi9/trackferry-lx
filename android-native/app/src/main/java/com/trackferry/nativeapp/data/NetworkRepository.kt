@@ -1394,8 +1394,18 @@ class NetworkRepository(
         postAdminJson(baseUrl, token, "GET", "/api/library/playlists?source=all", null).map { res ->
             val allPlaylists = ClientApiService.parsePlaylistsJson(res.toString(), baseUrl)
             android.util.Log.i("TfCore", "歌单已刷新：count=${allPlaylists.size}，rawKeys=${res.names()}")
-            if (gen == syncGeneration.get() && revision == playlistRevision.get() && res.optJSONArray("playlists") != null &&
-                (allPlaylists.isNotEmpty() || res.optJSONArray("unavailable").let { it == null || it.length() == 0 })) {
+            val unavailable = res.optJSONArray("unavailable")?.let { items ->
+                (0 until items.length()).mapNotNull { items.optJSONObject(it)?.optString("name")?.takeIf(String::isNotBlank) }
+            }.orEmpty()
+            if (gen == syncGeneration.get() && revision == playlistRevision.get() && res.optJSONArray("playlists") != null) {
+                val sources = ClientApiService.playlistSources(res)
+                if (allPlaylists.isEmpty() && unavailable.isNotEmpty()) {
+                    _library.update { cur ->
+                        if (gen != syncGeneration.get() || revision != playlistRevision.get()) cur
+                        else cur.copy(playlistSources = sources, unavailablePlaylists = unavailable)
+                    }
+                    return@map allPlaylists
+                }
                 val prevById = _library.value.playlists.associateBy { it.id }
                 val mergedPls = allPlaylists.map { pl ->
                     val prev = prevById[pl.id] ?: prevById[pl.guid]
@@ -1403,10 +1413,9 @@ class NetworkRepository(
                         pl.copy(trackIds = prev.trackIds)
                     } else pl
                 }
-                val sources = ClientApiService.playlistSources(res)
                 _library.update { cur ->
                     if (gen != syncGeneration.get() || revision != playlistRevision.get()) cur
-                    else cur.copy(playlists = mergedPls, playlistSources = sources)
+                    else cur.copy(playlists = mergedPls, playlistSources = sources, unavailablePlaylists = unavailable)
                 }
                 val handle = ensureRustLibraryHandle()
                 val plArr = res.optJSONArray("playlists")

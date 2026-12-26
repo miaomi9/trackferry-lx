@@ -153,7 +153,7 @@ sealed interface LibraryRoute {
     data object Root : LibraryRoute
     data class AlbumDetail(val albumId: String, val result: Album? = null) : LibraryRoute
     data class ArtistDetail(val artistId: String, val result: Artist? = null) : LibraryRoute
-    data class PlaylistDetail(val playlistId: String) : LibraryRoute
+    data class PlaylistDetail(val playlistId: String, val result: Playlist? = null) : LibraryRoute
     data class NeteasePlaylistDetail(val playlistId: String) : LibraryRoute
     /** 在线专辑、在线歌手（搜索页里点开的），只读，同网页 FixedListPage。 */
     data class OnlineShelfDetail(val shelf: OnlineShelf, val parent: OnlineShelf? = null) : LibraryRoute
@@ -338,7 +338,7 @@ fun LibraryScreen(
 
             is LibraryRoute.PlaylistDetail -> {
                 val pl = remember(library.playlists, r.playlistId) {
-                    library.playlists.firstOrNull { it.id == r.playlistId }
+                    library.playlists.firstOrNull { it.id == r.playlistId || it.guid == r.playlistId } ?: r.result
                 }
                 if (pl != null) {
                     val cachedTracks = application?.networkRepository?.getCachedPlaylistTracks(pl.guid.ifBlank { pl.id }).orEmpty()
@@ -479,7 +479,7 @@ fun LibraryScreen(
                     activeOutput = activeOutput,
                     onOpenOutputSheet = onOpenOutputSheet,
                     onBack = { route = LibraryRoute.Root },
-                    onOpenPlaylist = { route = LibraryRoute.PlaylistDetail(it) },
+                    onOpenPlaylist = { route = LibraryRoute.PlaylistDetail(it.id, it) },
                     onPlayPlaylist = { pl ->
                         scope.launch {
                             loadPlayablePlaylist(application, mirrorRepository, tracksById, pl)
@@ -1080,7 +1080,7 @@ private fun LibraryHomeContent(
                     ),
                     horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xlDp),
                 ) {
-                    keyedItemsIndexed(library.playlists, key = { _, it -> it.id }) { idx, pl ->
+                    keyedItemsIndexed(library.playlists.take(12), key = { _, it -> "pl_${it.id}" }) { idx, pl ->
                         PlaylistSquareTile(
                             playlist = pl,
                             markSpec = idx == 0,
@@ -1094,9 +1094,10 @@ private fun LibraryHomeContent(
                         )
                     }
                     // 同步来的网易云歌单不在曲库各来源的清单里，接在后面（同网页 `Playlists`）
-                    keyedItemsIndexed(library.neteasePlaylists, key = { _, it -> it.id }) { _, ne ->
+                    keyedItemsIndexed(library.neteasePlaylists.take(12), key = { _, it -> "ne_${it.id}" }) { _, ne ->
                         PlaylistSquareTile(
                             playlist = ne.asPlaylist(),
+                            subtitle = "网易云 · ${com.trackferry.nativeapp.core.grouped(ne.trackCount)} 首",
                             onOpen = { onOpenNeteasePlaylist(ne.id) },
                             onPlay = {
                                 val ready = ne.entries.mapNotNull { it.track }
@@ -1919,6 +1920,7 @@ internal fun PlaylistSquareTile(
     onPlay: () -> Unit,
     modifier: Modifier = Modifier,
     markSpec: Boolean = false,
+    subtitle: String = playlist.fromLabel,
 ) {
     val palette = LocalPalette.current
     val coverRadius = 14.dp
@@ -1958,6 +1960,10 @@ internal fun PlaylistSquareTile(
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+        )
+        if (subtitle.isNotBlank()) Text(
+            text = subtitle, color = palette.ink3, fontSize = DesignTokens.TypeSize.caption,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
 }

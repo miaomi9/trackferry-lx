@@ -201,8 +201,8 @@ internal fun PwaButton(
 @Composable
 private fun PwaKindChips(
     options: List<String>,
-    selected: String,
-    onSelect: (String) -> Unit,
+    selected: Int,
+    onSelect: (Int) -> Unit,
 ) {
     val palette = LocalPalette.current
     val chipShape = RoundedCornerShape(DesignTokens.Layout.gutterDp)
@@ -213,8 +213,8 @@ private fun PwaKindChips(
         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp + DesignTokens.Layout.dockCapsulePaddingDp / 2),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        options.forEach { opt ->
-            val isSelected = opt == selected
+        options.forEachIndexed { index, opt ->
+            val isSelected = index == selected
             Box(
                 modifier = Modifier
                     .heightIn(min = DesignTokens.Layout.dockLensRadiusDp)
@@ -228,7 +228,7 @@ private fun PwaKindChips(
                             shape = chipShape,
                         )
                     )
-                    .clickable { onSelect(opt) }
+                    .clickable { onSelect(index) }
                     .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -260,7 +260,7 @@ internal fun PlaylistsCatalogScreenV2(
     activeOutput: OutputTarget,
     onOpenOutputSheet: () -> Unit,
     onBack: () -> Unit,
-    onOpenPlaylist: (String) -> Unit,
+    onOpenPlaylist: (Playlist) -> Unit,
     onPlayPlaylist: (Playlist) -> Unit,
     onOpenNeteasePlaylist: (String) -> Unit,
     onPlayNeteasePlaylist: (NeteasePlaylist) -> Unit,
@@ -273,22 +273,37 @@ internal fun PlaylistsCatalogScreenV2(
     val isLive = AdminApiHelper.rememberIsLive(app)
     val currentMe by (app?.currentMe?.collectAsState() ?: remember { mutableStateOf(ClientMeInfo()) })
     val canManageNetease = !isLive || currentMe.canSettings
-    var query by remember { mutableStateOf("") }
-    var sourceFilter by remember { mutableStateOf("全部歌单") }
+    var query by rememberSaveable { mutableStateOf("") }
+    var sourceFilter by rememberSaveable { mutableStateOf("all") }
     var addingNetease by remember { mutableStateOf(false) }
-
-    val hasRemoteSources = remember(library.playlists) { library.playlists.any { !it.isLocal } }
-    val sourceOptions = remember(hasRemoteSources) {
-        if (hasRemoteSources) listOf("全部歌单", "TrackFerry 本地", "曲库歌单")
-        else listOf("全部歌单", "TrackFerry 本地")
+    val sources = library.playlistSources
+    val session = LocalListSession.current
+    val active = LocalTabActive.current
+    val live = songsOnline(app, isLive) && session != null
+    var selectedLists by remember(sourceFilter, session, live) { mutableStateOf<List<Playlist>?>(null) }
+    var readError by remember(sourceFilter, session, live) { mutableStateOf<String?>(null) }
+    var retry by remember { mutableStateOf(0) }
+    LaunchedEffect(sourceFilter, session, active, live, retry) {
+        if (!active || !live || app == null || session == null) return@LaunchedEffect
+        readError = null
+        playbackResult {
+            if (sourceFilter == "all") app.networkRepository.refreshPlaylists().getOrThrow()
+            else withContext(Dispatchers.IO) {
+                val id = URLEncoder.encode(sourceFilter, "UTF-8")
+                val result = session.request("GET", "/api/library/playlists?source=$id")
+                ClientApiService.parsePlaylistsJson(result.toString(), app.activeBaseUrl())
+            }
+        }.onSuccess { selectedLists = it }.onFailure { readError = it.message ?: "读取歌单失败" }
     }
-    val sourceFiltered = remember(library.playlists, sourceFilter) {
-        when (sourceFilter) {
-            "TrackFerry 本地" -> library.playlists.filter { it.isLocal }
-            "曲库歌单" -> library.playlists.filter { !it.isLocal }
-            else -> library.playlists
+    val sourceFiltered = remember(library.playlists, sourceFilter, selectedLists, live) {
+        when {
+            sourceFilter == "all" -> library.playlists
+            live -> selectedLists.orEmpty()
+            sourceFilter == "local" -> library.playlists.filter { it.isLocal }
+            else -> library.playlists.filter { it.guid.substringBefore('~') == sourceFilter }
         }
     }
+    val waiting = live && selectedLists == null && sourceFiltered.isEmpty()
     val filtered = remember(sourceFiltered, query) {
         val k = query.trim().lowercase()
         if (k.isEmpty()) sourceFiltered
@@ -297,7 +312,9 @@ internal fun PlaylistsCatalogScreenV2(
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
     val playlistCols = adaptiveGridColumns(phone = 2, tablet = 4, largeTablet = 4)
 
+    val list = rememberLazyListState()
     LazyColumn(
+        state = if (waiting) rememberLazyListState() else list,
         flingBehavior = rememberIosFlingBehavior(),
         contentPadding = PaddingValues(
             start = DesignTokens.Layout.gutterDp,
@@ -396,30 +413,38 @@ internal fun PlaylistsCatalogScreenV2(
                 )
             }
         }
-        if (hasRemoteSources) {
+        if (sources.size > 1) {
             item(key = "pls_sources") {
                 PwaKindChips(
-                    options = sourceOptions,
-                    selected = sourceFilter,
+                    options = listOf("全部歌单") + sources.map { it.name },
+                    selected = sources.indexOfFirst { it.id == sourceFilter } + 1,
                     onSelect = {
-                        sourceFilter = it
+                        sourceFilter = sources.getOrNull(it - 1)?.id ?: "all"
                         query = ""
                     },
                 )
             }
+        }
+        readError?.let { error -> item(key = "pls_error") {
+            ListMessage(error, failed = true) { PwaButton("重试", small = true, onClick = { retry++ }) }
+        } }
+        if (sourceFilter == "all" && library.unavailablePlaylists.isNotEmpty()) item(key = "pls_unavailable") {
+            ListMessage("${library.unavailablePlaylists.joinToString("、")}的歌单暂时读不到")
         }
         if (sourceFiltered.size > 12) {
             item(key = "pls_filter") {
                 CatalogFilterBar(query = query, onQueryChange = { query = it }, placeholder = "找歌单")
             }
         }
-        if (sourceFiltered.isEmpty()) {
+        if (waiting) {
+            if (readError == null) item { LoadingState("正在加载歌单…") }
+        } else if (sourceFiltered.isEmpty()) {
             item(key = "pls_empty") {
                 Text(
                     text = when (sourceFilter) {
-                        "TrackFerry 本地" -> "还没有本地歌单。"
-                        "曲库歌单" -> "这个曲库还没有歌单。"
-                        else -> "还没有歌单。"
+                        "local" -> "还没有本地歌单。"
+                        "all" -> "还没有歌单。"
+                        else -> "这个曲库还没有歌单。"
                     },
                     color = palette.ink3,
                     fontSize = DesignTokens.TypeSize.body,
@@ -447,7 +472,7 @@ internal fun PlaylistsCatalogScreenV2(
                     row.forEach { pl ->
                         PlaylistSquareTile(
                             playlist = pl,
-                            onOpen = { onOpenPlaylist(pl.id) },
+                            onOpen = { onOpenPlaylist(pl) },
                             onPlay = { onPlayPlaylist(pl) },
                             modifier = Modifier.weight(1f),
                         )
@@ -458,7 +483,7 @@ internal fun PlaylistsCatalogScreenV2(
         }
 
         // 1:1 移植 Library.tsx:240 + 955-1019 `NeteaseShelf`（网易云歌单）
-        if ((sourceFilter == "全部歌单" || sourceFilter == "TrackFerry 本地") && (canManageNetease || library.neteasePlaylists.isNotEmpty())) {
+        if ((sourceFilter == "all" || sourceFilter == "local") && (canManageNetease || library.neteasePlaylists.isNotEmpty())) {
             item(key = "ne_shelf_head") {
                 Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
                 Row(
@@ -604,7 +629,7 @@ private fun NeteasePlaylistTile(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = if (playlist.syncError != null) "上次没刷新成" else "${playlist.trackCount} 首",
+            text = if (playlist.syncError != null) "上次没刷新成" else "${grouped(playlist.trackCount)} 首",
             color = if (playlist.syncError != null) palette.heart else palette.ink3,
             fontSize = DesignTokens.TypeSize.caption,
             maxLines = 1,
@@ -2812,8 +2837,8 @@ internal fun FavoritesDetailScreen(
             Box(Modifier.padding(bottom = DesignTokens.Layout.spaceXlDp)) {
                 PwaKindChips(
                     options = sources.map { it.second },
-                    selected = sources[at].second,
-                    onSelect = { name -> sources.firstOrNull { it.second == name }?.let { list.requestScrollToItem(0); onSource(it.first) } },
+                    selected = at,
+                    onSelect = { list.requestScrollToItem(0); onSource(sources[it].first) },
                 )
             }
         }
@@ -3641,8 +3666,8 @@ private fun LibraryRandomRuleSection(
                         )
                         PwaKindChips(
                             options = listOf("${noun}原顺序", "按名称和集数"),
-                            selected = if (sortByTitle) "按名称和集数" else "${noun}原顺序",
-                            onSelect = { onSortByTitleChange(it == "按名称和集数") },
+                            selected = if (sortByTitle) 1 else 0,
+                            onSelect = { onSortByTitleChange(it == 1) },
                         )
                     }
                 }

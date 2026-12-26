@@ -9,6 +9,7 @@ import com.trackferry.nativeapp.model.OutputKind
 import com.trackferry.nativeapp.model.OutputTarget
 import com.trackferry.nativeapp.network.LiveFlow
 import kotlinx.coroutines.CancellationException
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -84,5 +85,23 @@ class PlaybackFeedbackTest {
         assertTrue(talkFrom("cover", "甲").contains("甲"))
         assertFalse(talkFrom("original", "甲").contains("甲"))
         assertEquals(talkFrom("", ""), talkFrom("cover", ""))
+    }
+
+    @Test fun actualPreloadedCopyOverridesTheRequestedSource() {
+        val ready = queuePrep(JSONObject("""{"state":"ready","as":{"source":"subsonic","origin":"netease"}}"""))!!
+        assertFalse(ready.dead)
+        assertEquals("subsonic", ready.source)
+        assertEquals("netease", ready.origin)
+        assertTrue(queuePrep(JSONObject("""{"state":"dead"}"""))!!.dead)
+        assertNull(queuePrep(JSONObject()))
+    }
+
+    @Test fun observedSpeakersRetainTheFailureDetail() {
+        val state = VoiceStatus().withObserver(JSONObject("""{"devices":[
+            {"name":"甲","state":"error","error":"网络断开"},{"name":"乙","state":"listening"}
+        ]}"""))
+        assertEquals(2, state.watching)
+        assertEquals("网络断开", state.devices.first().error)
+        assertEquals("listening", state.devices.last().state)
     }
 }

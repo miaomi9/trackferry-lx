@@ -57,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -2081,7 +2082,7 @@ internal fun historyNeedsMore(count: Int, page: Int, more: Boolean) = more && co
 /** 详情页压栈时保留已翻过的页和筛选，关掉记录后丢弃。 */
 internal class HistoryState {
     var entries by mutableStateOf<List<PlayHistoryEntry>>(emptyList())
-    var before by mutableStateOf(0L)
+    var before by mutableLongStateOf(0L)
     var more by mutableStateOf(true)
     var error by mutableStateOf<String?>(null)
     val kind = mutableStateOf("")
@@ -2172,8 +2173,8 @@ internal fun HistorySheetContent(
             }
         }
         val cursor = if (state.before > 0L) "&before=${state.before}" else ""
-        val cmds = AdminApiHelper.requestJson(app, "GET", "/api/commands?limit=$HISTORY_PAGE$cursor")
-            .getOrThrow().getJSONArray("commands")
+        val response = AdminApiHelper.requestJson(app, "GET", "/api/commands?limit=$HISTORY_PAGE$cursor").getOrThrow()
+        val cmds = if (response.isNull("commands") && response.has("commands")) JSONArray() else response.getJSONArray("commands")
         for (i in 0 until cmds.length()) {
             val c = cmds.optJSONObject(i) ?: continue
             val cmdId = c.optLong("id", i.toLong())
@@ -2813,7 +2814,11 @@ internal fun RecordDetailSheetContent(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (busy) PlaybackSpinner() else TfVectorIcon(icon = if (canReplay) TfIcon.Play else TfIcon.Search, tint = palette.inkInv, size = 16.dp)
+            if (busy) PlaybackSpinner() else TfVectorIcon(
+                icon = if (canReplay) TfIcon.Play else TfIcon.Search,
+                tint = palette.inkInv,
+                size = DesignTokens.Layout.space3xlDp,
+            )
             Spacer(Modifier.width(8.dp))
             Text(
                 text = if (canReplay) "在${target?.name ?: "原设备"}再放一次" else "去搜这首",
@@ -2831,7 +2836,7 @@ internal fun RecordDetailSheetContent(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Box(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f)) {
                 if (canReplay) InlineOutputPicker(targets, targetId, playback, liveSnapshot, replay = true, enabled = !busy) {
                     targetId = it
                     error = null
@@ -3702,9 +3707,8 @@ internal fun QualitySheetContent(
     var picking by remember(currentTrack?.id) { mutableStateOf<SongVersionRow?>(null) }
     var queryError by remember(currentTrack?.id) { mutableStateOf<String?>(null) }
     var pickError by remember(currentTrack?.id) { mutableStateOf<String?>(null) }
-    var probing by remember(currentTrack?.id) { mutableStateOf(false) }
+    var probing by remember(currentTrack?.id) { mutableStateOf(currentTrack != null && isLive) }
     var refreshNonce by remember(currentTrack?.id) { mutableIntStateOf(0) }
-    var techSummary by remember(currentTrack?.id) { mutableStateOf<String?>(null) }
     val versions = remember(currentTrack?.id) { mutableStateListOf<SongVersionRow>() }
 
     LaunchedEffect(currentTrack?.id, isLive, refreshNonce) {
@@ -3720,27 +3724,6 @@ internal fun QualitySheetContent(
         probing = true
         val qTitle = URLEncoder.encode(currentTrack.title, "UTF-8")
         val qArtist = URLEncoder.encode(currentTrack.artist, "UTF-8")
-        val trackIdNum = currentTrack.id.toLongOrNull()
-        val techPath = if (trackIdNum != null) {
-            "/api/tech?track=$trackIdNum"
-        } else {
-            val stripped = currentTrack.id.removePrefix("online:")
-            val cleanKey = if (stripped.contains(':')) stripped else "${currentTrack.sourceKey}:$stripped"
-            "/api/tech?online=${URLEncoder.encode(cleanKey, "UTF-8")}"
-        }
-        AdminApiHelper.requestJson(app, "GET", techPath).onSuccess { obj ->
-            val fmt = obj.optString("format").uppercase()
-            val kbps = obj.optInt("kbps", 0)
-            val sr = obj.optInt("sample_rate", 0)
-            val bits = obj.optInt("bits", 0)
-            val label = obj.optString("label")
-            val parts = buildList {
-                if (fmt.isNotBlank()) add(fmt)
-                if (bits > 0 && sr > 0) add("${bits}bit/${sr / 1000}kHz")
-                if (kbps > 0) add("${kbps}kbps")
-            }
-            techSummary = parts.joinToString(" · ").ifBlank { label.takeIf { it.isNotBlank() } }
-        }
         val freshParam = if (refreshNonce > 0) "&fresh=1" else ""
         AdminApiHelper.requestJson(app, "GET", "/api/versions?title=$qTitle&artist=$qArtist$freshParam").onSuccess { obj ->
             val arr = obj.optJSONArray("versions") ?: obj.optJSONArray("items")
@@ -3870,7 +3853,8 @@ internal fun QualitySheetContent(
 
         // 1:1 复刻 Quality.tsx:132-159
         Text(
-            text = "每个版本都实际取过一次，标的是真实格式和码率。点一下从当前进度接着放，后面排着的歌不变。",
+            text = "每个版本都实际取过一次，标的是真实格式和码率。" +
+                if (onSelectVersion != null || picking != null) "点一下从当前进度接着放，后面排着的歌不变。" else "等这首开始播放后才能换。",
             color = palette.ink2,
             fontSize = DesignTokens.TypeSize.micro,
             lineHeight = DesignTokens.TypeSize.bodyLineHeight,
@@ -4258,7 +4242,9 @@ internal fun SwitchOutputSheetContent(
                                 busyTargetId = target.id
                                 stageText = if (target.kind == OutputKind.Local) "正在切回本机…" else "正在读取进度…"
                                 scope.launch {
-                                    val res = onSwitchTo(target.id) { stage -> stageText = stage }
+                                    val res = playbackResult {
+                                        onSwitchTo(target.id) { stage -> stageText = stage }.getOrThrow()
+                                    }
                                     res.onSuccess { targetName ->
                                         busyTargetId = ""
                                         doneTargetId = target.id

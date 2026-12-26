@@ -641,7 +641,7 @@ fun TrackFerryRoot(
                                     seekReason = seekBlockReason(activeOutput.kind, playback.isBuffering || playback.remotePhase == "resuming",
                                         playback.durationMs, when (activeOutput.kind) {
                                             OutputKind.Local -> app.playbackController.localSeekable
-                                            OutputKind.XiaoAi -> liveSnapshot.onDeck(activeOutput.id)?.seek
+                                            OutputKind.XiaoAi -> liveSnapshot.onDeck(activeOutput.id)?.let { it.seek && it.runId > 0L } == true
                                             OutputKind.Tv, OutputKind.Cast -> app.playbackController.tvNow?.takeIf { it.device == activeOutput.id }?.seekable
                                         }),
                                     comments = comments,
@@ -1164,7 +1164,7 @@ fun TrackFerryRoot(
                                     onDismiss = { clearSheets() },
                                     onSelectTarget = { id ->
                                         app.haptics.lightTick()
-                                        app.playbackController.selectOutputForControl(id)
+                                        if (id != playback.outputTargetId) app.playbackController.selectOutputForControl(id)
                                     },
                                     onPlayNow = { track ->
                                         app.haptics.mediumClick()
@@ -1273,9 +1273,9 @@ fun TrackFerryRoot(
                                             app.setCurrentRouteQuality(tier, applyImmediately = true)
                                             if (sheetStack.size > 1) popSheet() else clearSheets()
                                         },
-                                        onSelectVersion = { ver ->
+                                        onSelectVersion = if (targetTrack == null || targetTrack.id != currentTrack?.id) null else { ver ->
                                             app.haptics.lightTick()
-                                            val base = checkNotNull(targetTrack) { "没有在放的歌" }
+                                            val base = targetTrack
                                             val activeBaseUrl = app.activeBaseUrl()
                                             val qualityKey = playback.qualityTier.key
                                             val nextId = when {
@@ -1401,13 +1401,7 @@ fun TrackFerryRoot(
                                         activeTargetId = playback.outputTargetId,
                                         onSwitchTo = { targetId, onStage ->
                                             app.haptics.mediumClick()
-                                            // 接力协议会直接起播，暂停时不能把它当作静默搬移。
-                                            val state = app.playbackStore.state.value
-                                            when {
-                                                !state.isPlaying -> Result.failure(IllegalStateException("播放已暂停，请先继续播放再切换输出"))
-                                                state.isBuffering -> Result.failure(IllegalStateException("正在缓冲，请稍后再切换输出"))
-                                                else -> app.playbackController.switchOutputTo(targetId, onStage)
-                                            }
+                                            app.playbackController.switchOutputTo(targetId, onStage, onlyPlaying = true)
                                         },
                                         onCompleted = { targetName ->
                                             clearSheets()

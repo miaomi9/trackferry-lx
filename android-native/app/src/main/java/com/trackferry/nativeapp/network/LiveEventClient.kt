@@ -45,7 +45,7 @@ data class LiveFlow(
     val source: String = "",
     val origin: String = "",
     val commandId: Long = 0L,
-    val seek: Boolean? = null,
+    val seek: Boolean = false,
 )
 
 data class LivePulse(
@@ -280,7 +280,8 @@ class LiveEventClient(
             return LiveFlow(
                 id = obj.optLong("id", 0L),
                 commandId = obj.optLong("command_id"),
-                seek = player?.takeIf { it.has("seek") }?.optBoolean("seek"),
+                // 服务端对 false 使用 omitempty，缺字段也表示不能拖动。
+                seek = player?.optBoolean("seek") == true,
                 kind = obj.optString("kind"),
                 deviceId = obj.optString("device_id"),
                 deviceName = obj.optString("device"),

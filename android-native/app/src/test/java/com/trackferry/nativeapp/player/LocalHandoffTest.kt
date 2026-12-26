@@ -174,6 +174,42 @@ class LocalHandoffTest {
         assertEquals(listOf("pause"), writes.map { it.getString("action") })
     }
 
+    @Test @Config(application = TrackFerryApp::class)
+    fun oneLocalReplayKeepsTvSelectedAndMediaControlsLocal() = withSession { phone, session ->
+        repository.refreshOutputs().getOrThrow()
+        phone.selectOutputForControl("tv")
+        waitForPlayer { phone.store.state.value.currentTrack?.id == "99" }
+        val song = FakeMvHost.track("17").copy(streamUrl = "$base/replay")
+        kotlinx.coroutines.coroutineScope {
+            val replay = launch { phone.replayLocal(song) }
+            waitForPlayer { replay.isCompleted }
+        }
+        assertTrue(session.isPlaying)
+        assertEquals("tv", phone.store.state.value.outputTargetId)
+        assertEquals("99", phone.store.state.value.currentTrack?.id)
+        session.pause()
+        assertFalse(session.playWhenReady)
+        session.seekTo(15_000L)
+        assertEquals(15_000L, session.currentPosition)
+        assertTrue(writes.isEmpty())
+        phone.selectOutputForControl("local")
+        assertEquals("17", phone.store.state.value.currentTrack?.id)
+        assertFalse(phone.store.state.value.isPlaying)
+        assertFalse(session.playWhenReady)
+    }
+
+    @Test fun pausedOutputCannotStartThroughTheSwitchButton() = runBlocking {
+        repository.refreshOutputs().getOrThrow()
+        val phone = controller()
+        try {
+            phone.store.setQueue(listOf(FakeMvHost.track("11")), autoPlay = false)
+            assertTrue(phone.switchOutputTo("tv", onlyPlaying = true).isFailure)
+            assertFalse(phone.store.state.value.isPlaying)
+            assertEquals("local", phone.store.state.value.outputTargetId)
+            assertTrue(writes.isEmpty())
+        } finally { phone.release() }
+    }
+
     @Test fun pausedVersionChangePreservesPositionAndUpcomingSongs() = runBlocking {
         val phone = controller()
         val exo = player()

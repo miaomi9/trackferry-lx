@@ -19,6 +19,11 @@ import com.trackferry.nativeapp.design.LocalHazeState
 import com.trackferry.nativeapp.design.ThemePreset
 import com.trackferry.nativeapp.design.TrackFerryTheme
 import com.trackferry.nativeapp.model.ArtworkPalette
+import com.trackferry.nativeapp.model.OutputKind
+import com.trackferry.nativeapp.model.OutputTarget
+import com.trackferry.nativeapp.model.PlayHistoryEntry
+import com.trackferry.nativeapp.model.PlaybackSnapshot
+import com.trackferry.nativeapp.network.LiveSnapshot
 import com.trackferry.nativeapp.model.Track
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -33,6 +38,35 @@ import org.robolectric.annotation.Config
 class TrackMenuSheetTest {
     @get:Rule
     val rule = createComposeRule()
+
+    @Test
+    fun replayPicksInlineAndKeepsTheSelectedDeviceOnFailure() {
+        val speaker = OutputTarget("speaker", "客厅", "", OutputKind.XiaoAi)
+        val local = OutputTarget("local", "本机", "", OutputKind.Local)
+        val entry = PlayHistoryEntry("cmd-8", "1", "风铃", "", "", "曲库", speaker.name, 0L,
+            ArtworkPalette(Color.Blue, Color.White, Color.Black), deviceId = speaker.id)
+        val sent = mutableListOf<String>()
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                CompositionLocalProvider(LocalHazeState provides null, LocalGlassBlurEnabled provides false) {
+                    GlassBottomSheet(visible = true, title = "这条点歌", onDismiss = {}) {
+                        RecordDetailSheetContent(entry, listOf(local, speaker), PlaybackSnapshot(), LiveSnapshot(),
+                            onReplay = { _, target -> sent.add(target.id); error("测试断网") })
+                    }
+                }
+            }
+        }
+        fun node(text: String) = rule.onNodeWithText(text, useUnmergedTree = true)
+        node("在客厅再放一次").performScrollTo().performClick()
+        node("测试断网").performScrollTo().assertIsDisplayed()
+        node("换地方").performScrollTo().performClick()
+        node("本机").performScrollTo()
+        assertTrue(node("换地方").getUnclippedBoundsInRoot().bottom <= node("本机").getUnclippedBoundsInRoot().top)
+        node("本机").performClick()
+        node("在本机再放一次").performScrollTo().performClick()
+        node("测试断网").performScrollTo().assertIsDisplayed()
+        assertEquals(listOf("speaker", "local"), sent)
+    }
 
     @Test
     fun shortScreenScrollsToSearchActionAndClicksIt() {
@@ -67,7 +101,7 @@ class TrackMenuSheetTest {
                             TrackMenuSheetContent(
                                 track = track,
                                 targets = emptyList(),
-                                playback = com.trackferry.nativeapp.model.PlaybackSnapshot(),
+                                playback = PlaybackSnapshot(),
                                 onDismiss = {},
                                 onSelectTarget = {},
                                 onPlayNow = {},

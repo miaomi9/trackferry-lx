@@ -107,9 +107,12 @@ class TrackFerryPlaybackService : MediaLibraryService() {
         private val app: TrackFerryApp,
     ) : ForwardingPlayer(exo) {
 
+        // 记录里指定本机重放时，通知栏指向本机这首，不把通知栏的操作发给正在查看的音箱。
+        private val replay get() = app.playbackController.sessionIsLocalReplay
+
         override fun getAvailableCommands(): Player.Commands {
             val base = super.getAvailableCommands()
-            val hasQueue = app.playbackStore.state.value.queue.isNotEmpty()
+            val hasQueue = !replay && app.playbackStore.state.value.queue.isNotEmpty()
             return base.buildUpon()
                 .add(COMMAND_PLAY_PAUSE)
                 .add(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
@@ -130,7 +133,7 @@ class TrackFerryPlaybackService : MediaLibraryService() {
                 COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
                 COMMAND_SEEK_TO_NEXT,
                 COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-                -> app.playbackStore.state.value.queue.isNotEmpty()
+                -> !replay && app.playbackStore.state.value.queue.isNotEmpty()
                 COMMAND_PLAY_PAUSE,
                 COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
                 -> true
@@ -138,28 +141,28 @@ class TrackFerryPlaybackService : MediaLibraryService() {
             }
         }
 
-        override fun hasNextMediaItem(): Boolean = app.playbackStore.state.value.queue.size > 1
+        override fun hasNextMediaItem(): Boolean = !replay && app.playbackStore.state.value.queue.size > 1
 
-        override fun hasPreviousMediaItem(): Boolean = app.playbackStore.state.value.queue.size > 1
+        override fun hasPreviousMediaItem(): Boolean = !replay && app.playbackStore.state.value.queue.size > 1
 
         override fun seekToNext() {
-            app.playbackController.nextTrack()
+            if (!replay) app.playbackController.nextTrack()
         }
 
         override fun seekToNextMediaItem() {
-            app.playbackController.nextTrack()
+            if (!replay) app.playbackController.nextTrack()
         }
 
         override fun seekToPrevious() {
-            app.playbackController.prevTrack()
+            if (!replay) app.playbackController.prevTrack()
         }
 
         override fun seekToPreviousMediaItem() {
-            app.playbackController.prevTrack()
+            if (!replay) app.playbackController.prevTrack()
         }
 
         override fun seekTo(positionMs: Long) {
-            app.playbackController.seekTo(positionMs)
+            if (replay) super.seekTo(positionMs) else app.playbackController.seekTo(positionMs)
         }
 
         override fun play() {
@@ -177,7 +180,8 @@ class TrackFerryPlaybackService : MediaLibraryService() {
             if (app.mv.takeKey(KeyEvent.KEYCODE_MEDIA_STOP, down = true)) return
             app.mv.onPress(false)
             // 划掉媒体通知也会触发停止，不能因此暂停远端设备。
-            if (app.playbackStore.state.value.outputTargetId == "local") {
+            if (replay) app.playbackController.pauseFromSession()
+            else if (app.playbackStore.state.value.outputTargetId == "local") {
                 app.playbackController.pauseFromSession()
                 // 还在取流时播放器可能一直空闲，收不到状态变化回调。
                 app.playbackStore.setBuffering(false)

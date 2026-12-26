@@ -176,6 +176,12 @@ class TrackFerryPlaybackService : MediaLibraryService() {
             // 直接发来的停止命令也先交给 MV。还在加载时，停歌并记住不要自动起播。
             if (app.mv.takeKey(KeyEvent.KEYCODE_MEDIA_STOP, down = true)) return
             app.mv.onPress(false)
+            // 划掉媒体通知也会触发停止，不能因此暂停远端设备。
+            if (app.playbackStore.state.value.outputTargetId == "local") {
+                app.playbackController.pauseFromSession()
+                // 还在取流时播放器可能一直空闲，收不到状态变化回调。
+                app.playbackStore.setBuffering(false)
+            }
             super.stop()
         }
 

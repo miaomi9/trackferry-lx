@@ -270,7 +270,7 @@ public sealed class MvController(IMvHost host)
     }
 
     /// <summary>管理员改了这首歌的 MV：用新的列表接着放；不要了或空了就关掉。</summary>
-    public async Task ApplyItemsAsync(IReadOnlyList<MvItem> items)
+    public async Task ApplyItemsAsync(IReadOnlyList<MvItem> items, Func<bool>? currentSave = null)
     {
         if (_show is not { } before) return;
         if (items.Count == 0)
@@ -281,7 +281,7 @@ public sealed class MvController(IMvHost host)
         var trackId = before.Track.Id;
         var run = _run;
         var can = await host.AbilityAsync();
-        if (run != _run || _show is null || _show.Track.Id != trackId) return;
+        if (run != _run || _show is null || _show.Track.Id != trackId || currentSave?.Invoke() == false) return;
         var current = _show.Item;
         var same = current is not null ? items.FirstOrDefault(x => x.Id == current.Id) : null;
         var next = same is not null && MvRules.Verdict(same, can).Fit != MvFit.No ? same : MvRules.Choose(items, can);

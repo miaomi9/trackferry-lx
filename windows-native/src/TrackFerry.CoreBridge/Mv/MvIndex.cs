@@ -24,7 +24,8 @@ public sealed class MvIndex(Func<string, Task<MvListAnswer>> ask, Func<DateTimeO
     private HashSet<string> _tracks = new(StringComparer.Ordinal);
     private string _tag = "";
     private DateTimeOffset _asked = DateTimeOffset.MinValue;
-    private int _account;
+    private int _revision; // 换账号或改配后，之前读取的清单和视频不能再写回缓存
+    private readonly Dictionary<string, int> _saving = new(StringComparer.Ordinal);
     private bool _anyVideo;
     private bool? _adminSupported;
 
@@ -66,14 +67,14 @@ public sealed class MvIndex(Func<string, Task<MvListAnswer>> ask, Func<DateTimeO
 
     public async Task RefreshAsync()
     {
-        var account = _account;
+        var revision = _revision;
         _asked = _now();
         // 没有配上的歌、但之前视频池里还有视频时，不带 ETag，避免清光 MV 文件夹后命中空列表的 304 而漏掉重查视频池。
         var sendTag = _tracks.Count == 0 && _anyVideo ? "" : _tag;
         MvListAnswer answer;
         try { answer = await ask(sendTag); }
         catch { return; } // 暂时连不上：保持原样
-        if (account != _account) return;
+        if (revision != _revision) return;
         var adminSupported = answer.AdminSupported ?? _adminSupported;
         if (answer.Tracks is null)
         {
@@ -95,7 +96,8 @@ public sealed class MvIndex(Func<string, Task<MvListAnswer>> ask, Func<DateTimeO
     /// <summary>换了账号或服务器：上一家的不能留着，正在问的也不算。</summary>
     public void Reset()
     {
-        _account++;
+        _revision++;
+        _saving.Clear();
         _tag = "";
         _asked = DateTimeOffset.MinValue;
         _items.Clear();
@@ -110,9 +112,9 @@ public sealed class MvIndex(Func<string, Task<MvListAnswer>> ask, Func<DateTimeO
     public async Task<IReadOnlyList<MvItem>> ItemsAsync(string track, Func<string, Task<IReadOnlyList<MvItem>>> read)
     {
         if (_items.TryGetValue(track, out var known)) return known;
-        var account = _account;
+        var revision = _revision;
         var items = await read(track);
-        if (account == _account && items.Count > 0) _items[track] = items;
+        if (revision == _revision && items.Count > 0) _items[track] = items;
         return items;
     }
 
@@ -124,5 +126,26 @@ public sealed class MvIndex(Func<string, Task<MvListAnswer>> ask, Func<DateTimeO
     {
         if (items.Count == 0) _items.Remove(track);
         else _items[track] = items;
+    }
+
+    /// <summary>保存成功后弹窗就关闭了；刷新清单和检查解码能力期间，同一首歌可能又改配过。</summary>
+    public async Task<bool> ApplySavedAsync(string track, IReadOnlyList<MvItem> items, MvController mv, Func<bool> connected)
+    {
+        var save = _saving[track] = ++_revision;
+        bool Latest() => _saving.TryGetValue(track, out var last) && last == save;
+        bool Current() => Latest() && connected();
+        try
+        {
+            Forget(track);
+            await RefreshAsync();
+            if (!Current()) return false;
+            Remember(track, items);
+            if (mv.Show?.Track.Id == track) await mv.ApplyItemsAsync(items, Current);
+            return Current();
+        }
+        finally
+        {
+            if (Latest()) _saving.Remove(track);
+        }
     }
 }

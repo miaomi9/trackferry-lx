@@ -297,6 +297,55 @@ public sealed class MvAdminTests : IDisposable
         Assert.Equal(1, Volatile.Read(ref asked));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EarlierMatchCannotOverwriteLaterChoice(bool waitingForList)
+    {
+        var first = new MvItem(1, "一", "mp4", "h264", "aac", 1920, 1080, 90_000, 1000, false);
+        var old = first with { Id = 2, Name = "二" };
+        var host = new FakeMvHost([first], () => Task.FromResult<MvAbility>((_, _) => true));
+        var mv = new MvController(host);
+        mv.Open(Song("1"));
+        var list = new TaskCompletionSource<MvListAnswer>();
+        var ability = new TaskCompletionSource<MvAbility>();
+        var latest = new MvListAnswer("new", ["1", "2"]);
+        var firstRequest = waitingForList;
+        var index = new MvIndex(_ => firstRequest ? list.Task : Task.FromResult(latest));
+        if (!waitingForList) host.Ability = () => ability.Task;
+        var pending = index.ApplySavedAsync("1", [first, old], mv, () => true);
+
+        // 第二次选回正在看的视频，不会重新打开播放器。
+        firstRequest = false;
+        host.Ability = () => Task.FromResult<MvAbility>((_, _) => true);
+        Assert.True(await index.ApplySavedAsync("1", [first], mv, () => true));
+        list.SetResult(new MvListAnswer("old", ["1"]));
+        ability.SetResult((_, _) => true);
+        var accepted = await pending;
+        Assert.True(index.Has("2"));
+        Assert.Equal(first, Assert.Single(await index.ItemsAsync("1", _ => throw new InvalidOperationException())));
+        Assert.Equal(first, Assert.Single(mv.Show!.Items));
+        Assert.False(accepted);
+    }
+
+    [Fact]
+    public async Task MatchingAnotherSongDoesNotDiscardTheFirstChoice()
+    {
+        var a = new MvItem(1, "一", "mp4", "h264", "aac", 1920, 1080, 90_000, 1000, false);
+        var b = a with { Id = 2, Name = "二" };
+        var mv = new MvController(new FakeMvHost([], () => Task.FromResult<MvAbility>((_, _) => true)));
+        var wait = new TaskCompletionSource<MvListAnswer>();
+        var answers = new Queue<Task<MvListAnswer>>([wait.Task, Task.FromResult(new MvListAnswer("new", ["1", "2"]))]);
+        var index = new MvIndex(_ => answers.Dequeue());
+        var pending = index.ApplySavedAsync("1", [a], mv, () => true);
+        Assert.True(await index.ApplySavedAsync("2", [b], mv, () => true));
+        wait.SetResult(new MvListAnswer("old", ["1"]));
+        Assert.True(await pending);
+        Assert.True(index.Has("2"));
+        Assert.Equal(a, Assert.Single(await index.ItemsAsync("1", _ => throw new InvalidOperationException())));
+        Assert.Equal(b, Assert.Single(await index.ItemsAsync("2", _ => throw new InvalidOperationException())));
+    }
+
     [Fact]
     public async Task ApplyItemsAfterPauseAutoPlaysAndIgnoresChangedSong()
     {

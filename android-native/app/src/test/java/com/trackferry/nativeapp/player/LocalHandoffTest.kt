@@ -68,6 +68,9 @@ class LocalHandoffTest {
     @Volatile private var tvPhase = "playing"
     /** 关着时 missing 一直取不到流，打开才报错。 */
     @Volatile private var fetching = CountDownLatch(0)
+    /** 关着时 POST handoff 暂停等待，模拟目标音箱/电视确认过程。 */
+    @Volatile private var handoffGate = CountDownLatch(0)
+    @Volatile private var handoffSent = CountDownLatch(0)
     private val api = ClientApiService(OkHttpClient.Builder().addInterceptor { chain ->
         val body = when (chain.request().url.pathSegments.last()) {
             "outputs" -> """{"tvs":[{"id":"tv","online":true}],"speakers":[{"id":"speaker","online":true}]}"""
@@ -87,6 +90,8 @@ class LocalHandoffTest {
                 else {
                     val buffer = Buffer().also { chain.request().body!!.writeTo(it) }
                     handoffs.add(JSONObject(buffer.readUtf8()))
+                    handoffSent.countDown()
+                    handoffGate.await()
                     """{"confirmed":true}"""
                 }
             }
@@ -260,6 +265,118 @@ class LocalHandoffTest {
             assertEquals(Player.STATE_IDLE, exo.playbackState)
             assertFalse(exo.playWhenReady)
         } finally { phone.release() }
+    }
+
+    @Test fun waitingRecoveryUpdatesSeekPositionAndStopsAtEndOfQueue() = runBlocking {
+        val phone = controller()
+        val exo = player()
+        phone.attachExternalPlayer(exo)
+        try {
+            phone.store.setPlayMode(PlayMode.Sequential)
+            phone.playQueue(listOf(FakeMvHost.track("11").copy(streamUrl = "$base/missing")), startFromMs = 23_000L)
+            waitForPlayer { exo.playerError != null }
+            assertFalse(phone.store.state.value.isPlaying)
+
+            // 拖进度和按上一首回开头不撤销续播，续播从新位置开始
+            phone.seekTo(45_000L)
+            phone.resumeAfterRoute()
+            assertEquals(Player.STATE_BUFFERING, exo.playbackState)
+            assertEquals(45_000L, exo.currentPosition)
+            waitForPlayer { exo.playerError != null }
+
+            phone.prevTrack()
+            phone.resumeAfterRoute()
+            assertEquals(Player.STATE_BUFFERING, exo.playbackState)
+            assertEquals(0L, exo.currentPosition)
+            waitForPlayer { exo.playerError != null }
+
+            // 顺序播放无下一首时按下一首停下，线路恢复后不再自动出声
+            phone.nextTrack()
+            phone.resumeAfterRoute()
+            assertEquals(Player.STATE_IDLE, exo.playbackState)
+            assertFalse(exo.playWhenReady)
+            assertFalse(phone.store.state.value.isBuffering)
+        } finally { phone.release() }
+    }
+
+    @Test fun stopLocalAndAudioRemovalCancelPendingRecovery() = runBlocking {
+        val phone = controller()
+        val exo = player()
+        phone.attachExternalPlayer(exo)
+        try {
+            val missing = FakeMvHost.track("11").copy(streamUrl = "$base/missing")
+            phone.playQueue(listOf(missing), startFromMs = 15_000L)
+            waitForPlayer { exo.playerError != null }
+            // 队列页本机停止分支（等待时 isPlaying 为 false）：必须撤销续播并归零
+            phone.stopLocalPlayback()
+            assertEquals(0L, phone.store.currentPositionMs())
+            phone.resumeAfterRoute()
+            assertEquals(Player.STATE_IDLE, exo.playbackState)
+            assertFalse(exo.playWhenReady)
+            assertFalse(phone.store.state.value.isBuffering)
+
+            // 等待续播期间耳机/蓝牙断开：撤销续播，线路恢复后不再外放
+            phone.playQueue(listOf(missing), startFromMs = 15_000L)
+            waitForPlayer { exo.playerError != null }
+            phone.onAudioOutputRemoved()
+            phone.resumeAfterRoute()
+            assertEquals(Player.STATE_IDLE, exo.playbackState)
+            assertFalse(exo.playWhenReady)
+            assertFalse(phone.store.state.value.isBuffering)
+        } finally { phone.release() }
+    }
+
+    @Test fun localChangeDuringRemoteHandoffCancelsTakeoverAndPausesTarget() = runBlocking {
+        repository.refreshOutputs().getOrThrow()
+        val phone = controller()
+        val exo = player()
+        phone.attachExternalPlayer(exo)
+        handoffSent = CountDownLatch(1)
+        handoffGate = CountDownLatch(1)
+        fetching = CountDownLatch(1)
+        try {
+            val first = FakeMvHost.track("11").copy(streamUrl = "$base/song")
+            val second = FakeMvHost.track("12").copy(streamUrl = "$base/missing")
+            phone.playQueue(listOf(first, second))
+            waitForPlayer { exo.isPlaying }
+
+            val move = async { phone.switchOutputTo("speaker") }
+            waitForPlayer { handoffSent.count == 0L }
+            // 等音箱确认途中切到下一首（正在缓冲取流）
+            phone.nextTrack()
+            waitForPlayer { exo.currentMediaItem?.mediaId == "12" }
+            assertTrue(phone.store.state.value.isBuffering)
+
+            handoffGate.countDown()
+            waitForPlayer { move.isCompleted }
+            assertTrue(move.await().isFailure)
+            assertEquals("local", phone.store.state.value.outputTargetId)
+            assertEquals("12", phone.store.state.value.currentTrack?.id)
+            assertTrue("新歌加载缓冲态不能被过期接力清掉", phone.store.state.value.isBuffering)
+            assertEquals(listOf("pause"), writes.map { it.getString("action") })
+
+            // 再测等待音箱确认途中从通知栏/耳机暂停：不切输出且让刚启动的音箱暂停
+            writes.clear()
+            fetching.countDown()
+            phone.playQueue(listOf(first))
+            waitForPlayer { exo.isPlaying }
+            handoffSent = CountDownLatch(1)
+            handoffGate = CountDownLatch(1)
+            val pausedMove = async { phone.switchOutputTo("speaker") }
+            waitForPlayer { handoffSent.count == 0L }
+            phone.pauseFromSession()
+            handoffGate.countDown()
+            waitForPlayer { pausedMove.isCompleted }
+            assertTrue(pausedMove.await().isFailure)
+            assertEquals("local", phone.store.state.value.outputTargetId)
+            assertFalse(phone.store.state.value.isPlaying)
+            assertFalse(phone.store.state.value.isBuffering)
+            assertEquals(listOf("pause"), writes.map { it.getString("action") })
+        } finally {
+            handoffGate.countDown()
+            fetching.countDown()
+            phone.release()
+        }
     }
 
     @Test fun pausedPhoneCanMoveToTvAndStartsThere() = runBlocking {

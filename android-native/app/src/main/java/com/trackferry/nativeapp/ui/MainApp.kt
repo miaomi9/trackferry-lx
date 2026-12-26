@@ -1182,10 +1182,7 @@ fun TrackFerryRoot(
                                         } else if (activeOutput.kind != com.trackferry.nativeapp.model.OutputKind.Local) {
                                             app.playbackController.stopRemoteSpeaker()
                                         } else {
-                                            if (playback.isPlaying) {
-                                                app.playbackController.togglePlayPause()
-                                            }
-                                            app.playbackController.seekTo(0L)
+                                            app.playbackController.stopLocalPlayback()
                                         }
                                     },
                                 )

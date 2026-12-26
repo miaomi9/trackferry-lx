@@ -289,8 +289,11 @@ fun LibraryScreen(
             )
 
             is LibraryRoute.AlbumDetail -> {
+                // 曲库还没读完时找不到不算数
+                val known = !library.isSyncing && (library.trackCount != null || library.tracks.isNotEmpty() || library.syncError != null)
+                var missing by remember(r.albumId) { mutableStateOf(false) }
                 val data by androidx.compose.runtime.produceState<Pair<Album, List<Track>>?>(null,
-                    library.albums, library.tracks, library.catalogRevision, mirrorRepository) {
+                    library.albums, library.tracks, library.catalogRevision, mirrorRepository, known) {
                     value = withContext(Dispatchers.IO) {
                         val album = library.albums.firstOrNull { it.id == r.albumId }
                             ?: mirrorRepository?.findAlbum(r.albumId) ?: r.result ?: return@withContext null
@@ -300,6 +303,7 @@ fun LibraryScreen(
                         album to (indexed?.takeIf { it.isNotEmpty() }
                             ?: album.trackIds.mapNotNull { id -> tracksById[id] ?: mirrorRepository?.getTrack(id) })
                     }
+                    missing = value == null && known
                 }
                 data?.let { (album, tracks) ->
                     AlbumDetailScreen(
@@ -313,7 +317,7 @@ fun LibraryScreen(
                         onToggleFavorite = onToggleFavorite,
                         onOpenTrackMenu = openMenu,
                     )
-                } ?: LoadingState("正在加载…")
+                } ?: if (missing) LibraryNotFound("找不到这张专辑") { if (active) back() } else LoadingState("正在加载…")
             }
 
             is LibraryRoute.ArtistDetail -> {
@@ -385,7 +389,7 @@ fun LibraryScreen(
                         },
                     )
                 } else if (route == r) {
-                    LoadingState("正在读取歌单…")
+                    MissingPlaylist(r.playlistId, { application?.networkRepository?.refreshPlaylists() }) { if (active) back() }
                 }
             }
 
@@ -404,7 +408,7 @@ fun LibraryScreen(
                         onOpenSearch = onOpenSearch,
                     )
                 } else {
-                    LoadingState("正在读取歌单…")
+                    MissingPlaylist(r.playlistId, { application?.networkRepository?.refreshNeteasePlaylists() }) { if (active) back() }
                 }
             }
 
@@ -2586,5 +2590,27 @@ fun TrackListRow(
         } else {
             TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = 18.dp)
         }
+    }
+}
+
+/** 列表里没有这张歌单：先去服务端读一遍，读完还没有才说找不到。 */
+@Composable
+private fun MissingPlaylist(id: String, read: suspend () -> Result<*>?, onBack: () -> Unit) {
+    var done by remember(id) { mutableStateOf(false) }
+    LaunchedEffect(id) {
+        read()
+        done = true
+    }
+    if (done) LibraryNotFound("找不到这张歌单", onBack) else LoadingState("正在读取歌单…")
+}
+
+@Composable
+private fun LibraryNotFound(text: String, onBack: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = DesignTokens.Layout.gutterDp),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space3xlDp),
+    ) {
+        LibraryBackLink(label = LocalLibraryBackLabel.current, onClick = onBack)
+        Text(text, color = LocalPalette.current.ink2, fontSize = DesignTokens.TypeSize.body)
     }
 }

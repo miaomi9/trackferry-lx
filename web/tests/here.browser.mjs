@@ -18,7 +18,8 @@ const bundled = await build({
       import * as pb from './playback';
       import * as ho from './handoff';
       import * as st from './local-player/storage';
-      Object.assign(window, h, { playOn: pb.playOn, take: ho.take, give: ho.give, storage: st });
+      import { leave } from './mv';
+      Object.assign(window, h, { playOn: pb.playOn, take: ho.take, give: ho.give, storage: st, leave });
     `),
   }],
 });
@@ -662,7 +663,7 @@ await check('音源断开时单曲循环留在本首，仍能手动切下一首'
 });
 
 for (const listen of [false, true]) {
-  await check('音源断开时换版本失败回到原版、原进度和播放状态（' + (listen ? '纯听' : '家庭') + '）', async (w) => {
+  await check('换版本失败保留最后选的进度和播放状态（' + (listen ? '纯听' : '家庭') + '）', async (w) => {
     w.setAudioHandler(unavailable);
     const t = await w.openTab({ listen });
     await t.evaluate(() => {
@@ -670,21 +671,37 @@ for (const listen of [false, true]) {
       ready();
     });
     await t.waitForFunction(() => hereSong(hereNow()).slot !== undefined);
-    for (const playing of [true, false]) {
-      await t.evaluate((playing) => {
+    for (const [action, initial, playing, seconds] of [
+      ['播放中', true, true, 17], ['已暂停', false, false, 17],
+      ['暂停后拖动', true, false, 42], ['继续后拖动', false, true, 42],
+      ['打开 MV', true, false, 17], ['睡眠到点', true, false, 17],
+      ['暂停时已就绪', true, false, 17],
+    ]) {
+      await t.evaluate(({ initial, action }) => {
         tick(17);
-        if (!playing) here.toggle();
+        if (hereNow().on !== initial) here.toggle();
         here.swap({ key: 'test:3', online: 'test:3', title: '另一个版本', artist: '甲', duration_ms: 90000 });
-      }, playing);
-      await t.waitForFunction(() => JSON.parse(sessionStorage.getItem('trackferry.play'))?.line.ops.length === 0);
+        if (action === '打开 MV') {
+          leave(2, { ...here, song: () => ({ ...hereSong(hereNow()), on: hereNow().on }) }, null, () => {});
+        } else if (action === '睡眠到点') sleepAfter(1 / 60000);
+        else if (action === '暂停时已就绪') { here.toggle(); ready(); done(); }
+        else if (action.endsWith('拖动')) { here.toggle(); here.seek(42000); }
+      }, { initial, action });
+      await t.waitForFunction((on) => hereNow().on === on && JSON.parse(sessionStorage.getItem('trackferry.play'))?.line.ops.length === 0, playing);
       assert.equal(w.nas.playing(), 'test:3');
-      await t.evaluate(() => { a.error = { code: 4 }; emit('error'); });
-      await t.waitForFunction(() => !hereSong(hereNow()).online && JSON.parse(sessionStorage.getItem('trackferry.play'))?.line.ops.length === 0);
+      const said = await t.evaluate(() => {
+        const n = hereNow().said?.n ?? 0;
+        a.error = { code: 4 }; emit('error');
+        return n;
+      });
+      await t.waitForFunction((n) => hereNow().said?.n > n && JSON.parse(sessionStorage.getItem('trackferry.play'))?.line.ops.length === 0, said);
+      const id = action === '暂停时已就绪' ? 'test:3' : 1;
       assert.deepEqual(await t.evaluate(() => {
-        ready(); done();
-        return [hereSong(hereNow()).track_id, a.currentTime, hereNow().on];
-      }), [1, 17, playing]);
-      assert.deepEqual(w.nas.ids(), [1, 2]);
+        const song = hereSong(hereNow());
+        if (!song.online) { ready(); done(); }
+        return [song.online ?? song.track_id, a.currentTime, hereNow().on, a.paused];
+      }), [id, seconds, playing, !playing], action);
+      assert.deepEqual(w.nas.ids(), [id, 2], action);
     }
   });
 }

@@ -118,7 +118,7 @@ let sleepUntil = 0;
 let sleepTimeout = 0;
 let lastHistoryLoad = -1;
 let autoAdvance = false;
-let previousVersion: { song: HereSong; at: number; on: boolean; load: number } | undefined;
+let previousVersion: { song: HereSong; load: number } | undefined;
 const playerUpdates = new Set<() => void>();
 const changed = () => playerUpdates.forEach((notify) => notify());
 const watchPlayer = (notify: () => void) => { playerUpdates.add(notify); return () => { playerUpdates.delete(notify); }; };
@@ -587,7 +587,9 @@ function element() {
   a.addEventListener('canplay', () => {
     if (!loaded) return;
     syncRanges(a);
-    if (a.paused && !s.on && a.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA && !hasSeekableRange(mediaRanges(a.seekable))) {
+    if (!a.paused || s.on || a.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
+    previousVersion = undefined; // 暂停时不会收到 playing，能播就算换好了
+    if (!hasSeekableRange(mediaRanges(a.seekable))) {
       // 原来的位置留到开播再说：现在丢掉就会存成 0
       if (wanted?.reason === 'seek') {
         if (wanted.ms > 0) say('这首歌暂时不能定位');
@@ -650,6 +652,16 @@ function element() {
 async function broken() {
   const x = hereSong(s);
   if (!x || loaded !== x.key) return;
+  if (previousVersion?.load === loadID) {
+    // 换版失败直接回退。缓冲时可能已暂停、继续或拖动到新位置。
+    const at = s.seeking ?? wanted?.ms ?? lastMediaTime;
+    const before = previousVersion.song;
+    previousVersion = undefined;
+    line?.swap(before);
+    start(s.i, at, s.on);
+    say('这个版本暂时放不了，已回到原来的版本');
+    return;
+  }
   const code = audio?.error?.code;
   const load = loadID;
   const action = intent;
@@ -686,14 +698,6 @@ async function broken() {
     if (failingLoad === load) failingLoad = 0;
   }
   if (load !== loadID || action !== intent || hereSong(s)?.key !== x.key) return;
-  if (previousVersion?.load === load) {
-    const before = previousVersion;
-    previousVersion = undefined;
-    line?.swap(before.song);
-    start(s.i, before.at, before.on);
-    say('这个版本暂时放不了，已回到原来的版本');
-    return;
-  }
   if (stop || s.mode === 'one') {
     missed = 0;
     say(`《${x.title}》${why}`);
@@ -952,7 +956,7 @@ export const here = {
     if (!cur) return;
     newIntent();
     const at = Math.round(where());
-    previousVersion = { song: cur, at, on: s.on, load: loadID + 1 };
+    previousVersion = { song: cur, load: loadID + 1 };
     line?.swap({ ...x, key: `${x.key}@v${Date.now()}` });
     start(s.i, at, s.on);
   },

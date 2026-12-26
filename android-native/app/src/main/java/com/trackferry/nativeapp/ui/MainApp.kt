@@ -164,8 +164,9 @@ enum class RootTab(val label: String, val iconPath: String) {
 @Immutable
 data class TrackFerryActions(
     val openTrackMenu: (Track) -> Unit,
+    val toggleFavorite: (Track) -> Unit = {},
     val openPlayerPanel: (SheetRoute) -> Unit = {},
-    val openPlaylistTrackMenu: (Track, String, String) -> Unit = { t, _, _ -> },
+    val openEntryMenu: (Track, () -> Unit, String?, (() -> Unit)?) -> Unit = { _, _, _, _ -> },
     val searchFor: (String) -> Unit = {},
     val openThemeSheet: () -> Unit,
     val openCreatePlaylist: () -> Unit,
@@ -282,6 +283,9 @@ fun TrackFerryRoot(
     var linkXiaomi by remember { mutableStateOf(false) }
     var hideVoiceHint by remember { mutableStateOf(app.preferences.loadHideVoiceHint()) }
     var moreVisits by remember { mutableIntStateOf(0) }
+    val listSession = remember(serverConfig.deviceToken, serverConfig.serverId, serverConfig.lanUrl, serverConfig.wanUrl,
+        serverConfig.isSandboxMode, currentMe.userId, currentMe.experienceMode, writingMode) { app.networkRepository.ListSession() }
+    var libraryPage by remember { mutableStateOf<LibraryRoute>(LibraryRoute.Root) }
     val sheetStack = remember { mutableStateListOf<SheetRoute>() }
     val hasHistory = SheetRoute.History in sheetStack
     val voice = rememberVoiceStatus(
@@ -315,6 +319,14 @@ fun TrackFerryRoot(
     }
 
     val currentSheetRoute = sheetStack.lastOrNull()
+    androidx.compose.runtime.DisposableEffect(listSession, activeTab, libraryPage) {
+        onDispose {
+            if (sheetStack.firstOrNull().let { it is SheetRoute.AddToPlaylist || it is SheetRoute.CreatePlaylist || it is SheetRoute.TrackMenu }) {
+                sheetStack.clear()
+                lastRenderedRoute = null
+            }
+        }
+    }
     val historyState = remember(hasHistory) { HistoryState() }
     LaunchedEffect(openExperience) {
         if (openExperience && currentMe.userId > 0) {
@@ -446,12 +458,20 @@ fun TrackFerryRoot(
         EndTypingWithKeyboard(activeTab, sheetStack.isNotEmpty())
         var backAt by remember(activeTab, currentSheetRoute, isForeground) { mutableStateOf<Long?>(null) }
 
-        val actions = remember(currentTrack?.id, app.repository) {
+        val entryScope = androidx.compose.runtime.key(listSession, activeTab, libraryPage) { rememberCoroutineScope() }
+        var acquiringEntry by remember(listSession, activeTab, libraryPage) { mutableStateOf(false) }
+        val entryMenu = (currentSheetRoute as? SheetRoute.TrackMenu)?.takeIf { it.entryStart != null }
+        val favorite = androidx.compose.runtime.key(listSession, activeTab, libraryPage, entryMenu, currentTrack?.id.takeIf { activeTab == RootTab.Home }) {
+            rememberFavoriteAction(app, listSession)
+        }
+        val actions = remember(currentTrack?.id, app.repository, favorite) {
             TrackFerryActions(
+                toggleFavorite = favorite,
                 openTrackMenu = { t -> openRootSheet(SheetRoute.TrackMenu(t)) },
                 openPlayerPanel = { openRootSheet(it) },
-                openPlaylistTrackMenu = { t, plId, plName ->
-                    openRootSheet(SheetRoute.TrackMenu(t, fromPlaylistId = plId, fromPlaylistName = plName))
+                openEntryMenu = { track, start, listName, remove ->
+                    app.haptics.lightTick()
+                    openRootSheet(SheetRoute.TrackMenu(track, start, listName, remove))
                 },
                 searchFor = { q ->
                     pendingSearchQuery = q
@@ -526,6 +546,7 @@ fun TrackFerryRoot(
 
         val showWater = remember { { picture: WaterPicture -> waterPicture = picture } }
         CompositionLocalProvider(
+            LocalListSession provides listSession,
             LocalBatchBar provides batchHost,
             LocalTrackFerryActions provides actions,
             LocalMv provides mvEntry,
@@ -653,11 +674,7 @@ fun TrackFerryRoot(
                                     performanceTier = performanceTier,
                                     onToggleFavorite = {
                                         app.haptics.lightTick()
-                                        currentTrack?.let {
-                                            val next = !it.isFavorite
-                                            if (serverConfig.isSandboxMode) app.playbackStore.setFavorite(it.id, next)
-                                            app.repository.setFavorite(it, next)
-                                        }
+                                        currentTrack?.let(favorite)
                                     },
                                     onOpenAddToPlaylist = {
                                         currentTrack?.let { openRootSheet(SheetRoute.AddToPlaylist(it)) }
@@ -776,7 +793,8 @@ fun TrackFerryRoot(
                                         app.haptics.mediumClick()
                                         app.playbackController.playQueue(tracks, idx)
                                     },
-                                    onToggleFavorite = { app.repository.toggleFavorite(it) },
+                                    onToggleFavorite = { app.repository.getTrack(it)?.let(favorite) },
+                                    onPageChange = { libraryPage = it },
                                     onToggleDownload = { app.repository.toggleDownload(it) },
                                     pendingRoute = pendingLibraryRoute,
                                     onConsumePendingRoute = { pendingLibraryRoute = null },
@@ -1040,17 +1058,16 @@ fun TrackFerryRoot(
                     is SheetRoute.HideVoiceHint -> "关闭语音提示"
                     is SheetRoute.History -> if (listen) "最近播放" else "点歌记录"
                     is SheetRoute.TrackMenu -> displayRoute.track.title
-                    is SheetRoute.AddToPlaylist -> "把《${displayRoute.track.title}》加入"
-                    is SheetRoute.CreatePlaylist -> "新建本地歌单"
+                    is SheetRoute.AddToPlaylist -> displayRoute.write.title ?: "把《${displayRoute.track.title}》加入"
+                    is SheetRoute.CreatePlaylist -> createPlaylistTitle(library.playlistSources)
                     is SheetRoute.RecordDetail -> "这条点歌"
                     null -> ""
                 }
                 val sheetSubtitle = when (displayRoute) {
-                    is SheetRoute.TrackMenu -> listOf(
+                    is SheetRoute.TrackMenu -> if (displayRoute.entryStart != null) null else listOf(
                         displayRoute.track.artist,
                         formatTrackDurationText(displayRoute.track.durationMs),
                     ).filter { it.isNotBlank() }.joinToString("　")
-                    is SheetRoute.CreatePlaylist -> "保存在 TrackFerry 本地。"
                     else -> null
                 }
                 val sheetHeaderAction: (@Composable () -> Unit)? = if (displayRoute is SheetRoute.Eq) {
@@ -1160,6 +1177,7 @@ fun TrackFerryRoot(
 
                                 is SheetRoute.TrackMenu -> TrackMenuSheetContent(
                                     track = route.track,
+                                    entryMenu = route.entryStart != null,
                                     targets = outputs,
                                     playback = playback,
                                     liveSnapshot = liveSnapshot,
@@ -1170,7 +1188,7 @@ fun TrackFerryRoot(
                                     },
                                     onPlayNow = { track ->
                                         app.haptics.mediumClick()
-                                        app.playbackController.playTrack(track)
+                                        route.entryStart?.invoke() ?: app.playbackController.playTrack(track)
                                     },
                                     onPlayNext = { enqueueFromMenu(it, next = true) },
                                     onAddToTail = { enqueueFromMenu(it, next = false) },
@@ -1183,24 +1201,32 @@ fun TrackFerryRoot(
                                         mvEntry.watch(track)
                                     },
                                     onToggleFavorite = { track ->
-                                        app.haptics.lightTick()
-                                        app.repository.setFavorite(track, !track.isFavorite)
+                                        if (sheetStack.lastOrNull() === route) {
+                                            app.haptics.lightTick()
+                                            favorite(track)
+                                        }
                                     },
                                     onOpenVersions = {
                                         app.haptics.lightTick()
                                         pushSheet(SheetRoute.Quality(route.track))
                                     },
                                     fromPlaylistName = route.fromPlaylistName,
-                                    onRemoveFromPlaylist = route.fromPlaylistId
-                                        ?.takeIf { plId -> library.playlists.firstOrNull { it.id == plId }?.canManage != false }
-                                        ?.let { plId ->
-                                        {
-                                            app.haptics.lightTick()
-                                            scope.launch {
-                                                runCatching { app.repository.removeTrackFromPlaylist(plId, route.track.id) }
-                                                    .onFailure { app.playbackStore.setErrorMessage(it.message ?: "移除失败") }
+                                    onRemoveFromPlaylist = route.removeEntry,
+                                    onAcquireEntry = { track ->
+                                        if (!acquiringEntry && sheetStack.lastOrNull() === route) {
+                                            acquiringEntry = true
+                                            entryScope.launch {
+                                                try {
+                                                    playbackResult {
+                                                        val song = org.json.JSONObject().put("title", track.title).put("artist", track.artist).put("album", track.album)
+                                                        if (track.sourceKey != "missing") song.put("key", track.id.removePrefix("online:"))
+                                                        val body = org.json.JSONObject().put("songs", org.json.JSONArray().put(song))
+                                                        listSession.request("POST", "/api/acquire/tasks", body).getJSONArray("tasks").getJSONObject(0)
+                                                    }.onSuccess {
+                                                        app.playbackStore.showSuccess(if (it.optString("status") == "existed") "《${track.title}》曲库里已经有了" else "《${track.title}》已加入转存队列")
+                                                    }.onFailure { if (listSession.current()) app.playbackStore.setErrorMessage(it.message ?: "转存提交失败") }
+                                                } finally { acquiringEntry = false }
                                             }
-                                            Unit
                                         }
                                     },
                                     onSearchTrack = { t ->
@@ -1421,6 +1447,8 @@ fun TrackFerryRoot(
                                 }
 
                                 is SheetRoute.AddToPlaylist -> AddToPlaylistSheetContent(
+                                    write = route.write,
+                                    isOpen = { sheetStack.lastOrNull() === route },
                                     playlists = library.playlists,
                                     track = route.track,
                                     onPickPlaylist = { plId ->
@@ -1442,22 +1470,19 @@ fun TrackFerryRoot(
                                     },
                                 )
 
-                                is SheetRoute.CreatePlaylist -> CreatePlaylistSheetContent(
-                                    resetKey = route,
-                                    onCancel = {
-                                        app.haptics.lightTick()
-                                        popSheet()
-                                    },
-                                    onCreate = { name, desc ->
-                                        app.haptics.lightTick()
-                                        scope.launch {
-                                            val created = runCatching { app.repository.createPlaylist(name, desc) }.getOrElse {
-                                                app.playbackStore.setErrorMessage(it.message ?: "创建歌单失败")
-                                                return@launch
-                                            }
-                                            clearSheets()
-                                            route.pendingTrack?.let { track ->
-                                                runCatching { app.repository.addTrackToPlaylist(created.id, track.id) }
+                                is SheetRoute.CreatePlaylist -> NewPlaylistForm(
+                                    sources = library.playlistSources,
+                                    adding = route.pendingTrack != null,
+                                    isOpen = { sheetStack.lastOrNull() === route },
+                                    onCancel = { app.haptics.lightTick(); popSheet() },
+                                    onCreated = { created ->
+                                        clearSheets()
+                                        if (route.pendingTrack == null) {
+                                            pendingLibraryRoute = LibraryRoute.PlaylistDetail(created.id)
+                                        } else {
+                                            // 仅沙盒从加歌页另开新建抽屉。联网时表单直接复用上层的写入结果。
+                                            entryScope.launch {
+                                                playbackResult { app.sandboxRepository.addTrackToPlaylist(created.id, route.pendingTrack.id) }
                                                     .onFailure { app.playbackStore.setErrorMessage("歌单已创建，加歌失败。${it.message.orEmpty()}") }
                                             }
                                         }

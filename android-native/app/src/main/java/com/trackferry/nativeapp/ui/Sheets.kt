@@ -117,6 +117,10 @@ import com.trackferry.nativeapp.model.OutputTarget
 import com.trackferry.nativeapp.model.PlayHistoryEntry
 import com.trackferry.nativeapp.model.PlaybackSnapshot
 import com.trackferry.nativeapp.model.Playlist
+import com.trackferry.nativeapp.model.PlaylistSource
+import com.trackferry.nativeapp.design.spec
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import com.trackferry.nativeapp.model.QualityTier
 import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.player.EqState
@@ -148,11 +152,14 @@ sealed interface SheetRoute {
     data object History : SheetRoute
     data class TrackMenu(
         val track: Track,
-        val fromPlaylistId: String? = null,
+        val entryStart: (() -> Unit)? = null,
         val fromPlaylistName: String? = null,
+        val removeEntry: (() -> Unit)? = null,
     ) : SheetRoute
-    data class AddToPlaylist(val track: Track) : SheetRoute
-    data class CreatePlaylist(val pendingTrack: Track? = null) : SheetRoute
+    class AddToPlaylist(val track: Track) : SheetRoute {
+        internal val write = PlaylistWriteState()
+    }
+    class CreatePlaylist(val pendingTrack: Track? = null) : SheetRoute
     data class RecordDetail(val entry: PlayHistoryEntry) : SheetRoute
 }
 
@@ -846,6 +853,8 @@ internal fun TrackMenuSheetContent(
     onOpenVersions: (() -> Unit)? = null,
     fromPlaylistName: String? = null,
     onRemoveFromPlaylist: (() -> Unit)? = null,
+    entryMenu: Boolean = false,
+    onAcquireEntry: ((Track) -> Unit)? = null,
     onSearchTrack: ((Track) -> Unit)? = null,
     onViewAlbum: (Track) -> Unit,
     onViewArtist: (Track) -> Unit,
@@ -856,14 +865,19 @@ internal fun TrackMenuSheetContent(
     val scope = rememberCoroutineScope()
     var acquireNote by remember(track.id) { mutableStateOf<String?>(null) }
     var acquireBusy by remember(track.id) { mutableStateOf(false) }
-    val isOnlineTrack = track.sourceKey != "library" && track.sourceKey.isNotBlank()
+    val missing = track.sourceKey == "missing"
+    val isOnlineTrack = !missing && if (entryMenu) track.id.toLongOrNull() == null && track.sourceKey != "library"
+        else track.sourceKey != "library" && track.sourceKey.isNotBlank()
+    val localSong = !missing && !isOnlineTrack
+    val canAcquire = isOnlineTrack || (entryMenu && missing)
+    val session = LocalListSession.current
     val isLive = AdminApiHelper.rememberIsLive(app)
     val listen = LocalListening.current
-    var acquireReady by remember(app, isOnlineTrack, listen, isLive) { mutableStateOf(isOnlineTrack && !listen && !isLive) }
-    LaunchedEffect(app, isOnlineTrack, listen, isLive) {
+    var acquireReady by remember(app, canAcquire, listen, isLive) { mutableStateOf(!entryMenu && canAcquire && !listen && !isLive) }
+    LaunchedEffect(app, canAcquire, listen, isLive) {
         acquireReady = when {
-            !isOnlineTrack || listen || app == null -> false
-            !isLive -> true
+            !canAcquire || listen || app == null -> false
+            !isLive -> !entryMenu
             else -> AdminApiHelper.requestJson(app, "GET", "/api/acquire")
                 .getOrNull()?.optJSONObject("status")?.optBoolean("ready", false) == true
         }
@@ -878,13 +892,52 @@ internal fun TrackMenuSheetContent(
     val glassHiRim = if (palette.isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.95f)
 
     Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-        if (!listen && targets.any { it.kind != OutputKind.Local && it.isOnline }) {
+        if (entryMenu) {
+            var favorite by remember(track, session) { mutableStateOf(track.isFavorite) }
+            var checking by remember(track, session) { mutableStateOf(!missing && isLive) }
+            LaunchedEffect(session, track, isLive) {
+                if (!missing && session != null && isLive) {
+                    checking = true
+                    playbackResult { session.favoriteState(track) }.onSuccess { favorite = it.favorite }
+                    checking = false
+                    app?.networkRepository?.favoriteChanges?.collect { (id, enabled) ->
+                        if (id == track.id) favorite = enabled
+                    }
+                } else checking = false
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp)) {
+                Text(listOf(track.artist, formatTrackDurationText(track.durationMs)).filter { it.isNotBlank() }.joinToString("　"),
+                    color = palette.ink2, fontSize = DesignTokens.TypeSize.caption, modifier = Modifier.weight(1f, fill = false))
+                if (isOnlineTrack && track.sourceKey != "online") SourceBadgeIcon(source = track.sourceKey,
+                    origin = track.origin.ifBlank { null }, size = DesignTokens.Layout.space3xlDp)
+                Text(when {
+                    missing -> "暂时放不了"
+                    localSong -> "曲库有"
+                    else -> track.sourcePlatform.ifBlank { "在线" }
+                }, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                if (!missing && onToggleFavorite != null) Box(
+                    Modifier.size(DesignTokens.Layout.nowBarCoverSizeDp).clip(CircleShape)
+                        .semantics { contentDescription = (if (favorite) "取消收藏" else "收藏") + track.title }
+                        .clickable(enabled = !checking, role = Role.Button) {
+                            onToggleFavorite(track.copy(isFavorite = favorite))
+                            if (!isLive) favorite = !favorite
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TfVectorIcon(if (favorite) TfIcon.HeartFilled else TfIcon.HeartOutline,
+                        tint = if (favorite) palette.heart else palette.ink2, size = DesignTokens.Layout.gutterDp)
+                }
+            }
+            Spacer(Modifier.height(DesignTokens.Layout.spaceMdDp))
+        }
+        if (!missing && !listen && targets.any { it.kind != OutputKind.Local && it.isOnline }) {
             InlineOutputPicker(targets, playback.outputTargetId, playback, liveSnapshot, onSelectTarget = onSelectTarget)
             Spacer(Modifier.height(DesignTokens.Layout.spaceXlDp))
         }
 
         // 并排双大按钮（严格对齐 app.css:1042：高 52dp，圆角 20dp）
-        Row(
+        if (!missing) Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -937,11 +990,11 @@ internal fun TrackMenuSheetContent(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        if (!missing) Spacer(Modifier.height(DesignTokens.Layout.spaceLgDp))
 
         // 下方列表：「放到队尾」「加入歌单」「看专辑」「看歌手」
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            TrackMenuActionRow(
+            if (!missing) TrackMenuActionRow(
                 icon = TfIcon.Queue,
                 label = "放到队尾",
                 onClick = {
@@ -949,17 +1002,17 @@ internal fun TrackMenuSheetContent(
                     onDismiss()
                 },
             )
-            TrackMenuActionRow(
+            if (!missing) TrackMenuActionRow(
                 icon = TfIcon.AddToPlaylist,
                 label = "加入歌单",
                 onClick = { onAddToPlaylist(track) },
             )
-            MvMenuRows(
+            if (!missing && (!entryMenu || localSong)) MvMenuRows(
                 track = track,
                 onDismiss = onDismiss,
                 onWatchMv = onWatchMv,
             )
-            if (onToggleFavorite != null) {
+            if (!entryMenu && !missing && onToggleFavorite != null) {
                 TrackMenuActionRow(
                     icon = if (track.isFavorite) TfIcon.HeartFilled else TfIcon.HeartOutline,
                     label = if (track.isFavorite) "取消收藏" else "加入我的收藏",
@@ -969,7 +1022,7 @@ internal fun TrackMenuSheetContent(
                     },
                 )
             }
-            if (onOpenVersions != null) {
+            if (!entryMenu && !missing && onOpenVersions != null) {
                 TrackMenuActionRow(
                     icon = TfIcon.Sliders,
                     label = "换个版本",
@@ -977,7 +1030,10 @@ internal fun TrackMenuSheetContent(
                     onClick = { onOpenVersions() },
                 )
             }
-            if (isOnlineTrack && !listen && acquireReady) {
+            if (entryMenu && canAcquire && !listen && acquireReady && onAcquireEntry != null) {
+                TrackMenuActionRow(icon = TfIcon.Download, label = "转存到曲库", detail = "经${rememberServersSaid(app)}转存进曲库",
+                    onClick = { onAcquireEntry(track); onDismiss() })
+            } else if (!entryMenu && isOnlineTrack && !listen && acquireReady) {
                 TrackMenuActionRow(
                     icon = TfIcon.Download,
                     label = acquireNote ?: "转存到曲库",
@@ -1010,7 +1066,7 @@ internal fun TrackMenuSheetContent(
                     },
                 )
             }
-            if (track.album.isNotBlank()) {
+            if (!missing && (if (entryMenu) localSong && track.albumId.isNotBlank() else track.album.isNotBlank())) {
                 TrackMenuActionRow(
                     icon = TfIcon.ChevronRight,
                     label = "看专辑",
@@ -1021,7 +1077,7 @@ internal fun TrackMenuSheetContent(
                     },
                 )
             }
-            if (artists.size > 1) {
+            if (!missing && (!entryMenu || localSong) && artists.size > 1) {
                 artists.forEach { singer ->
                     TrackMenuActionRow(
                         icon = TfIcon.ChevronRight,
@@ -1033,7 +1089,7 @@ internal fun TrackMenuSheetContent(
                         },
                     )
                 }
-            } else if (track.artist.isNotBlank()) {
+            } else if (!missing && (!entryMenu || localSong) && track.artist.isNotBlank()) {
                 TrackMenuActionRow(
                     icon = TfIcon.ChevronRight,
                     label = "看歌手",
@@ -1041,6 +1097,19 @@ internal fun TrackMenuSheetContent(
                     onClick = {
                         onDismiss()
                         onViewArtist(track)
+                    },
+                )
+            }
+            if (fromPlaylistName != null && onRemoveFromPlaylist != null) {
+                TrackMenuActionRow(
+                    icon = TfIcon.Close,
+                    label = "从这个歌单移除",
+                    detail = fromPlaylistName,
+                    danger = true,
+                    onClick = {
+                        app?.haptics?.lightTick()
+                        onRemoveFromPlaylist()
+                        onDismiss()
                     },
                 )
             }
@@ -1055,23 +1124,12 @@ internal fun TrackMenuSheetContent(
                     },
                 )
             }
-            if (LocalListening.current && app != null && track.id.toLongOrNull() != null) {
+            if (!entryMenu && !missing && LocalListening.current && app != null && track.id.toLongOrNull() != null) {
                 val downloaded = app.repository.library.collectAsState().value.downloadedTrackIds.contains(track.id)
                 TrackMenuActionRow(icon = TfIcon.Download, label = if (downloaded) "移除下载" else "下载",
                     onClick = { app.repository.toggleDownload(track.id); onDismiss() })
             }
-            if (fromPlaylistName != null && onRemoveFromPlaylist != null) {
-                TrackMenuActionRow(
-                    icon = TfIcon.Close,
-                    label = "从这个歌单移除",
-                    detail = fromPlaylistName,
-                    danger = true,
-                    onClick = {
-                        onRemoveFromPlaylist()
-                        onDismiss()
-                    },
-                )
-            }
+
         }
     }
 }
@@ -2883,109 +2941,90 @@ private fun RecordFactRow(
     }
 }
 
-/**
- * 6. 新建本地歌单抽屉（严格对齐 `AddTo.tsx` `NewList`）
- */
+internal fun createPlaylistTitle(sources: List<PlaylistSource>) =
+    if (sources.count { it.canCreate } > 1) "新建歌单" else "新建本地歌单"
+
 @Composable
-fun CreatePlaylistBottomSheet(
-    visible: Boolean,
-    onDismiss: () -> Unit,
-    showBack: Boolean = false,
-    onBack: (() -> Unit)? = null,
-    onCancel: () -> Unit = onDismiss,
-    onCreate: (name: String, description: String) -> Unit,
-) {
-    GlassBottomSheet(
-        visible = visible,
-        title = "新建本地歌单",
-        subtitle = "保存在 TrackFerry 本地。",
-        onDismiss = onDismiss,
-        showBack = showBack,
-        onBack = onBack,
+private fun PlaylistSourceChips(chips: List<PlaylistSource>, selected: String, busy: Boolean, onSelect: (String) -> Unit) {
+    val palette = LocalPalette.current
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        CreatePlaylistSheetContent(
-            resetKey = visible,
-            onCancel = onCancel,
-            onCreate = onCreate,
-        )
+        keyedItems(chips, key = { it.id }) { src ->
+            val on = selected == src.id
+            Text(
+                text = src.name,
+                color = if (on) palette.inkBright else palette.ink2,
+                fontSize = DesignTokens.TypeSize.micro,
+                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (on) palette.ink.copy(alpha = 0.14f) else palette.ink.copy(alpha = 0.06f))
+                    .clickable(enabled = !busy) { onSelect(src.id) }
+                    .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
+            )
+        }
     }
 }
 
+/** 曲库、全部歌单与加歌抽屉共用同一个 NewList。切换来源时保留已经输入的名字。 */
 @Composable
-internal fun CreatePlaylistSheetContent(
-    resetKey: Any?,
-    onCancel: () -> Unit,
-    onCreate: (name: String, description: String) -> Unit,
+internal fun NewPlaylistForm(
+    sources: List<PlaylistSource>, initial: String = "local", adding: Boolean = false,
+    write: PlaylistWriteState = remember { PlaylistWriteState() },
+    scope: kotlinx.coroutines.CoroutineScope = rememberCoroutineScope(),
+    isOpen: () -> Boolean, onCancel: () -> Unit, onCreated: (Playlist) -> Unit,
 ) {
+    val app = LocalContext.current.applicationContext as? TrackFerryApp
+    val session = LocalListSession.current
     val palette = LocalPalette.current
-    var name by remember(resetKey) { mutableStateOf("") }
-    val canSubmit = name.trim().isNotEmpty()
-    val glassHiBg = if (palette.isDark) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.80f)
-    val glassHiRim = if (palette.isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.95f)
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        val fieldColors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = palette.inkBright,
-            unfocusedTextColor = palette.ink,
-            focusedBorderColor = palette.stone,
-            unfocusedBorderColor = palette.line,
-            focusedLabelColor = palette.stone,
-            unfocusedLabelColor = palette.ink3,
-            cursorColor = palette.stone,
-        )
-
-        OutlinedTextField(
-            value = name,
-            onValueChange = { if (it.length <= 32) name = it },
-            label = { Text("歌单名称") },
-            placeholder = { Text("输入歌单名称（最多 32 字）", color = palette.ink3) },
-            singleLine = true,
-            colors = fieldColors,
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Spacer(Modifier.height(16.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(52.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(glassHiBg)
-                    .border(1.dp, glassHiRim, RoundedCornerShape(20.dp))
-                    .clickable(onClick = onCancel),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "取消",
-                    color = palette.ink,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(52.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(if (canSubmit) palette.ink else palette.elevated)
-                    .clickable(enabled = canSubmit) {
-                        onCreate(name.trim(), "")
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "创建歌单",
-                    color = if (canSubmit) palette.inkInv else palette.ink3,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
+    var name by remember { mutableStateOf("") }
+    var source by remember { mutableStateOf(initial) }
+    var busy by write.busy
+    var error by write.error
+    val creatable = sources.filter { it.canCreate }.ifEmpty { listOf(PlaylistSource.Local) }
+    val destination = creatable.firstOrNull { it.id == source } ?: creatable.firstOrNull { it.id == "local" } ?: creatable.first()
+    val limit = if (destination.id == "feiniu") 32 else 40
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceLgDp)) {
+        OutlinedTextField(value = name, onValueChange = {
+            if (it.length <= limit || it.length < name.length) { name = it; error = null }
+        }, label = { Text("歌单名称") }, placeholder = { Text("输入歌单名称") }, singleLine = true, enabled = !busy,
+            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = palette.inkBright, unfocusedTextColor = palette.ink,
+                focusedBorderColor = palette.stone, unfocusedBorderColor = palette.line, focusedLabelColor = palette.stone,
+                unfocusedLabelColor = palette.ink3, cursorColor = palette.stone),
+            modifier = Modifier.fillMaxWidth().spec("lists.name").focusRequester(focus))
+        if (creatable.size > 1) {
+            Text("保存到", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+            PlaylistSourceChips(creatable, destination.id, busy) { source = it; error = null }
+        } else Text("保存在 ${destination.name}。", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+        error?.let { Text(it, color = palette.bad, fontSize = DesignTokens.TypeSize.caption) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            PwaButton("取消", kind = PwaBtnKind.Quiet, small = true, enabled = !busy, onClick = onCancel)
+            Spacer(Modifier.width(DesignTokens.Layout.spaceMdDp))
+            PwaButton(when { !busy -> "创建歌单"; adding -> "正在新建并加入"; else -> "正在新建" },
+                kind = PwaBtnKind.Primary, small = true, enabled = !busy && name.isNotBlank() && name.length <= limit,
+                onClick = {
+                    if (busy || !isOpen() || name.isBlank() || name.length > limit) return@PwaButton
+                    if (app == null || session == null || !session.current()) {
+                        error = "未连接到 TrackFerry 服务端"
+                        return@PwaButton
+                    }
+                    app.haptics.lightTick()
+                    busy = true
+                    error = null
+                    scope.launch {
+                        val result = playbackResult {
+                            if (app.serverConfig.value.isSandboxMode) app.repository.createPlaylist(name.trim())
+                            else app.networkRepository.createPlaylistAt(session, name, destination.id)
+                        }
+                        busy = false
+                        if (isOpen() && session.current()) result.onSuccess(onCreated).onFailure { error = it.message ?: "新建歌单失败" }
+                    }
+                })
         }
     }
 }
@@ -4459,12 +4498,6 @@ fun AddToPlaylistBottomSheet(
     }
 }
 
-private data class RemoteAddPlaylistSource(
-    val id: String,
-    val name: String,
-    val canCreate: Boolean,
-)
-
 private data class RemoteAddPlaylistItem(
     val guid: String,
     val name: String,
@@ -4474,6 +4507,13 @@ private data class RemoteAddPlaylistItem(
     val readOnly: Boolean,
 )
 
+internal class PlaylistWriteState {
+    val busy = mutableStateOf(false)
+    val error = mutableStateOf<String?>(null)
+    var report by mutableStateOf<Pair<String, com.trackferry.nativeapp.network.WriteResults>?>(null)
+    val title get() = report?.let { "加入「${it.first}」的结果" }
+}
+
 @Composable
 internal fun AddToPlaylistSheetContent(
     playlists: List<Playlist>,
@@ -4482,63 +4522,49 @@ internal fun AddToPlaylistSheetContent(
     onPickPlaylist: (String) -> Unit,
     onOpenCreatePlaylist: (() -> Unit)? = null,
     onCompleted: ((String) -> Unit)? = null,
+    write: PlaylistWriteState = remember { PlaylistWriteState() },
+    scope: kotlinx.coroutines.CoroutineScope = rememberCoroutineScope(),
+    isOpen: () -> Boolean = { true },
 ) {
     val palette = LocalPalette.current
     val context = LocalContext.current
     val app = remember(context) { context.applicationContext as? TrackFerryApp }
     val isLive = AdminApiHelper.rememberIsLive(app)
-    val scope = rememberCoroutineScope()
+    val session = LocalListSession.current
 
     val isOnlineTrack = remember(track?.id) {
         track != null && (track.id.contains(':') || track.id.toLongOrNull() == null)
     }
     var loading by remember(track?.id, isLive) { mutableStateOf(isLive) }
-    var busy by remember(track?.id) { mutableStateOf(false) }
-    var errorMsg by remember(track?.id) { mutableStateOf<String?>(null) }
+    var busy by write.busy
+    var errorMsg by write.error
     var canRemoteAcquire by remember(track?.id) { mutableStateOf(false) }
     var selectedSource by remember(track?.id) { mutableStateOf("all") }
     var makingNew by remember(track?.id) { mutableStateOf(false) }
-    var newListName by remember(track?.id) { mutableStateOf("") }
-    var newListDest by remember(track?.id) { mutableStateOf("local") }
-    var remoteSources by remember(track?.id) { mutableStateOf<List<RemoteAddPlaylistSource>>(emptyList()) }
+    var remoteSources by remember(track?.id) { mutableStateOf<List<PlaylistSource>>(emptyList()) }
     var remotePlaylists by remember(track?.id) { mutableStateOf<List<RemoteAddPlaylistItem>>(emptyList()) }
     var unavailableNames by remember(track?.id) { mutableStateOf<List<String>>(emptyList()) }
 
     LaunchedEffect(track?.id, isLive) {
-        if (!isLive || app == null) {
+        if (!isLive || app == null || session == null || write.report != null) {
             loading = false
             return@LaunchedEffect
         }
         loading = true
-        errorMsg = null
         var remoteOk = false
         if (isOnlineTrack && !app.currentMe.value.isLocalPlayer) {
-            AdminApiHelper.requestJson(app, "GET", "/api/acquire").onSuccess { acq ->
+            playbackResult { session.request("GET", "/api/acquire") }.onSuccess { acq ->
                 val ready = acq.optJSONObject("status")?.optBoolean("ready", false) ?: false
                 val autoPl = acq.optJSONObject("settings")?.optBoolean("auto_playlist", false) ?: false
                 remoteOk = ready && autoPl
             }
         }
         canRemoteAcquire = remoteOk
-        val plRes = AdminApiHelper.requestJson(app, "GET", "/api/library/playlists?source=all")
+        val plRes = playbackResult { session.request("GET", "/api/library/playlists?source=all") }.let {
+            if (it.isFailure && isOnlineTrack) playbackResult { session.request("GET", "/api/library/playlists?source=local") } else it
+        }
         plRes.onSuccess { root ->
-            val srcArr = root.optJSONArray("sources")
-            val parsedSrc = buildList {
-                if (srcArr != null) {
-                    for (i in 0 until srcArr.length()) {
-                        val o = srcArr.optJSONObject(i) ?: continue
-                        val sid = o.optString("id").ifBlank { continue }
-                        add(
-                            RemoteAddPlaylistSource(
-                                id = sid,
-                                name = o.optString("name").ifBlank { sid },
-                                canCreate = o.optBoolean("can_create", sid == "local"),
-                            ),
-                        )
-                    }
-                }
-            }.ifEmpty { listOf(RemoteAddPlaylistSource("local", "TrackFerry 本地", true)) }
-
+            val parsedSrc = com.trackferry.nativeapp.network.ClientApiService.playlistSources(root)
             val plArr = root.optJSONArray("playlists")
             val parsedPl = buildList {
                 if (plArr != null) {
@@ -4582,76 +4608,45 @@ internal fun AddToPlaylistSheetContent(
     }
 
     fun submitWrite(name: String, ids: List<String>) {
-        if (busy || app == null || track == null) return
+        if (busy || app == null || track == null || session == null || !isOpen()) return
         busy = true
         errorMsg = null
+        val previous = write.report?.second
+        val names = remotePlaylists.associate { it.guid to it.from.ifBlank { it.name } }
         scope.launch {
-            if (batchTracks != null) {
-                // 一批可能要写一两分钟：中途收起弹层也写完，结果用提示告诉用户
-                val shown = coroutineContext[kotlinx.coroutines.Job]
-                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                    val result = app.networkRepository.addTracksToPlaylists(ids, batchTracks)
-                    val said = result.fold({ "「$name」$it" }, { it.message ?: "未能加入歌单" })
-                    when {
-                        shown?.isActive != true -> android.widget.Toast.makeText(app, said, android.widget.Toast.LENGTH_LONG).show()
-                        result.isSuccess -> onCompleted?.invoke(said)
-                        else -> errorMsg = said
-                    }
-                    busy = false
-                }
-                return@launch
-            }
-            val songObj = JSONObject().apply {
-                val tid = track.id.toLongOrNull()
-                if (tid != null && tid > 0L) {
-                    put("track_id", tid)
-                } else {
-                    val raw = track.id.removePrefix("online:")
-                    val cleanKey = if (raw.contains(':')) raw else "${track.sourceKey}:$raw"
-                    put("key", cleanKey)
-                }
-            }
-            val body = JSONObject().apply {
-                put("ids", JSONArray(ids))
-                put("song", songObj)
-            }
-            if (app.currentMe.value.isLocalPlayer) {
-                val results = ids.map { id ->
-                    val encoded = URLEncoder.encode(id, "UTF-8").replace("+", "%20")
-                    AdminApiHelper.requestJson(app, "POST", "/api/library/playlists/$encoded/tracks", songObj)
-                }
-                val failed = results.count { it.isFailure }
-                val changed = results.count { it.getOrNull()?.optBoolean("changed") == true }
-                val queued = results.count { it.getOrNull()?.optBoolean("queued") == true }
-                busy = false
-                if (failed > 0) errorMsg = "已加入 $changed 张，排队 $queued 张，失败 $failed 张"
-                else onCompleted?.invoke(if (changed + queued == 0) "「$name」里已经有这首歌" else "已加入 $changed 张，排队 $queued 张")
-                    ?: onPickPlaylist(ids.first())
-                return@launch
-            }
-            AdminApiHelper.requestJson(app, "POST", "/api/lists/playlist-writes", body)
-                .onSuccess { root ->
-                    val result = com.trackferry.nativeapp.core.TfCoreBridge.writeOutcome(root, ids)
-                    val changed = result?.optInt("changed") ?: 0
-                    val queued = result?.optInt("queued") ?: 0
-                    val failedMsg = result?.optString("error") ?: "未收到完整写入结果"
-                    if (failedMsg.isNotBlank()) {
-                        errorMsg = "已加入 $changed 张，排队 $queued 张。$failedMsg"
+            try {
+                playbackResult {
+                    val result = app.networkRepository.addTracksToPlaylists(ids, batchTracks ?: listOf(track), session,
+                        single = batchTracks == null, names = names)
+                    previous?.withRetry(result) ?: result
+                }.onSuccess { results ->
+                    if (!isOpen() || !session.current()) return@launch
+                    if (results.incomplete) {
+                        makingNew = false
+                        write.report = name to results
                     } else {
-                        val toast = when {
-                            queued > 0 && changed > 0 -> "已加入本地歌单，正在转存，入库后同步到「$name」"
-                            queued > 0 -> "正在转存《${track.title}》到曲库，入库后自动加入「$name」"
-                            changed > 0 -> "已加入${if (ids.size > 1) "${ids.size} 张" else ""}「$name」歌单"
-                            else -> "「$name」里已经有这首歌"
-                        }
-                        onCompleted?.invoke(toast) ?: onPickPlaylist(ids.first())
+                        onCompleted?.invoke(results.addSummary(name, track.title, batchTracks?.size)) ?: onPickPlaylist(ids.first())
+                    }
+                }.onFailure {
+                    if (isOpen() && session.current()) {
+                        makingNew = false
+                        errorMsg = it.message ?: "加入歌单失败"
                     }
                 }
-                .onFailure { err ->
-                    errorMsg = err.message ?: "加入歌单失败"
-                }
-            busy = false
+            } finally { busy = false }
         }
+    }
+
+    write.report?.let { (name, results) ->
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            WriteResultsPanel(results, busy, errorMsg) { submitWrite(name, it) }
+        }
+        return
+    }
+    val sandbox = app?.serverConfig?.collectAsState()?.value?.isSandboxMode == true
+    if (app != null && track != null && !sandbox && (!isLive || session == null)) {
+        Text("未连接到 TrackFerry 服务端", color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
+        return
     }
 
     // 离线/沙盒模式回退原有本地歌单列表
@@ -4705,7 +4700,7 @@ internal fun AddToPlaylistSheetContent(
         return
     }
 
-    val locations = remoteSources.ifEmpty { listOf(RemoteAddPlaylistSource("local", "TrackFerry 本地", true)) }
+    val locations = remoteSources.ifEmpty { listOf(PlaylistSource.Local) }
     val filtered = remember(remotePlaylists, selectedSource) {
         remotePlaylists.filter { item ->
             !item.readOnly && (selectedSource == "all" || selectedSource == (if (item.local) "local" else item.guid.substringBefore('~')))
@@ -4724,10 +4719,9 @@ internal fun AddToPlaylistSheetContent(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
     ) {
-        if (!errorMsg.isNullOrBlank()) {
+        if (!makingNew && !errorMsg.isNullOrBlank()) {
             Text(text = errorMsg.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
         }
-        if (busy && batchTracks != null) Text("正在加入 ${batchTracks.size} 首…", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
         if (isOnlineTrack) {
             Text(
                 text = if (canRemoteAcquire) "选曲库服务器的歌单时，先经${rememberServersSaid(app)}转存再加入。" else "在线歌曲可加入 TrackFerry 本地歌单。",
@@ -4744,26 +4738,7 @@ internal fun AddToPlaylistSheetContent(
         }
         // 多来源歌单筛选胶囊（对齐 AddTo.tsx:149 ListSourcePicker）
         if ((!isOnlineTrack || canRemoteAcquire) && locations.size > 1 && !makingNew) {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                val chips = listOf(RemoteAddPlaylistSource("all", "全部歌单", false)) + locations
-                keyedItems(chips, key = { it.id }) { src ->
-                    val on = selectedSource == src.id
-                    Text(
-                        text = src.name,
-                        color = if (on) palette.inkBright else palette.ink2,
-                        fontSize = DesignTokens.TypeSize.micro,
-                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (on) palette.ink.copy(alpha = 0.14f) else palette.ink.copy(alpha = 0.06f))
-                            .clickable(enabled = !busy) { selectedSource = src.id }
-                            .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
-                    )
-                }
-            }
+            PlaylistSourceChips(listOf(PlaylistSource("all", "全部歌单", false)) + locations, selectedSource, busy) { selectedSource = it }
         }
 
         if (loading) {
@@ -4773,76 +4748,13 @@ internal fun AddToPlaylistSheetContent(
                 fontSize = DesignTokens.TypeSize.caption,
                 modifier = Modifier.padding(vertical = DesignTokens.Layout.gutterDp),
             )
+        } else if (remoteSources.isEmpty() && errorMsg != null) {
+            // 读取失败时没有可确认的来源，不向猜测的目标写入。
+            return@Column
         } else if (makingNew) {
-            val creatable = locations.filter { it.canCreate }.ifEmpty { listOf(RemoteAddPlaylistSource("local", "TrackFerry 本地", true)) }
-            val activeDest = creatable.firstOrNull { it.id == newListDest } ?: creatable.first()
-            Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
-                OutlinedTextField(
-                    value = newListName,
-                    onValueChange = { newListName = it.take(if (activeDest.id == "feiniu") 32 else 40) },
-                    label = { Text("歌单名称") },
-                    placeholder = { Text("输入歌单名称") },
-                    singleLine = true,
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (creatable.size > 1) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                        creatable.forEach { d ->
-                            val on = d.id == activeDest.id
-                            Text(
-                                text = d.name,
-                                color = if (on) palette.inkBright else palette.ink2,
-                                fontSize = DesignTokens.TypeSize.micro,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (on) palette.ink.copy(alpha = 0.14f) else palette.ink.copy(alpha = 0.06f))
-                                    .clickable(enabled = !busy) { newListDest = d.id }
-                                    .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
-                            )
-                        }
-                    }
-                } else {
-                    Text(text = "保存在 ${activeDest.name}。", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PwaButton(text = "取消", kind = PwaBtnKind.Quiet, enabled = !busy, onClick = { makingNew = false })
-                    Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-                    PwaButton(
-                        text = if (busy) "正在新建并加入…" else "创建歌单",
-                        kind = PwaBtnKind.Primary,
-                        enabled = !busy && newListName.trim().isNotEmpty(),
-                        onClick = {
-                            val title = newListName.trim()
-                            if (title.isEmpty()) return@PwaButton
-                            busy = true
-                            errorMsg = null
-                            scope.launch {
-                                val createBody = JSONObject().put("name", title).put("source", activeDest.id)
-                                AdminApiHelper.requestJson(app, "POST", "/api/lists", createBody)
-                                    .onSuccess { created ->
-                                        val guid = created.optString("guid").ifBlank { created.optString("id") }
-                                        val createdName = created.optString("name").ifBlank { title }
-                                        busy = false
-                                        if (guid.isNotBlank()) {
-                                            submitWrite(createdName, listOf(guid))
-                                        } else {
-                                            errorMsg = "新建歌单返回缺少标识"
-                                        }
-                                    }
-                                    .onFailure { err ->
-                                        busy = false
-                                        errorMsg = err.message ?: "新建歌单失败"
-                                    }
-                            }
-                        },
-                    )
-                }
-            }
+            NewPlaylistForm(locations, initial = selectedSource, adding = true, write = write, scope = scope,
+                isOpen = isOpen, onCancel = { makingNew = false; errorMsg = null },
+                onCreated = { created -> submitWrite(created.name, listOf(created.guid.ifBlank { created.id })) })
         } else {
             LazyColumn(
                 modifier = Modifier
@@ -4856,8 +4768,6 @@ internal fun AddToPlaylistSheetContent(
                         showCheckWhenSelected = false,
                         onClick = {
                             if (!busy) {
-                                newListDest = if (selectedSource == "all") "local" else selectedSource
-                                newListName = ""
                                 makingNew = true
                             }
                         },

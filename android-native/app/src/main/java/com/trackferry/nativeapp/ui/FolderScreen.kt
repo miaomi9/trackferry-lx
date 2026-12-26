@@ -429,6 +429,7 @@ fun FolderBrowseScreen(
     var treeSheetOpen by remember { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
     var detailRevision by remember { mutableIntStateOf(0) }
+    val favoriteAction = LocalTrackFerryActions.current?.toggleFavorite
     val favorites = remember(repository, activeFolderId) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     LaunchedEffect(repository, activeFolderId) {
         repository?.favoriteChanges?.collect { (id, enabled) -> favorites[id] = enabled }
@@ -1340,7 +1341,7 @@ fun FolderBrowseScreen(
                                                         modifier = Modifier
                                                             .size(DesignTokens.Layout.folderRowIconDp)
                                                             .clip(CircleShape)
-                                                            .clickable { repository?.setFavorite(track, !favorite) },
+                                                            .clickable { favoriteAction?.invoke(track.copy(isFavorite = favorite)) },
                                                         contentAlignment = Alignment.Center,
                                                     ) {
                                                         TfVectorIcon(

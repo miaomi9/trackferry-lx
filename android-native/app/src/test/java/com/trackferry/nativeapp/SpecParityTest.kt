@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.trackferry.nativeapp.data.SandboxRepository
@@ -131,6 +132,97 @@ class SpecParityTest {
         rule.onNodeWithText("已选 0 首").assertIsDisplayed()
         rule.onNodeWithText("取消").performClick()
         bar.assertDoesNotExist()
+    }
+
+    @Test
+    fun missingEntryOffersSearchAndRemovalWithoutPlayback() {
+        val song = SandboxRepository().library.value.tracks.first().copy(sourceKey = "missing", streamUrl = null)
+        var removed = false
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                com.trackferry.nativeapp.ui.TrackMenuSheetContent(
+                    song, targets = emptyList(), playback = PlaybackSnapshot(), entryMenu = true,
+                    onDismiss = {}, onSelectTarget = {}, onPlayNow = {}, onPlayNext = {}, onAddToTail = {},
+                    onAddToPlaylist = {}, onToggleFavorite = {}, onViewAlbum = {}, onViewArtist = {}, onSearchTrack = {},
+                    fromPlaylistName = "甲", onRemoveFromPlaylist = { removed = true },
+                )
+            }
+        }
+        for (action in listOf("从这首开始", "下一首放", "放到队尾", "加入歌单", "看歌手", "看专辑")) {
+            rule.onNodeWithText(action).assertDoesNotExist()
+        }
+        rule.onNodeWithText("去搜一下").assertIsDisplayed()
+        rule.onNodeWithText("从这个歌单移除").performClick()
+        rule.runOnIdle { assertTrue(removed) }
+    }
+
+    @Test
+    fun renameKeepsErrorInSheetAndBlocksDuplicateSubmission() = checkPlaylistFailure(com.trackferry.nativeapp.ui.PlaylistEdit.Rename)
+
+    @Test
+    fun deleteKeepsErrorInSheetAndBlocksDuplicateSubmission() = checkPlaylistFailure(com.trackferry.nativeapp.ui.PlaylistEdit.Delete)
+
+    private fun checkPlaylistFailure(mode: com.trackferry.nativeapp.ui.PlaylistEdit) {
+        val playlist = SandboxRepository().library.value.playlists.first()
+        val reply = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var submissions = 0
+        var closed = false
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                com.trackferry.nativeapp.ui.PlaylistEditDialog(mode, playlist, emptySet(), onClose = { closed = true }) { _, _ ->
+                    submissions++
+                    reply.await()
+                    error("模拟服务器拒绝")
+                }
+            }
+        }
+        rule.onNodeWithText(mode.confirm).performClick()
+        rule.onNodeWithText("正在处理").assertIsNotEnabled()
+        rule.onNodeWithText("取消").assertIsNotEnabled()
+        rule.runOnIdle { reply.complete(Unit) }
+        rule.onNodeWithText("模拟服务器拒绝").assertIsDisplayed()
+        rule.onNodeWithText(mode.confirm).assertIsEnabled()
+        rule.runOnIdle { assertTrue(!closed && submissions == 1) }
+    }
+
+    @Test
+    fun playlistNameKeepsItsValueAcrossDestinationLimits() {
+        val sources = listOf(com.trackferry.nativeapp.model.PlaylistSource.Local,
+            com.trackferry.nativeapp.model.PlaylistSource("feiniu", "乙", true),
+            com.trackferry.nativeapp.model.PlaylistSource("other", "丙", false))
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                com.trackferry.nativeapp.ui.NewPlaylistForm(sources, isOpen = { true }, onCancel = {}, onCreated = {})
+            }
+        }
+        rule.onNodeWithText("丙").assertDoesNotExist()
+        rule.onNodeWithTag("lists.name").performTextInput("歌".repeat(40))
+        rule.onNodeWithText("创建歌单").assertIsEnabled()
+        rule.onNodeWithText("乙").performClick()
+        rule.onNodeWithText("创建歌单").assertIsNotEnabled()
+        rule.onNodeWithText(sources.first().name).performClick()
+        rule.onNodeWithText("创建歌单").assertIsEnabled()
+    }
+
+    @Test
+    fun listWriteResultsShowOnlyFailedRetryTargets() {
+        val report = com.trackferry.nativeapp.network.WriteResults(listOf(
+            com.trackferry.nativeapp.network.WriteTarget("a", "甲", "queued"),
+            com.trackferry.nativeapp.network.WriteTarget("b", "乙", "failed", "未连接"),
+            com.trackferry.nativeapp.network.WriteTarget("c", "丙", "skipped"),
+        ))
+        var retried = emptyList<String>()
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                Box(Modifier.width(360.dp)) {
+                    com.trackferry.nativeapp.ui.WriteResultsPanel(report, false, null) { retried = it }
+                }
+            }
+        }
+        report.targets.forEach { rule.onNodeWithText(it.name).assertIsDisplayed() }
+        rule.onNodeWithText(report.targets[1].detail).assertIsDisplayed()
+        rule.onNodeWithText("重试失败的位置").performClick()
+        rule.runOnIdle { assertTrue(retried == listOf("b")) }
     }
 
     @Test

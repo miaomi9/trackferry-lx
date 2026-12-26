@@ -161,7 +161,7 @@ internal fun BatchCheck(row: BatchRow, slot: Dp) {
 @Composable
 internal fun BatchActionBar(selection: TrackSelection) {
     val context = LocalContext.current
-    var pending by remember(selection) { mutableStateOf<List<Track>?>(null) }
+    var pending by remember(selection, LocalListSession.current) { mutableStateOf<List<Track>?>(null) }
     BatchBar(selection.count, selection.full, selection.paged, onAll = {
         if (!selection.toggleAll()) Toast.makeText(context, "一次最多选 2,000 首，先加入这些，再选剩下的", Toast.LENGTH_LONG).show()
     }, onCancel = selection::exit, onAdd = {
@@ -169,7 +169,9 @@ internal fun BatchActionBar(selection: TrackSelection) {
         if (songs.isEmpty()) selection.exit() else pending = songs
     })
     pending?.takeIf { it.isNotEmpty() }?.let { songs ->
-        BatchAddSheet(songs, onClose = { pending = null }, onDone = selection::exit)
+        key(selection, LocalListSession.current) {
+            BatchAddSheet(songs, onClose = { pending = null }, onDone = selection::exit)
+        }
     }
 }
 
@@ -215,10 +217,27 @@ private fun BatchAction(label: String, onClick: () -> Unit, primary: Boolean = f
 @Composable
 private fun BatchAddSheet(songs: List<Track>, onClose: () -> Unit, onDone: () -> Unit) {
     val context = LocalContext.current
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        GlassBottomSheet(visible = true, title = "把已选的 ${songs.size} 首歌加入", onDismiss = onClose) {
-            AddToPlaylistSheetContent(playlists = emptyList(), track = songs.first(), batchTracks = songs,
-                onPickPlaylist = {}, onCompleted = { Toast.makeText(context, it, Toast.LENGTH_LONG).show(); onDone() })
+    val write = remember { PlaylistWriteState() }
+    val scope = rememberCoroutineScope()
+    var minimized by remember { mutableStateOf(false) }
+    val busy by write.busy
+    val close = { if (busy) minimized = true else onClose() }
+    if (minimized) {
+        NowBarSurface(Modifier.fillMaxWidth().height(L.nowBarHeightDp).clickable { minimized = false }) {
+            Box(Modifier.fillMaxSize().background(LocalPalette.current.sheetSolid), contentAlignment = Alignment.Center) {
+                Text(if (busy) "正在加入 ${songs.size} 首 · 查看进度" else "写入未完成 · 查看结果", color = LocalPalette.current.ink)
+            }
+        }
+        return
+    }
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        GlassBottomSheet(visible = true, title = write.title ?: "把已选的 ${songs.size} 首歌加入", onDismiss = close) {
+            androidx.compose.foundation.layout.Column {
+                if (busy) PwaButton("正在加入 ${songs.size} 首…  收起", onClick = close, small = true)
+                AddToPlaylistSheetContent(playlists = emptyList(), track = songs.first(), batchTracks = songs,
+                    write = write, scope = scope, onPickPlaylist = {},
+                    onCompleted = { Toast.makeText(context, it, Toast.LENGTH_LONG).show(); onDone() })
+            }
         }
     }
 }
@@ -228,9 +247,11 @@ internal fun FolderAddAll(folderId: String, count: Int) {
     val context = LocalContext.current
     val app = context.applicationContext as? TrackFerryApp ?: return
     if (!AdminApiHelper.rememberIsLive(app) || count <= 0) return
-    val scope = rememberCoroutineScope()
-    var pending by remember(folderId) { mutableStateOf<List<Track>?>(null) }
-    var loading by remember(folderId) { mutableStateOf(false) }
+    val active = LocalTabActive.current
+    val session = LocalListSession.current
+    val scope = key(folderId, session, active) { rememberCoroutineScope() }
+    var pending by remember(folderId, session, active) { mutableStateOf<List<Track>?>(null) }
+    var loading by remember(folderId, session, active) { mutableStateOf(false) }
     fun notify(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
     val limitMessage = "一次最多加入 2,000 首，请进入子目录操作"
     PwaButton(if (loading) "正在读取…" else "加入歌单", small = true, enabled = !loading, onClick = {
@@ -250,7 +271,9 @@ internal fun FolderAddAll(folderId: String, count: Int) {
             }
         }
     })
-    pending?.let { BatchAddSheet(it, onClose = { pending = null }, onDone = { pending = null }) }
+    if (active) pending?.let { songs ->
+        key(folderId, LocalListSession.current) { BatchAddSheet(songs, onClose = { pending = null }, onDone = { pending = null }) }
+    }
 }
 
 @Composable

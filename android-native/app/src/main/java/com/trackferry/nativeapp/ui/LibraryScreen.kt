@@ -179,6 +179,7 @@ fun LibraryScreen(
     onToggleDownload: (String) -> Unit,
     pendingRoute: LibraryRoute? = null,
     onConsumePendingRoute: () -> Unit = {},
+    onPageChange: (LibraryRoute) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val actions = LocalTrackFerryActions.current
@@ -187,6 +188,7 @@ fun LibraryScreen(
     val application = LocalContext.current.applicationContext as? TrackFerryApp
     val mirrorRepository = application?.networkRepository?.takeIf { library.trackCount != null }
 
+    LaunchedEffect(route) { onPageChange(route) }
     LaunchedEffect(pendingRoute) {
         if (pendingRoute != null && (application?.currentMe?.value?.isLocalPlayer != true || pendingRoute != LibraryRoute.Missing)) {
             route = pendingRoute
@@ -363,11 +365,14 @@ fun LibraryScreen(
                         onPlayFromIndex = { list, idx -> onPlayQueue(list, idx) },
                         onToggleFavorite = onToggleFavorite,
                         onOpenTrackMenu = openMenu,
-                        onRenamePlaylist = { nextName -> actions?.renamePlaylist(pl.id, nextName) },
-                        onDeletePlaylist = { actions?.deletePlaylist(pl.id) },
+                        onRenamePlaylist = { nextName -> checkNotNull(actions).renamePlaylist(pl.guid.ifBlank { pl.id }, nextName) },
+                        onDeletePlaylist = {
+                            checkNotNull(actions).deletePlaylist(pl.guid.ifBlank { pl.id })
+                            if (route == r) route = LibraryRoute.PlaylistsCatalog
+                        },
                     )
-                } else {
-                    route = LibraryRoute.Root
+                } else if (route == r) {
+                    route = LibraryRoute.PlaylistsCatalog
                 }
             }
 
@@ -650,6 +655,7 @@ private fun LibraryHomeContent(
     val head = rememberLibraryHead(app, isLive, library.catalogRevision, listen)
     var favorites by remember(mirrorRepository) { mutableStateOf(library.tracks.filter { it.isFavorite }) }
     var favoriteTotal by remember(mirrorRepository) { mutableStateOf<Int?>(null) }
+    val favoriteAction = LocalTrackFerryActions.current?.toggleFavorite
     val favoriteScope = rememberCoroutineScope()
     LaunchedEffect(mirrorRepository, library.tracks, library.catalogRevision, isLive) {
         if (mirrorRepository == null) {
@@ -1014,7 +1020,7 @@ private fun LibraryHomeContent(
                                     isPlayingCurrent = track.id == currentTrackId,
                                     showDivider = localIdx < pageTracks.lastIndex,
                                     onClick = { playFavorites(globalIdx) },
-                                    onToggleFavorite = { onToggleFavorite(track.id) },
+                                    onToggleFavorite = { favoriteAction?.invoke(track) ?: onToggleFavorite(track.id) },
                                     onOpenMenu = { onOpenTrackMenu(track) },
                                 )
                             }
@@ -1040,7 +1046,7 @@ private fun LibraryHomeContent(
                         specId = "library.shelfTitle",
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp)) {
-                        ShelfQuietButton("新建本地歌单", onOpenCreatePlaylist)
+                        ShelfQuietButton(createPlaylistTitle(library.playlistSources), onOpenCreatePlaylist)
                         ShelfQuietButton("导入") { importOpen = true }
                     }
                 }

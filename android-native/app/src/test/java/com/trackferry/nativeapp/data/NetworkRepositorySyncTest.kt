@@ -192,6 +192,109 @@ class NetworkRepositorySyncTest {
     }
 
     @Test
+    fun playlistManagersDistinguishMissingPermissionDataFromNoRestrictions() {
+        val old = org.json.JSONObject("{}")
+        assertEquals(null, com.trackferry.nativeapp.ui.playlistManagerIds(old))
+        val details = org.json.JSONObject("""{"managers":[],"users":[{"id":1,"role":"admin"},
+            {"id":2,"role":"member","disabled":true},{"id":3,"role":"member","username":"sample"}]}""")
+        assertEquals(emptySet<Long>(), com.trackferry.nativeapp.ui.playlistManagerIds(details))
+        assertEquals(listOf(3L), com.trackferry.nativeapp.ui.playlistMembers(details).map { it.first })
+        details.getJSONArray("managers").put(org.json.JSONObject().put("id", 3))
+        assertEquals(setOf(3L), com.trackferry.nativeapp.ui.playlistManagerIds(details))
+    }
+
+    @Test
+    fun playlistCreationAndBackupStayWithTheOriginalServer() = runBlocking {
+        val base = "http://127.0.0.1:${server.address.port}"
+        var config = ServerConfig(lanUrl = base, deviceToken = validToken, serverId = serverId)
+        val api = ClientApiService()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repo = NetworkRepository(filesDir = filesDir, apiService = api, routeSelector = RouteSelector(api),
+            serverConfigProvider = { config }, routeStatusProvider = { RouteStatus(kind = RouteKind.Lan, activeUrl = base, serverId = serverId) }, scope = scope)
+        val sent = AtomicReference("")
+        server.createContext("/api/lists") { ex ->
+            sent.set(org.json.JSONObject(ex.requestBody.bufferedReader().readText()).getString("source"))
+            respond(ex, 200, """{"guid":"feiniu~1","name":"测试","local":false,"can_manage":true}""")
+        }
+        val bytes = java.io.ByteArrayOutputStream().apply {
+            java.util.zip.ZipOutputStream(this).use { it.putNextEntry(java.util.zip.ZipEntry("list.json")); it.write(byteArrayOf(1, 2)) }
+        }.toByteArray()
+        server.createContext("/api/client/v1/playlists/export.zip") { ex ->
+            ex.responseHeaders.set("Content-Type", "application/zip")
+            ex.sendResponseHeaders(200, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        try {
+            repo.awaitMirror()
+            val session = repo.ListSession()
+            val created = repo.createPlaylistAt(session, "测试", "feiniu")
+            assertEquals("feiniu", sent.get())
+            assertTrue(!created.isLocal && created in repo.library.value.playlists)
+            val file = File(filesDir, "test.zip")
+            session.downloadPlaylistZip(file)
+            assertTrue(file.readBytes().contentEquals(bytes))
+            config = config.copy(serverId = "other")
+            assertTrue(runCatching { session.downloadPlaylistZip(file) }.isFailure)
+        } finally { scope.cancel() }
+    }
+
+    @Test
+    fun playlistEntryRemovalUsesServerPermissionAndActualRef() = runBlocking {
+        assertTrue(com.trackferry.nativeapp.ui.canManagePlaylist(true, false, true))
+        assertTrue(!com.trackferry.nativeapp.ui.canManagePlaylist(false, false, false))
+        assertTrue(!com.trackferry.nativeapp.ui.canManagePlaylist(true, true, true))
+        val base = "http://127.0.0.1:${server.address.port}"
+        val cfg = ServerConfig(lanUrl = base, deviceToken = validToken, serverId = serverId)
+        val api = ClientApiService()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repo = NetworkRepository(filesDir = filesDir, apiService = api, routeSelector = RouteSelector(api),
+            serverConfigProvider = { cfg }, routeStatusProvider = { RouteStatus(kind = RouteKind.Lan, activeUrl = base, serverId = serverId) }, scope = scope)
+        val sent = AtomicReference("")
+        server.createContext("/api/lists/remote~1/items") { ex ->
+            sent.set(org.json.JSONObject(ex.requestBody.bufferedReader().readText()).getString("ref"))
+            respond(ex, 200, """{"changed":false}""")
+        }
+        try {
+            repo.awaitMirror()
+            assertTrue(!repo.removePlaylistEntry(repo.ListSession(), "remote~1", "row-2", "7"))
+            assertEquals("row-2", sent.get())
+        } finally { scope.cancel() }
+    }
+
+    @Test
+    fun favoriteRemovalChoosesLocationsAndUsesConfirmedHeart() = runBlocking {
+        val base = "http://127.0.0.1:${server.address.port}"
+        val api = ClientApiService()
+        val sent = AtomicReference("")
+        server.createContext("/api/library/tracks/7/favorite") { ex ->
+            respond(ex, 200, """{"favorite":true,"locations":[{"id":"local"},{"id":"remote"}]}""")
+        }
+        server.createContext("/api/library/online/favorite") { ex ->
+            respond(ex, 200, """{"favorite":true,"locations":[{"id":"local"}]}""")
+        }
+        server.createContext("/api/client/v1/favorites") { ex ->
+            sent.set(ex.requestBody.bufferedReader().readText())
+            respond(ex, 200, """{"favorite":true,"targets":[{"id":"local","status":"changed"}]}""")
+        }
+        assertTrue(api.favoriteState(base, validToken, "7").needsChoice)
+        assertTrue(!api.favoriteState(base, validToken, "online:demo:2").needsChoice)
+        val reply = api.removeFavorite(base, validToken, trackId = 7, targets = listOf("local")).getOrThrow()
+        assertTrue(reply.favorite && !reply.results.incomplete)
+        assertEquals("local", org.json.JSONObject(sent.get()).getJSONArray("targets").getString(0))
+    }
+
+    @Test
+    fun retryReplacesOnlyFailedTargetsAndKeepsSkippedVisible() {
+        fun parse(json: String) = com.trackferry.nativeapp.network.WriteResults.parse(org.json.JSONObject(json))
+        val report = parse("""{"targets":[{"id":"a","status":"changed"},{"id":"b","status":"skipped"},{"id":"c","status":"failed"}]}""")
+        assertEquals(listOf("c"), report.failedIds)
+        val after = report.withRetry(parse("""{"targets":[{"id":"c","status":"queued"}]}"""))
+        assertTrue(after.incomplete && after.failedIds.isEmpty())
+        assertEquals(listOf("changed", "skipped", "queued"), after.targets.map { it.status })
+        assertTrue(runCatching { report.withRetry(parse("""{"targets":[{"id":"b","status":"changed"}]}""")) }.isFailure)
+    }
+
+    @Test
     fun batchWritesPreserveOrderAndReportPartialFailure() = runBlocking {
         val base = "http://127.0.0.1:${server.address.port}"
         val cfg = ServerConfig(lanUrl = base, deviceToken = validToken, serverId = serverId, isSandboxMode = false)
@@ -203,6 +306,14 @@ class NetworkRepositorySyncTest {
         server.createContext("/api/lists/playlist-writes/batch") { ex ->
             sent.set(ex.requestBody.bufferedReader().readText())
             respond(ex, 200, """{"targets":[{"id":"local:1","name":"测试歌单","status":"failed","message":"新增 1 首，1 首未加入"}]}""")
+        }
+        val requested = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
+        server.createContext("/api/lists/playlist-writes") { ex ->
+            val ids = org.json.JSONObject(ex.requestBody.bufferedReader().readText()).getJSONArray("ids")
+            requested.add(List(ids.length()) { ids.getString(it) })
+            respond(ex, 200, if (requested.size == 1)
+                """{"targets":[{"id":"a","status":"changed"},{"id":"b","status":"failed"}]}"""
+            else """{"targets":[{"id":"b","status":"changed"}]}""")
         }
         val lengths = java.util.concurrent.CopyOnWriteArrayList<Int>()
         server.createContext("/api/acquire/tasks") { ex ->
@@ -217,7 +328,14 @@ class NetworkRepositorySyncTest {
             val added = repo.addTracksToPlaylists(listOf("local:1"), listOf("3", "2", "3").map { sample.copy(id = it) })
             val songs = org.json.JSONObject(sent.get()).getJSONArray("songs")
             assertEquals(listOf(3L, 2L), List(songs.length()) { songs.getJSONObject(it).getLong("track_id") })
-            assertTrue(added.exceptionOrNull()?.message?.contains("新增 1 首，1 首未加入") == true)
+            assertTrue(added.incomplete)
+            assertEquals(listOf("local:1"), added.failedIds)
+            assertEquals("新增 1 首，1 首未加入", added.targets.single().detail)
+            val single = listOf(sample.copy(id = "3"))
+            val report = repo.addTracksToPlaylists(listOf("a", "b"), single, single = true)
+            val retried = report.withRetry(repo.addTracksToPlaylists(report.failedIds, single, single = true))
+            assertEquals(listOf(listOf("a", "b"), listOf("b")), requested.toList())
+            assertTrue(!retried.incomplete && retried.targets.size == 2)
             val result = repo.acquireTracks(List(51) { sample.copy(id = "demo:$it", sourceKey = "demo") })
             assertEquals(listOf(50, 1), lengths.toList())
             assertTrue(result.exceptionOrNull()?.message?.contains("已确认 50 首") == true)

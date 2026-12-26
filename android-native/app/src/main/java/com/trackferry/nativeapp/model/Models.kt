@@ -170,6 +170,13 @@ data class Artist(
 )
 
 @Immutable
+data class PlaylistSource(val id: String, val name: String, val canCreate: Boolean) {
+    companion object {
+        val Local = PlaylistSource("local", "TrackFerry 本地", true)
+    }
+}
+
+@Immutable
 data class Playlist(
     val id: String,
     val name: String,
@@ -483,6 +490,7 @@ data class LibrarySnapshot(
     val albumCount: Int? = null,
     val artistCount: Int? = null,
     val catalogRevision: Long = 0,
+    val playlistSources: List<PlaylistSource> = listOf(PlaylistSource.Local),
 )
 
 /** 热评加载状态（对齐 web/src/components/Comments.tsx 的 useTalkState）。 */

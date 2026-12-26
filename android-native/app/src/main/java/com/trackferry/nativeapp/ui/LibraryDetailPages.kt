@@ -12,6 +12,10 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.trackferry.nativeapp.model.PlaybackNotice
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,8 +44,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import com.trackferry.nativeapp.model.ClientMeInfo
@@ -243,7 +245,7 @@ private fun PwaKindChips(
 /**
  * 1:1 移植 `web/src/pages/Library.tsx` 的 `PlaylistsPage`（全部歌单页）+ `NeteaseShelf` + `FollowNetease`：
  * - 顶部：纯文字 `← 曲库` + 输出设备胶囊；
- * - `.list-head`：`歌单` + `N 个` + `.btn-quiet`「新建本地歌单」；
+ * - 右上角加号新建歌单，更多按钮打开歌单工具；
  * - 多来源时显示 `.kind-chips`（`全部歌单` / `TrackFerry 本地`）；
  * - 仅 `lists.size > 12` 时显示 `找歌单` 过滤框；
  * - 2 列歌单网格；
@@ -317,6 +319,9 @@ internal fun PlaylistsCatalogScreenV2(
             }
         }
         item(key = "pls_head") {
+            val session = LocalListSession.current
+            val active = LocalTabActive.current
+            var toolsOpen by remember(session, active) { mutableStateOf(false) }
             var importOpen by remember { mutableStateOf(false) }
             val ctxApp = LocalContext.current.applicationContext as? TrackFerryApp
             val importScope = rememberCoroutineScope()
@@ -351,6 +356,7 @@ internal fun PlaylistsCatalogScreenV2(
                         modifier = Modifier
                             .size(DesignTokens.Layout.sheetHandleWidthDp)
                             .clip(CircleShape)
+                            .semantics { contentDescription = createPlaylistTitle(library.playlistSources) }
                             .clickable(onClick = onOpenCreatePlaylist),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -364,7 +370,8 @@ internal fun PlaylistsCatalogScreenV2(
                         modifier = Modifier
                             .size(DesignTokens.Layout.sheetHandleWidthDp)
                             .clip(CircleShape)
-                            .clickable { importOpen = true },
+                            .semantics { contentDescription = "更多歌单操作" }
+                            .clickable { toolsOpen = true },
                         contentAlignment = Alignment.Center,
                     ) {
                         TfVectorIcon(
@@ -374,6 +381,10 @@ internal fun PlaylistsCatalogScreenV2(
                         )
                     }
                 }
+            }
+            if (toolsOpen && active) {
+                PlaylistToolsDialog(ctxApp, canExport = isLive && sourceFiltered.isNotEmpty(),
+                    onImport = { toolsOpen = false; importOpen = true }, onDismiss = { toolsOpen = false })
             }
             if (importOpen) {
                 PlaylistImportDialog(
@@ -1349,7 +1360,7 @@ internal fun NeteasePlaylistDetailScreen(
                     isCurrent = entry.track?.id != null && entry.track.id == currentTrackId,
                     showDivider = idx < playableEntries.lastIndex,
                     onClick = {
-                        val trackIdx = playableTracks.indexOfFirst { it.id == entry.track?.id }
+                        val trackIdx = playableTracks.indexOfFirst { it === entry.track }
                         if (trackIdx >= 0) {
                             app?.playbackController?.playQueue(playableTracks, trackIdx, playlistId = playlist.id, ordered = orderedOnce)
                                 ?: onPlayTracks(playableTracks, trackIdx)
@@ -1520,6 +1531,16 @@ private fun SyncedEntryRow(
     onClick: () -> Unit,
 ) {
     val palette = LocalPalette.current
+    val actions = LocalTrackFerryActions.current
+    val menu = {
+        val track = entry.track?.takeIf { entry.state != "missing" }?.copy(durationMs = entry.durationMs) ?: Track(
+            id = entry.ref, title = entry.title, artist = entry.artist, artistId = "", album = entry.album, albumId = "",
+            durationMs = entry.durationMs, artwork = ArtworkPalette(palette.elevated, palette.bg, palette.stone),
+            sourceKey = "missing", sourcePlatform = "暂时放不了",
+        )
+        actions?.openEntryMenu(track, onClick, null, null)
+        Unit
+    }
     val stateLabel = when {
         entry.why != null -> "放不了"
         entry.state == "library" -> "曲库"
@@ -1537,7 +1558,7 @@ private fun SyncedEntryRow(
                 .fillMaxWidth()
                 .heightIn(min = DesignTokens.Layout.dockHeightDp)
                 .alpha(if (entry.state == "missing") 0.62f else 1f)
-                .clickable(onClick = onClick)
+                .combinedClickable(onClick = onClick, onLongClick = menu)
                 .padding(vertical = DesignTokens.Layout.trackCoverRadiusDp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp),
@@ -1594,6 +1615,11 @@ private fun SyncedEntryRow(
                     color = palette.ink3,
                     fontSize = DesignTokens.TypeSize.micro,
                 )
+            }
+            Box(Modifier.size(DesignTokens.Layout.nowBarCoverSizeDp).clip(CircleShape)
+                .semantics { contentDescription = "${entry.title}，更多操作" }.clickable(onClick = menu),
+                contentAlignment = Alignment.Center) {
+                TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = DesignTokens.Layout.gutterDp)
             }
         }
         if (showDivider) {
@@ -2073,6 +2099,9 @@ private fun SortGlyph(tint: Color) {
     }
 }
 
+internal fun canManagePlaylist(allowed: Boolean, localPlayer: Boolean, readOnly: Boolean): Boolean =
+    allowed && (!localPlayer || !readOnly)
+
 /**
  * 1:1 移植 `web/src/pages/Library.tsx:344-420` 的 `PlaylistPage`（歌单详情页）。
  */
@@ -2098,14 +2127,24 @@ internal fun PlaylistDetailScreen(
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
     var query by remember(playlist.id) { mutableStateOf("") }
     var displayName by remember(playlist.id, playlist.name) { mutableStateOf(playlist.name) }
-    var canManage by remember(playlist.id, playlist.canManage) { mutableStateOf(playlist.canManage) }
-    var editingMode by remember { mutableStateOf<String?>(null) }
-    var draftName by remember { mutableStateOf(playlist.name) }
+    val session = LocalListSession.current
+    val listen = LocalListening.current
+    var detailPermission by remember(session, playlist.id) { mutableStateOf<Boolean?>(null) }
+    val canManage = canManagePlaylist(detailPermission ?: playlist.canManage, listen, playlist.readOnly)
+    val refs = remember(session, playlist.id) { java.util.IdentityHashMap<Track, String>() }
+    val hearts = remember(session, playlist.id) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    LaunchedEffect(session, playlist.id) {
+        app?.networkRepository?.favoriteChanges?.collect { (id, enabled) -> hearts[id] = enabled }
+    }
+    val me = app?.currentMe?.collectAsState()?.value
+    var managerIds by remember(session, playlist.id) { mutableStateOf<Set<Long>?>(null) }
+    var managerLabel by remember(session, playlist.id, playlist.managersLabel) { mutableStateOf(playlist.managersLabel) }
+    val allowManagers = me?.isAdmin == true && !me.isLocalPlayer && managerIds != null
     var sortByTitle by remember(playlist.id) { mutableStateOf(false) }
     var randomExcluded by remember(playlist.id) { mutableStateOf(false) }
     var orderedOnce by remember(playlist.id) { mutableStateOf(false) }
     var rememberProgress by remember(playlist.id) { mutableStateOf(false) }
-    var remoteTracks by remember(playlist.id) { mutableStateOf<List<Track>?>(null) }
+    var remoteTracks by remember(session, playlist.id) { mutableStateOf<List<Track>?>(null) }
     var resumeIdx by remember(playlist.id) { mutableStateOf(playlist.lastPlayedIndex) }
     var resumePosMs by remember(playlist.id) { mutableStateOf(playlist.lastPlayedPositionMs) }
     var resumeTrackId by remember(playlist.id) { mutableStateOf("") }
@@ -2117,15 +2156,21 @@ internal fun PlaylistDetailScreen(
     val actions = LocalTrackFerryActions.current
     val isLive = AdminApiHelper.rememberIsLive(app)
     val tabActive = LocalTabActive.current
+    var editingMode by remember(listGuid, tabActive, session) { mutableStateOf<PlaylistEdit?>(null) }
+    val writeScope = androidx.compose.runtime.key(listGuid, tabActive, session) { rememberCoroutineScope() }
+    var removing by remember(listGuid, tabActive, session) { mutableStateOf(false) }
+    var notice by remember(listGuid, tabActive, session) { mutableStateOf<PlaybackNotice?>(null) }
 
     suspend fun refreshPlaylist() {
-        if (!isLive || app == null) return
+        if (!isLive || app == null || session == null) return
         val encId = URLEncoder.encode(listGuid, "UTF-8").replace("+", "%20")
-        AdminApiHelper.requestJson(app, "GET", "/api/library/playlists/$encId").onSuccess { root ->
+        playbackResult { session.request("GET", "/api/library/playlists/$encId") }.onSuccess { root ->
             about = ListAbout.from(root)
             val listName = root.optJSONObject("list")?.optString("name").orEmpty().ifBlank { root.optString("name") }
             listName.takeIf { it.isNotBlank() }?.let { displayName = it }
-            if (root.has("can_manage")) canManage = root.optBoolean("can_manage", canManage)
+            detailPermission = root.opt("can_manage") as? Boolean
+            managerIds = playlistManagerIds(root)
+            if (managerIds != null) managerLabel = ClientApiService.managersLabelOf(root)
             randomExcluded = root.optBoolean("random_excluded", false)
             root.optJSONObject("listening")?.let { l ->
                 orderedOnce = l.optBoolean("ordered", false)
@@ -2145,12 +2190,16 @@ internal fun PlaylistDetailScreen(
             val baseUrl = app.activeBaseUrl()
             val qualityKey = app.playbackStore.state.value.qualityTier.key
             val entries = ClientApiService.parsePlaylistEntriesJson(root.toString(), baseUrl = baseUrl, qualityKey = qualityKey)
-            entries.forEach { (track, ref) ->
-                if (ref.isNotBlank()) app.networkRepository.rememberPlaylistEntryRef(listGuid, track.id, ref)
-            }
             val parsedTracks = entries.map { it.first }
             if (parsedTracks.isNotEmpty() || root.optInt("total", -1) == 0) {
                 remoteTracks = parsedTracks
+                // 等值刷新时 Compose 会沿用原来的 Track。按当前实例保存 ref，重复歌曲也能分别移除。
+                refs.clear()
+                remoteTracks.orEmpty().forEachIndexed { index, track ->
+                    val ref = entries[index].second
+                    refs[track] = ref
+                    if (ref.isNotBlank()) app.networkRepository.rememberPlaylistEntryRef(listGuid, track.id, ref)
+                }
                 remoteByTitle = sortByTitle
                 app.networkRepository.cachePlaylistTracks(listGuid, parsedTracks, root.optInt("total", parsedTracks.size))
             }
@@ -2158,16 +2207,42 @@ internal fun PlaylistDetailScreen(
     }
 
     // 标签页一直保活：切回来时重新读一次，别处听过的进度才是新的
-    LaunchedEffect(listGuid, isLive, playlist.trackIds, tabActive) {
+    LaunchedEffect(listGuid, isLive, playlist.trackIds, tabActive, session) {
         if (tabActive) refreshPlaylist()
+    }
+
+    fun remove(track: Track, ref: String) {
+        if (removing || !canManage || app == null || session == null || !session.current()) return
+        removing = true
+        val name = displayName
+        notice = PlaybackNotice("正在从「$name」里移除", failed = false)
+        writeScope.launch {
+            try {
+                playbackResult {
+                    if (app.serverConfig.value.isSandboxMode) {
+                        app.repository.removeTrackFromPlaylist(playlist.id, track.id)
+                        true
+                    } else app.networkRepository.removePlaylistEntry(session, listGuid, ref, track.id)
+                }.onSuccess { changed ->
+                    if (!session.current()) return@launch
+                    remoteTracks = remoteTracks?.filterNot { it === track }
+                    removing = false
+                    notice = PlaybackNotice(if (changed) "已从「$name」里移除《${track.title}》" else "「$name」里已经没有这首了", false)
+                    writeScope.launch { refreshPlaylist() }
+                }.onFailure {
+                    if (session.current()) notice = PlaybackNotice(it.message ?: "移除失败", true)
+                }
+            } finally { removing = false }
+        }
     }
 
     val loadingTracks = remoteTracks == null && tracks == null
     val effectiveTracks = (remoteTracks ?: tracks).orEmpty()
-    val sortedTracks = remember(effectiveTracks, sortByTitle, remoteByTitle) {
+    // 同一份内容从缓存切到详情后也要重取行实例，才能带上对应的 ref。
+    val sortedTracks = remember(effectiveTracks, sortByTitle, remoteByTitle, remoteTracks != null) {
         if (!sortByTitle || remoteTracks != null && remoteByTitle) effectiveTracks else TitleOrder.sorted(effectiveTracks) { it.title }
     }
-    val filteredTracks = remember(sortedTracks, query) {
+    val filteredTracks = remember(sortedTracks, query, remoteTracks != null) {
         val k = query.trim().lowercase()
         if (k.isEmpty()) sortedTracks
         else sortedTracks.filter {
@@ -2321,9 +2396,9 @@ internal fun PlaylistDetailScreen(
                     }
                     if (about != null) {
                         ListAboutBlock(about)
-                    } else if (playlist.managersLabel.isNotBlank()) {
+                    } else if (managerLabel.isNotBlank()) {
                         Text(
-                            text = "由 ${playlist.managersLabel} 管理",
+                            text = "由 $managerLabel 管理",
                             color = palette.ink3,
                             fontSize = DesignTokens.TypeSize.caption,
                         )
@@ -2346,18 +2421,19 @@ internal fun PlaylistDetailScreen(
                                     text = "重命名",
                                     kind = PwaBtnKind.Quiet,
                                     small = true,
-                                    onClick = {
-                                        draftName = displayName
-                                        editingMode = "rename"
-                                    },
+                                    onClick = { editingMode = PlaylistEdit.Rename },
                                 )
                             }
                             PwaButton(
                                 text = "删除歌单",
                                 kind = PwaBtnKind.Quiet,
                                 small = true,
-                                onClick = { editingMode = "delete" },
+                                onClick = { editingMode = PlaylistEdit.Delete },
                             )
+                        }
+                        if (allowManagers) {
+                            PwaButton("管理者", kind = PwaBtnKind.Quiet, small = true,
+                                onClick = { editingMode = PlaylistEdit.Managers })
                         }
                     }
                     if (exportOpen) {
@@ -2452,33 +2528,36 @@ internal fun PlaylistDetailScreen(
                     contentType = { _, _ -> "detail_track" },
                 ) { idx, track ->
                     val isMissing = track.sourceKey == "missing"
+                    val shownTrack = hearts[track.id]?.let { track.copy(isFavorite = it) } ?: track
+                    val start: () -> Unit = {
+                        if (!isMissing) {
+                            val playable = filteredTracks.filterNot { it.sourceKey == "missing" }
+                            val targetIdx = filteredTracks.take(idx).count { it.sourceKey != "missing" }
+                            if (playable.isNotEmpty()) {
+                                app?.playbackController?.playQueue(playable, targetIdx, playlistId = listGuid, ordered = orderedOnce)
+                                    ?: onPlayFromIndex(playable, targetIdx)
+                            }
+                        } else {
+                            actions?.searchFor(listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" "))
+                        }
+                    }
                     Box(modifier = Modifier.alpha(if (isMissing) 0.48f else 1f)) {
                         DetailTrackRow(
-                            track = track,
+                            track = shownTrack,
                             indexNumber = null,
                             showAlbum = true,
                             isCurrent = track.id == currentTrackId,
                             showDivider = idx < filteredTracks.lastIndex,
-                            onClick = {
-                                if (!isMissing) {
-                                    val playable = filteredTracks.filterNot { it.sourceKey == "missing" }
-                                    val targetIdx = filteredTracks.take(idx).count { it.sourceKey != "missing" }
-                                    if (playable.isNotEmpty()) {
-                                        app?.playbackController?.playQueue(playable, targetIdx, playlistId = listGuid, ordered = orderedOnce)
-                                            ?: onPlayFromIndex(playable, targetIdx)
-                                    }
-                                } else {
-                                    actions?.searchFor(listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" "))
-                                }
+                            onClick = start,
+                            onToggleFavorite = {
+                                if (!isMissing) actions?.toggleFavorite(shownTrack) ?: onToggleFavorite(track.id)
                             },
-                            onToggleFavorite = { if (!isMissing) onToggleFavorite(track.id) },
                             onOpenMenu = {
-                                val act = actions
-                                if (act != null && playlist.isLocal) {
-                                    act.openPlaylistTrackMenu(track, listGuid, displayName)
-                                } else {
-                                    onOpenTrackMenu(track)
-                                }
+                                val ref = refs[track].orEmpty()
+                                val removable = canManage && !removing && (ref.isNotBlank() || app?.serverConfig?.value?.isSandboxMode == true)
+                                if (actions == null) onOpenTrackMenu(track)
+                                else actions.openEntryMenu(shownTrack, start, displayName,
+                                    if (removable) ({ remove(track, ref) }) else null)
                             },
                         )
                     }
@@ -2486,73 +2565,26 @@ internal fun PlaylistDetailScreen(
             }
         }
 
-        if (editingMode != null) {
-            val isDelete = editingMode == "delete"
-            Dialog(
-                onDismissRequest = { editingMode = null },
-                properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-            ) {
-                GlassBottomSheet(
-                    visible = true,
-                    title = if (isDelete) "删除歌单" else "重命名歌单",
-                    onDismiss = { editingMode = null },
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp)) {
-                        if (isDelete) {
-                            Text(
-                                text = if (playlist.isLocal) {
-                                    "删除「$displayName」？里面的歌曲会留在曲库和收藏中。"
-                                } else {
-                                    "在${playlist.fromLabel.ifBlank { "曲库服务器" }}上删除「$displayName」？那边的 App 里也会一起消失，里面的歌曲会留在曲库和收藏中。"
-                                },
-                                color = palette.ink2,
-                                fontSize = DesignTokens.TypeSize.body,
-                            )
-                        } else {
-                            Text(
-                                text = "歌单名称",
-                                color = palette.ink2,
-                                fontSize = DesignTokens.TypeSize.caption,
-                            )
-                            OutlinedTextField(
-                                value = draftName,
-                                onValueChange = { if (it.length <= 40) draftName = it },
-                                singleLine = true,
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = palette.stone,
-                                    unfocusedBorderColor = palette.line,
-                                    focusedTextColor = palette.inkBright,
-                                    unfocusedTextColor = palette.inkBright,
-                                    cursorColor = palette.stone,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+        notice?.let { shown ->
+            BottomNotice(shown, pending = removing, onDismiss = { if (notice === shown) notice = null },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomClearance))
+        }
+        editingMode?.takeIf { if (it == PlaylistEdit.Managers) allowManagers else canManage }?.let { mode ->
+            androidx.compose.runtime.key(session, listGuid, mode) {
+                PlaylistEditDialog(mode, playlist.copy(name = displayName), managerIds.orEmpty(), onClose = { editingMode = null }) { name, picked ->
+                    when (mode) {
+                        PlaylistEdit.Delete -> onDeletePlaylist()
+                        PlaylistEdit.Rename -> {
+                            onRenamePlaylist(name)
+                            displayName = app?.networkRepository?.library?.value?.playlists?.find { it.id == playlist.id }?.name ?: name
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            PwaButton(text = "取消", kind = PwaBtnKind.Quiet, small = true, onClick = { editingMode = null })
-                            Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-                            val canSubmit = isDelete || draftName.trim().isNotEmpty()
-                            PwaButton(
-                                text = if (isDelete) "确认删除" else "保存名称",
-                                kind = if (isDelete) PwaBtnKind.Danger else PwaBtnKind.Primary,
-                                small = true,
-                                enabled = canSubmit,
-                                onClick = {
-                                    scope.launch {
-                                        val next = draftName.trim()
-                                        runCatching {
-                                            if (isDelete) onDeletePlaylist() else onRenamePlaylist(next)
-                                        }.onSuccess {
-                                            editingMode = null
-                                            if (isDelete) onBack() else displayName = next
-                                        }.onFailure { app?.playbackStore?.setErrorMessage(it.message ?: "歌单修改失败") }
-                                    }
-                                },
-                            )
+                        PlaylistEdit.Managers -> {
+                            check(session != null && app != null && app.currentMe.value.let { it.isAdmin && !it.isLocalPlayer }) { "账号已变化，请重新打开" }
+                            val id = URLEncoder.encode(listGuid, "UTF-8").replace("+", "%20")
+                            val response = session.request("PUT", "/api/lists/$id/managers", JSONObject().put("user_ids", org.json.JSONArray(picked)))
+                            managerIds = playlistManagerIds(response) ?: error("服务器未确认歌单管理者")
+                            managerLabel = ClientApiService.managersLabelOf(response)
+                            writeScope.launch { refreshPlaylist(); if (session.current()) app.networkRepository.refreshPlaylists() }
                         }
                     }
                 }
@@ -2581,6 +2613,7 @@ internal fun FavoritesDetailScreen(
     onToggleFavorite: (String) -> Unit,
     onOpenTrackMenu: (Track) -> Unit,
 ) {
+    val favoriteAction = LocalTrackFerryActions.current?.toggleFavorite
     val palette = LocalPalette.current
     val tracks = page.tracks
     val sources = remember(page.sources) { listOf("" to "全部收藏") + page.sources }
@@ -2716,7 +2749,7 @@ internal fun FavoritesDetailScreen(
                     isCurrent = track.id == currentTrackId,
                     showDivider = idx < tracks.lastIndex,
                     onClick = play,
-                    onToggleFavorite = { onToggleFavorite(track.id) },
+                    onToggleFavorite = { favoriteAction?.invoke(track) ?: onToggleFavorite(track.id) },
                     onOpenMenu = { onOpenTrackMenu(track) },
                 )
             }

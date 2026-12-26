@@ -183,6 +183,7 @@ fun LibraryScreen(
     pendingOrigin: RootTab? = null,
     onReturnToTab: (RootTab) -> Unit = {},
     onPageChange: (LibraryRoute) -> Unit = {},
+    onLibrarySettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val actions = LocalTrackFerryActions.current
@@ -273,6 +274,7 @@ fun LibraryScreen(
                 onOpenPlaylist = { open(LibraryRoute.PlaylistDetail(it)) },
                 onOpenNeteasePlaylist = { open(LibraryRoute.NeteasePlaylistDetail(it)) },
                 onOpenFavorites = { open(LibraryRoute.Favorites) },
+                onLibrarySettings = onLibrarySettings,
                 onOpenPlaylistsCatalog = { open(LibraryRoute.PlaylistsCatalog) },
                 onOpenAlbumsCatalog = { open(LibraryRoute.AlbumsCatalog) },
                 onOpenArtistsCatalog = { open(LibraryRoute.ArtistsCatalog) },
@@ -626,6 +628,7 @@ private fun LibraryHomeContent(
     onOpenPlaylist: (String) -> Unit,
     onOpenNeteasePlaylist: (String) -> Unit,
     onOpenFavorites: () -> Unit,
+    onLibrarySettings: () -> Unit,
     onOpenPlaylistsCatalog: () -> Unit,
     onOpenAlbumsCatalog: () -> Unit,
     onOpenArtistsCatalog: () -> Unit,
@@ -662,6 +665,7 @@ private fun LibraryHomeContent(
         missingCount = loaded.size
     }
     val head = rememberLibraryHead(app, isLive, library.catalogRevision, listen)
+    val canConfigure = !listen && app?.currentMe?.collectAsState()?.value?.canSettings == true
     var favorites by remember(mirrorRepository) { mutableStateOf(library.tracks.filter { it.isFavorite }) }
     var favoriteTotal by remember(mirrorRepository) { mutableStateOf<Int?>(null) }
     val favoriteAction = LocalTrackFerryActions.current?.toggleFavorite
@@ -705,12 +709,47 @@ private fun LibraryHomeContent(
     }
     var drawRequest by remember { mutableStateOf(0) }
     var shelf by remember(mirrorRepository) { mutableStateOf<NetworkRepository.LibraryShelf?>(null) }
+    var drawing by remember { mutableStateOf(false) }
+    var seed by rememberSaveable { mutableStateOf(kotlin.random.Random.nextLong(1L shl 48)) }
+    var from by rememberSaveable { mutableIntStateOf(0) }
+    var round by rememberSaveable { mutableIntStateOf(0) }
+    val connected = songsOnline(app, isLive)
+    val session = LocalListSession.current
     var lastDrawRequest by remember(mirrorRepository) { mutableStateOf(0) }
-    LaunchedEffect(mirrorRepository, library.catalogRevision, drawRequest) {
-        if (mirrorRepository != null) {
-            val previous = shelf.takeIf { drawRequest != lastDrawRequest }
-            mirrorRepository.randomLibraryShelf(previous)?.let { shelf = it }
+    LaunchedEffect(mirrorRepository, library.catalogRevision, drawRequest, connected, session) {
+        val advance = drawRequest != lastDrawRequest
+        drawing = true
+        try {
+            if (connected && app != null && session != null) {
+                val over = advance && from + 12 >= round
+                val nextSeed = if (over) kotlin.random.Random.nextLong(1L shl 48) else seed
+                val offset = if (over) 0 else if (advance) from + 12 else from
+                playbackResult {
+                    val result = session.request("GET", "/api/library/shelf?seed=$nextSeed&from=$offset")
+                    val next = withContext(Dispatchers.Default) {
+                        val base = app.activeBaseUrl()
+                        val picks = result.getJSONArray("picks")
+                        val wall = result.getJSONArray("wall")
+                        NetworkRepository.LibraryShelf(List(picks.length()) { i ->
+                            ClientApiService.parseTrackObject(picks.getJSONObject(i), base, "", app.playbackStore.state.value.qualityTier.key)
+                        }, List(wall.length()) { i ->
+                            val row = wall.getJSONObject(i)
+                            ClientApiService.parseMirrorAlbum(row.put("title", row.optString("name")).put("cover_url", row.optString("cover")), base)
+                        })
+                    }
+                    if (over && round > 0) app.playbackStore.showSuccess("这一轮翻完了，换了一轮新的")
+                    shelf = next
+                    seed = nextSeed
+                    from = offset
+                    round = result.optInt("round")
+                }.onSuccess { return@LaunchedEffect }.onFailure {
+                    if (advance) app.playbackStore.setErrorMessage(it.message ?: "换一批失败")
+                }
+            }
+            mirrorRepository?.randomLibraryShelf(shelf.takeIf { advance })?.let { shelf = it }
+        } finally {
             lastDrawRequest = drawRequest
+            drawing = false
         }
     }
     val wallAlbums = shelf?.albums ?: remember(library.albums, drawRequest) {
@@ -770,31 +809,20 @@ private fun LibraryHomeContent(
                         title = "正在同步曲库…",
                         hint = "第一次打开要把曲库同步到这台手机，歌多的话需要一会儿",
                     )
-                } else if (library.tracks.isEmpty()) {
-                    if (!listen) Spacer(Modifier.height(DesignTokens.Layout.space2xlDp))
-                    val noticeRadius = 6.dp
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(DesignTokens.Layout.nowBarHeightDp)
-                            .spec(id = "library.notice", radius = noticeRadius)
-                            .clip(RoundedCornerShape(noticeRadius))
-                            .background(palette.elevated.copy(alpha = 0.72f))
-                            .padding(horizontal = DesignTokens.Layout.gutterDp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        Text(
-                            text = when {
-                                library.isSyncing -> "正在从服务端同步曲库…"
-                                library.syncError != null -> "曲库没同步下来：${library.syncError}"
-                                listen -> "曲库里还没有歌，可以去搜索已接入的音乐。"
-                                else -> "曲库里还没有歌，去设置里关联飞牛音乐或曲库服务器。"
-                            },
-                            color = palette.ink2,
-                            fontSize = DesignTokens.TypeSize.caption,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                } else if (head?.expired == true || library.tracks.isEmpty() && head?.running != true && head?.from.isNullOrBlank()) {
+                    val expired = head?.expired == true
+                    val radius = DesignTokens.Layout.trackCoverRadiusDp
+                    Column(Modifier.fillMaxWidth().spec(id = "library.notice", radius = radius)
+                        .background(palette.elevated, RoundedCornerShape(radius)).padding(DesignTokens.Layout.gutterDp),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp)) {
+                        Text(if (expired) "飞牛音乐的登录已失效" else "曲库还是空的", color = if (expired) palette.bad else palette.ink)
+                        if (!expired) Text(when {
+                            library.syncError != null -> "曲库没同步下来：${library.syncError}"
+                            listen -> "曲库里还没有歌，可以去搜索已接入的音乐。"
+                            canConfigure -> "连接飞牛音乐、Navidrome、Jellyfin 或 Emby，或者把音乐文件夹只读挂载到容器的 /music。"
+                            else -> "请管理员在设置里连接曲库。"
+                        }, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                        if (canConfigure) PwaButton(if (expired) "重新登录" else "去设置", small = true, onClick = onLibrarySettings)
                     }
                 }
             }
@@ -944,7 +972,7 @@ private fun LibraryHomeContent(
                             count = missingCount,
                             onClick = onOpenMissing,
                         )
-                        RedrawPill(onClick = { drawRequest += 1 })
+                        RedrawPill(drawing, onClick = { drawRequest += 1 })
                     }
                 }
             }
@@ -1146,7 +1174,7 @@ private fun LibraryHomeContent(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     LibraryMissingPill(count = missingCount, onClick = onOpenMissing)
-                                    RedrawPill(onClick = { drawRequest += 1 }, compact = true)
+                                    RedrawPill(drawing, onClick = { drawRequest += 1 }, compact = true)
                                 }
                             },
                         ) { ShelfTitle("随手翻到的") }
@@ -1291,7 +1319,7 @@ internal suspend fun playLibraryRandom(
         ).getOrNull()?.second.orEmpty()
     } else library.tracks.shuffled().take(ListRules.FOLLOW)
     if (songs.isEmpty()) {
-        android.widget.Toast.makeText(context, "暂时没有可随机播放的歌曲", android.widget.Toast.LENGTH_SHORT).show()
+        app?.playbackStore?.setErrorMessage("暂时没有可随机播放的歌曲")
     } else if (app != null) {
         app.haptics.mediumClick()
         app.playbackController.playQueue(songs, 0, shuffled = true)
@@ -1590,10 +1618,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(
             }
             Spacer(Modifier.height(DesignTokens.Layout.spaceSmDp))
             state.error?.let {
-                Text(text = it, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption, modifier = Modifier.clickable { state.retry() }.padding(vertical = DesignTokens.Layout.spaceLgDp))
+                Text(text = it, color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
+                PwaButton("重试", small = true, onClick = state::retry)
             }
             if (state.items.isEmpty() && state.error == null) {
-                Text(text = "正在加载歌曲…", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption, modifier = Modifier.padding(vertical = DesignTokens.Layout.spaceLgDp))
+                LoadingState("正在加载歌曲…")
             }
         }
     }
@@ -2153,7 +2182,7 @@ private fun ShelfQuietButton(text: String, onClick: () -> Unit) {
 
 /** 「换一批」。放在标题行里时用小一号的 [compact]，和网页一样。 */
 @Composable
-private fun RedrawPill(onClick: () -> Unit, compact: Boolean = false) {
+private fun RedrawPill(drawing: Boolean, onClick: () -> Unit, compact: Boolean = false) {
     val palette = LocalPalette.current
     Row(
         modifier = Modifier
@@ -2161,14 +2190,14 @@ private fun RedrawPill(onClick: () -> Unit, compact: Boolean = false) {
             .clip(CircleShape)
             .background(palette.ink.copy(alpha = 0.10f))
             .border(DesignTokens.Glass.borderWidth * 0.65f, palette.ink.copy(alpha = 0.16f), CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(enabled = !drawing, onClick = onClick)
             .padding(horizontal = if (compact) DesignTokens.Layout.folderGlyphSmallDp else DesignTokens.Layout.gutterDp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(
             if (compact) DesignTokens.Layout.spaceSmDp else DesignTokens.Layout.folderIndentDp,
         ),
     ) {
-        TfVectorIcon(icon = TfIcon.Refresh, tint = palette.ink2, size = DesignTokens.Layout.space3xlDp)
+        if (drawing) PlaybackSpinner() else TfVectorIcon(icon = TfIcon.Refresh, tint = palette.ink2, size = DesignTokens.Layout.space3xlDp)
         Text(
             text = "换一批",
             color = palette.ink,

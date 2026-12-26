@@ -801,6 +801,7 @@ fun TrackFerryRoot(
                                     },
                                     onToggleFavorite = { app.repository.getTrack(it)?.let(favorite) },
                                     onPageChange = { libraryPage = it },
+                                    onLibrarySettings = { pendingMoreSubPage = MoreSubPage.Settings; activeTab = RootTab.More },
                                     onToggleDownload = { app.repository.toggleDownload(it) },
                                     pendingRoute = pendingLibraryRoute,
                                     pendingOrigin = previousTab[0].takeUnless { it == RootTab.Library },

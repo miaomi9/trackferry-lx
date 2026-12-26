@@ -1815,9 +1815,9 @@ internal fun LibraryCatalogScreen(
             }
 
             if (isTracks) {
-                songs.error?.let { item(key = "cat_songs_error") { Text(it, modifier = Modifier.clickable { songs.retry() }, color = palette.bad, fontSize = DesignTokens.TypeSize.body) } }
+                songs.error?.let { item(key = "cat_songs_error") { ListMessage(it, failed = true) { PwaButton("重试", small = true, onClick = songs::retry) } } }
                 if (songs.items.isEmpty() && songs.error == null) item(key = "cat_songs_empty") {
-                    Text(if (songs.loading) "正在加载歌曲…" else "曲库里还没有歌曲。", color = palette.ink3, fontSize = DesignTokens.TypeSize.body)
+                    if (songs.loading) LoadingState("正在加载歌曲…") else Text("曲库里还没有歌曲。", color = palette.ink3, fontSize = DesignTokens.TypeSize.body)
                 }
                 allSongsRows(songs, selection, DesignTokens.Layout.hairlineDp * 0, currentTrackId, onPlayQueue, onToggleFavorite, onOpenTrackMenu) { page ->
                     scope.launch { listState.scrollToItem(0) }

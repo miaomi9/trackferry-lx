@@ -31,7 +31,7 @@ fun sourceTracks(last: JSONObject?, kind: String): Int? {
 }
 
 /** 曲库页标题下那行字要用的、只有服务端知道的几项。 */
-data class LibraryHead(val artists: Int?, val from: String?, val running: Boolean)
+data class LibraryHead(val artists: Int?, val from: String?, val running: Boolean, val expired: Boolean = false)
 
 /**
  * 歌手数以服务端 `/api/library` 的 `library.artists` 为准：合唱拆开逐个算，和网页同一个数。

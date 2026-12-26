@@ -924,17 +924,27 @@ internal fun TrackMenuSheetContent(
                     }
                 } else checking = false
             }
+            // 同网页 `.sheet-by`：文字靠左，来源居中，红心靠右。搜索结果不写「曲库有」，时长排在来源后面
+            val length = formatTrackDurationText(track.durationMs)
+            val state = when {
+                missing -> "暂时放不了"
+                localSong -> "曲库有"
+                track.sourceKey == "online" -> "在线"
+                else -> ""
+            }
+            val said = @Composable { text: String, modifier: Modifier ->
+                Text(text, modifier, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+            }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp)) {
-                Text(listOf(track.artist, formatTrackDurationText(track.durationMs)).filter { it.isNotBlank() }.joinToString("　"),
-                    color = palette.ink2, fontSize = DesignTokens.TypeSize.caption, modifier = Modifier.weight(1f, fill = false))
-                if (isOnlineTrack && track.sourceKey != "online") SourceBadgeIcon(source = track.sourceKey,
-                    origin = track.origin.ifBlank { null }, size = DesignTokens.Layout.space3xlDp)
-                Text(when {
-                    missing -> "暂时放不了"
-                    localSong -> "曲库有"
-                    else -> track.sourcePlatform.ifBlank { "在线" }
-                }, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                said((if (searchOnline != null) listOf(track.artist, length.takeIf { localSong }.orEmpty()) else listOf(track.artist, length, state))
+                    .filter(String::isNotBlank).joinToString("　"), Modifier.weight(1f, fill = false))
+                if (isOnlineTrack && track.sourceKey != "online") Row(Modifier.padding(start = DesignTokens.Layout.spaceMdDp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp)) {
+                    SourceBadgeIcon(source = track.sourceKey, origin = track.origin.ifBlank { null }, size = DesignTokens.Layout.space3xlDp)
+                    said(track.sourcePlatform.ifBlank { "在线" }, Modifier)
+                }
+                if (searchOnline == true && length.isNotBlank()) said(length, Modifier.padding(start = DesignTokens.Layout.spaceMdDp))
                 if (!missing && onToggleFavorite != null) Box(
                     Modifier.size(DesignTokens.Layout.nowBarCoverSizeDp).clip(CircleShape)
                         .semantics { contentDescription = (if (favorite) "取消收藏" else "收藏") + track.title }

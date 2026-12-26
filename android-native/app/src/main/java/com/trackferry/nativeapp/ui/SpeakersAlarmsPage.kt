@@ -856,7 +856,7 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                 bottom = bottomClearance,
             ),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().fadeUnderTopBar(),
         ) {
             item(key = "spk_head") {
                 Row(

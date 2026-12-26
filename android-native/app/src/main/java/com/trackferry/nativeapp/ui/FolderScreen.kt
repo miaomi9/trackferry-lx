@@ -80,6 +80,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.trackferry.nativeapp.data.NetworkRepository
 import com.trackferry.nativeapp.design.DesignTokens
 import com.trackferry.nativeapp.design.GlassBottomSheet
@@ -461,10 +463,9 @@ fun FolderBrowseScreen(
         treeSheetOpen = false
     }
 
-    // 系统返回键在子目录逐级返回上一级，弹窗开启时先关闭弹窗
+    // 系统返回键在子目录逐级返回上一级；目录树开着时由它自己的窗口先接走
     BackHandler(enabled = LocalTabActive.current) {
         when {
-            treeSheetOpen -> treeSheetOpen = false
             !detail?.folder?.parentId.isNullOrBlank() -> navigateFolder(detail!!.folder.parentId)
             else -> onBack()
         }
@@ -1285,25 +1286,34 @@ fun FolderBrowseScreen(
             }
         }
 
-        // 真透明液态玻璃底部抽屉（复用项目原生 GlassBottomSheet + 实时背景模糊）
+        // 页面在底栏和迷你播放条下面，抽屉要开在自己的窗口里才盖得住它们；返回键也先关抽屉
         val activeTree = tree
-        GlassBottomSheet(
-            visible = treeSheetOpen && activeTree != null,
-            title = "目录树",
+        if (treeSheetOpen && activeTree != null) FolderTreeSheet(
+            tree = activeTree,
+            activeId = activeFolderId,
             onDismiss = { treeSheetOpen = false },
-        ) {
-            if (activeTree != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = DesignTokens.Layout.folderListMinDp, max = DesignTokens.Layout.folderListMaxDp),
-                ) {
-                    FolderTreeList(
-                        tree = activeTree,
-                        activeId = activeFolderId,
-                        onSelect = navigateFolder, onPlay = { playFolder(it.id, it.directTracks == 0) },
-                    )
-                }
+            onSelect = navigateFolder,
+            onPlay = { playFolder(it.id, it.directTracks == 0) },
+        )
+    }
+}
+
+@Composable
+internal fun FolderTreeSheet(
+    tree: FolderTreePayload,
+    activeId: String,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+    onPlay: (FolderNodePayload) -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        GlassBottomSheet(visible = true, title = "目录树", onDismiss = onDismiss) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = DesignTokens.Layout.folderListMinDp, max = DesignTokens.Layout.folderListMaxDp),
+            ) {
+                FolderTreeList(tree = tree, activeId = activeId, onSelect = onSelect, onPlay = onPlay)
             }
         }
     }
@@ -1630,12 +1640,16 @@ private fun FolderTreeList(
     LaunchedEffect(seek) {
         if (seek.second || listState.layoutInfo.visibleItemsInfo.none { it.key == activeId }) scrollToActive()
     }
-    @Composable fun tool(label: String, icon: TfIcon, click: () -> Unit) {
+    @Composable fun tool(label: String, icon: TfIcon, tint: Color = palette.ink2, size: Dp = DesignTokens.Layout.gutterDp,
+        stroke: Dp = DesignTokens.Glass.borderWidth * 1.8f, click: () -> Unit) {
         Box(Modifier.size(DesignTokens.Layout.folderSearchHeightDp).semantics { contentDescription = label }
             .clickable(role = Role.Button, onClick = click), contentAlignment = Alignment.Center) {
-            TfVectorIcon(icon, palette.ink2, size = DesignTokens.Layout.gutterDp)
+            TfVectorIcon(icon, tint, size = size, strokeWidthDp = stroke)
         }
     }
+    // 网页这三个图标 16 格里描边 1.6
+    @Composable fun bar(label: String, icon: TfIcon, click: () -> Unit) =
+        tool(label, icon, palette.ink3, DesignTokens.Layout.space2xlDp, DesignTokens.Layout.space2xlDp * 0.1f, click)
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -1648,13 +1662,13 @@ private fun FolderTreeList(
             val hits = rows.count { it.node.name.contains(term, true) }
             Text(if (term.isEmpty()) "共 ${grouped(count)} 个目录" else "命中 ${grouped(hits)} 个目录", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
             Row {
-                tool("定位当前目录", TfIcon.FlowRoute) {
+                bar("定位当前目录", TfIcon.Locate) {
                     query = ""
                     expanded = expanded + activePath + tree.rootId
                     seek = seek.first + 1 to true
                 }
-                tool("展开全部目录", TfIcon.Plus) { expanded = childrenMap.keys }
-                tool("收起全部目录", TfIcon.ChevronRight) { expanded = setOf(tree.rootId) }
+                bar("展开全部目录", TfIcon.ExpandAll) { expanded = childrenMap.keys }
+                bar("收起全部目录", TfIcon.CollapseAll) { expanded = setOf(tree.rootId) }
             }
         }
 

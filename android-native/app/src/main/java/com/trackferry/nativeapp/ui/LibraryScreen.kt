@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,6 +40,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
@@ -66,11 +68,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -2322,9 +2329,35 @@ fun GlassBackPill(
 }
 
 /**
- * 移动端二级页固定悬浮顶栏（1:1 复刻 PWA `.topbar` + `.crumb` + `.topbar-sub-title`）：
+ * 用 [SubPageFloatingTopBar] 的页面，列表都要加上它：滚到顶栏后面的内容自己淡出，露出原来的水面背景。
+ * 网页在这里叠模糊；页面里不开实时模糊，盖底色又和水面接不上，所以不画底，只让内容消失。
+ * 返回键底边以上全透明，到内容静止时的起点（状态栏下 64）恢复，没滚动时什么都不变。
+ */
+@Composable
+internal fun Modifier.fadeUnderTopBar(): Modifier {
+    val status = WindowInsets.statusBars
+    return drawWithContent {
+        val top = status.getTop(this)
+        val gone = top + (DesignTokens.Layout.spaceMdDp + DesignTokens.Layout.folderToolbarHeightDp).toPx()
+        val whole = top + (DesignTokens.Layout.updateBadgeDp + DesignTokens.Layout.spaceMdDp).roundToPx().toFloat()
+        clipRect(top = whole) { this@drawWithContent.drawContent() }
+        // 只有顶上这一条进离屏图层，不为它把整页都录一遍
+        drawContext.canvas.saveLayer(Rect(0f, 0f, size.width, whole), Paint())
+        clipRect(bottom = whole) { this@drawWithContent.drawContent() }
+        drawRect(
+            Brush.verticalGradient(0f to Color.Transparent, gone / whole to Color.Transparent, 1f to Color.Black, endY = whole),
+            size = Size(size.width, whole),
+            blendMode = BlendMode.DstIn,
+        )
+        drawContext.canvas.restore()
+    }
+}
+
+/**
+ * 移动端二级页固定悬浮顶栏（复刻 PWA `.topbar` + `.crumb` + `.topbar-sub-title`）：
  * - 左侧固定悬浮 `< 更多` 液态玻璃返回胶囊，绝不随列表滚飞；
- * - 页面向下滚动后，顶部平滑渐显柔和渐变护底，正中央平滑淡入上浮居中页名，点击页名一键平滑回顶。
+ * - 页面向下滚动后，正中央平滑淡入上浮居中页名，点击页名一键平滑回顶；
+ * - 自己不画底色，页面的列表用 [fadeUnderTopBar] 让出位置。
  */
 @Composable
 fun SubPageFloatingTopBar(
@@ -2346,13 +2379,6 @@ fun SubPageFloatingTopBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    0.0f to palette.bg.copy(alpha = 0.72f * solidAlpha),
-                    0.62f to palette.bg.copy(alpha = 0.28f * solidAlpha),
-                    1.0f to Color.Transparent,
-                ),
-            )
             .statusBarsPadding()
             .padding(
                 start = DesignTokens.Layout.space3xlDp,

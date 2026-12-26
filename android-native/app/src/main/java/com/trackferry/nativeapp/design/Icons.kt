@@ -65,6 +65,7 @@ enum class TfIcon {
     Spectrum, Sliders, Download, Trash, DragHandle, Plus,
     Wifi, Refresh, Search, MoreDots, Shuffle, Repeat, RepeatOne,
     Wake, FlowRoute, Mute, Film,
+    Locate, ExpandAll, CollapseAll,
 }
 
 @Composable
@@ -129,7 +130,8 @@ fun TfVectorIcon(
                 }
                 drawPath(p, tint, style = stroke)
             }
-            TfIcon.Queue, TfIcon.Order, TfIcon.Shuffle, TfIcon.Repeat, TfIcon.RepeatOne -> drawWebIcon(icon, tint, s, sw)
+            TfIcon.Queue, TfIcon.Order, TfIcon.Shuffle, TfIcon.Repeat, TfIcon.RepeatOne,
+            TfIcon.Locate, TfIcon.ExpandAll, TfIcon.CollapseAll -> drawWebIcon(icon, tint, s, sw)
             TfIcon.HeartOutline, TfIcon.HeartFilled -> {
                 val p = Path().apply {
                     moveTo(12f * s, 19.8f * s)
@@ -373,7 +375,7 @@ fun TfVectorIcon(
     }
 }
 
-/** 播放方式和播放列表的图标，路径与网页 `Deck.tsx` 相同。 */
+/** 播放方式和播放列表的图标，路径与网页 `Deck.tsx` 相同；目录树三个照 `Folders.tsx`，由 16 格放大到 24 格。 */
 private val webIcons by lazy {
     val loop = "M4.5 11.5V10A3.5 3.5 0 0 1 8 6.5h11.5M17 4l2.5 2.5L17 9M19.5 12.5V14a3.5 3.5 0 0 1-3.5 3.5H4.5M7 15l-2.5 2.5L7 20"
     mapOf(
@@ -382,6 +384,10 @@ private val webIcons by lazy {
         TfIcon.RepeatOne to loop + "M11 10.6l1.4-.9v4.8",
         TfIcon.Shuffle to "M4 7h2.6c1.5 0 2.6.8 3.5 2.2l3.8 5.6c.9 1.4 2 2.2 3.5 2.2H20M4 17h2.6c1.5 0 2.6-.8 3.5-2.2M13.9 9.2C14.8 7.8 15.9 7 17.4 7H20M17.5 4.5 20 7l-2.5 2.5M17.5 14.5 20 17l-2.5 2.5",
         TfIcon.Queue to "M4 6.5h16M4 12h10M4 17.5h10M17.5 11.5v6.2M17.5 11.5l3 1.4M17.5 17.8a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 0 1 3.4 0",
+        TfIcon.Locate to "M12 5.25a6.75 6.75 0 1 1 0 13.5 6.75 6.75 0 0 1 0-13.5M12 2.25v3M12 18.75v3M2.25 12h3M18.75 12h3" +
+            "M12 11.4a.6.6 0 1 1 0 1.2.6.6 0 0 1 0-1.2",
+        TfIcon.ExpandAll to "M6.75 9.3 12 4.5l5.25 4.8M6.75 14.7 12 19.5l5.25-4.8",
+        TfIcon.CollapseAll to "M6.75 5.7 12 10.5l5.25-4.8M6.75 18.3 12 13.5l5.25 4.8",
     ).mapValues { PathParser().parsePathString(it.value).toPath() }
 }
 

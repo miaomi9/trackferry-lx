@@ -13,6 +13,8 @@ export interface QualityRef { track?: number; online?: string; title: string; ar
 /** The web player's 音质 and how to change it. */
 export interface RateChoice { value: number; rates: readonly number[]; pick: (kbps: number) => void; /** asked as AAC (#55); MP3 where nothing can make it */ codec?: string }
 
+const cueLabel = (t: SongTech) => t.missing_tail_ms ? 'CUE · 末尾缺约 ' + (t.missing_tail_ms / 1000).toFixed(1) + ' 秒' : 'CUE 分轨';
+
 const tierName: Record<SongTech['tier'], string> = { hires: '高解析', lossless: '无损', high: '高品质', standard: '标准', '': '' };
 
 /** The quality the song really plays at; a tap lists the other copies there are and plays one from here. */
@@ -97,9 +99,9 @@ export function Quality({ song, onPick, rate, source, onFrom }: { song: QualityR
   const converted = tech && song.mp3 && (tech.tier === 'hires' || tech.tier === 'lossless');
   const from = <From online={!song.track && !!song.online} source={song.track ? undefined : playedFrom || undefined} onlineKey={song.online} tech={tech} tight={tight} />;
   if (!tech) return <span ref={pill} className="tech-pill">{from}</span>;
-  const cueNote = tech.cue ? `飞牛将${tech.from || '整轨'}转成单曲。所有音质档位都播放同一份音频（${tech.label}）。` : undefined;
+  const cueNote = tech.cue ? `飞牛只提供转码后的单曲。即使选择原文件或省流音质，也会播放 MP3 320k。${cueLabel(tech)}，来自${tech.from || '整轨'}。` : undefined;
   const [tier, title, body] = cueNote
-    ? [tech.tier, cueNote, <Label tech={tech} />]
+    ? [tech.tier, cueNote, <><span>MP3 320k</span><small>{cueLabel(tech)}</small></>]
     : tech.from
     ? [tech.tier, `原文件 ${tech.from}，本机按选的音质放 ${tech.label}；点开换音质或版本`, <><b>转码</b><Label tech={tech} /><small>原 {tech.from}</small></>]
     : converted
@@ -151,8 +153,8 @@ function Versions({ song, current, cueNote, onPick, rate, onClose }: { song: Qua
               <li key={`${k}:${v.source}:${up ?? ''}`}>
                 <button type="button" disabled={on || !!v.error || !onPick || busy !== null} aria-current={on || undefined} onClick={() => pick(v)}>
                   <SourceIcon name={v.source} origin={up} keyHint={v.online} />
-                  <span className="v-main"><b>{[v.title, singer(v.artist)].filter(Boolean).join(' · ')}</b><small>{[platformName, v.album, v.duration_ms ? length(v.duration_ms) : '', v.error].filter(Boolean).join(' · ')}</small></span>
-                  <span className={`quality q-${v.tech.tier || 'plain'}`}>{v.error ? '放不了' : v.tech.label || '—'}</span>
+                  <span className="v-main"><b>{[v.title, singer(v.artist)].filter(Boolean).join(' · ')}</b><small>{[v.tech.cue ? cueLabel(v.tech) : platformName, v.album, v.duration_ms ? length(v.duration_ms) : '', v.error].filter(Boolean).join(' · ')}</small></span>
+                  <span className={`quality q-${v.tech.tier || 'plain'}`}>{v.error ? '放不了' : v.tech.cue ? 'MP3 320k' : v.tech.label || '—'}</span>
                   {on ? <i className="v-now">在放</i> : busy === k ? <span className="spinner spinner-tiny" /> : null}
                 </button>
               </li>

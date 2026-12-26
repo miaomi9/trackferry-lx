@@ -21,8 +21,9 @@ type techView struct {
 	Label string `json:"label"` // "FLAC 24bit 96kHz", "MP3 320k"
 	Known bool   `json:"known"` // read from the audio; false: only the format is known
 	// From is the original's label when this is a smaller copy made of it.
-	From string `json:"from,omitempty"`
-	Cue  bool   `json:"cue,omitempty"`
+	From          string `json:"from,omitempty"`
+	Cue           bool   `json:"cue,omitempty"`
+	MissingTailMS int64  `json:"missing_tail_ms,omitempty"`
 	// Where a library song is kept: folder | feiniu | server; Brand is the server's software.
 	Origin     string `json:"origin,omitempty"`
 	OriginName string `json:"origin_name,omitempty"`
@@ -157,7 +158,7 @@ func (s *Server) trackTech(t store.TrackRow) techView {
 	if t.Cue != nil {
 		tt.Kbps = 320
 		v := viewOf(tt, true)
-		v.Cue = true
+		v.Cue, v.MissingTailMS = true, t.Cue.MissingMS
 		v.Label += " · CUE 仅转码"
 		if t.Cue.MissingMS > 0 {
 			v.Label += fmt.Sprintf(" · 结尾缺约 %.1f 秒", float64(t.Cue.MissingMS)/1000)

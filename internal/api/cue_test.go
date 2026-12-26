@@ -154,7 +154,7 @@ func TestFeiniuCuePlayback(t *testing.T) {
 		w := httptest.NewRecorder()
 		s.tech(w, httptest.NewRequest("GET", "/api/tech?track="+id+"&kbps="+choice.Quality+"&codec="+choice.Codec, nil))
 		var v techView
-		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || v.Format != choice.Format || v.Kbps != choice.Kbps || !v.Cue || !v.Known || v.From == "" || v.Origin != "feiniu" || !strings.Contains(v.Label, "1.0") {
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || v.Format != choice.Format || v.Kbps != choice.Kbps || !v.Cue || !v.Known || v.From == "" || v.Origin != "feiniu" || v.MissingTailMS != 960 {
 			t.Fatal(v, err)
 		}
 	}

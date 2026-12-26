@@ -120,6 +120,10 @@
 
 ## 曲库与音源
 
+飞牛 CUE 分轨沿用现有曲目编号、鉴权和取流地址。同步报告的可选字段 `cue_pending` 表示待核验首数，多来源时飞牛的明细在 `parts`。核验失败的原因和例子仍在 `skipped_by`、`skipped_some`。
+
+`/api/tech` 和 `/api/versions` 的音质信息中，`cue: true` 表示飞牛分轨，`from` 描述整轨，`missing_tail_ms` 只在缺尾时给出。曲库同步的大小和时长按实际单曲计算。网页、电视、音箱和原生客户端的播放与下载都返回同一份 MP3 320k，忽略其他有效音质档位。原生曲目的 `media_version` 与文件的 ETag 对应，Range 相对单曲开头计算。取不到完整单曲时返回 502。
+
 | 接口 | 说明 |
 | --- | --- |
 | `GET /api/library` · `POST /api/library/scan` | 状态，含自动同步间隔 `every_minutes`；同步 |

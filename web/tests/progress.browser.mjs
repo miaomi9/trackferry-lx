@@ -296,6 +296,29 @@ const base = `http://127.0.0.1:${srv.address().port}`;
 const browser = await launchBrowser();
 
 try {
+  // 飞牛分轨有固定音质。窄屏仍看得清码率，展开后能看到缺尾时长且不会误选其他码率。
+  {
+    const ctx = await browser.newContext({ viewport: { width: 360, height: 800 }, serviceWorkers: 'block' });
+    const page = await ctx.newPage();
+    const song = { key: 't1', n: 1, track_id: 1, title: '夜渡潮声', artist: '林渡舟', duration_ms: 30000 };
+    const tech = { cue: true, format: 'mp3', kbps: 320, tier: 'high', known: true, origin: 'feiniu', origin_name: '飞牛音乐', from: 'FLAC 48kHz 整轨', label: 'MP3 320k · CUE 仅转码 · 结尾缺约 1.2 秒', missing_tail_ms: 1200 };
+    await page.route('**/api/tech?*', (r) => r.fulfill({ json: tech }));
+    await page.route('**/api/versions?*', (r) => r.fulfill({ json: { versions: [{ ...song, source: 'library', tech }] } }));
+    await seedHereQueue(page, { song });
+    await page.goto(base + '/#/home');
+    const quality = page.locator('button.tech-pill');
+    await quality.waitFor({ timeout: 6000 });
+    await waitStable(page);
+    assert.match(await quality.innerText(), /MP3 320k/);
+    assert.ok(await quality.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), '音质标记不能被截断');
+    await quality.click();
+    const sheet = page.getByRole('dialog');
+    await sheet.getByRole('listitem').waitFor({ timeout: 4000 });
+    assert.match(await sheet.innerText(), /1[.]2/);
+    assert.equal(await sheet.getByRole('radiogroup').count(), 0);
+    await ctx.close();
+  }
+
   // 1. 本机：恢复队列未播可拖且不自动开播、1564×846 ±12px 命中区、点击即获焦点且无焦点框并响应方向键 +5s、上一首 4 秒规则
   {
     state.experience = 'home_control';

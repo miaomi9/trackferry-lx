@@ -186,7 +186,17 @@ const checks = {
     await tag(t.page, 1).waitFor();
     assert.equal(await t.page.locator('.mv-tag').count(), 2);
     await t.page.getByRole('button', { name: '多选' }).click();
-    await t.page.waitForFunction(() => !document.querySelector('.mv-tag'));
+    // 多选时标留在原位但点不动，点它的位置就是勾选这一行
+    const row = t.page.getByRole('checkbox', { name: /虚构歌曲1/ });
+    await row.waitFor();
+    assert.equal(await t.page.locator('.mv-tag').count(), 2);
+    assert.equal(await t.page.locator('[inert] .mv-tag').count(), 2, '多选时标都点不动');
+    const at = await row.locator('.mv-tag').boundingBox();
+    await t.page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+    await t.page.getByRole('checkbox', { name: /虚构歌曲1/, checked: true }).waitFor();
+    assert.equal(await t.page.getByRole('checkbox', { checked: true }).count(), 1);
+    await t.page.waitForTimeout(300);
+    assert.equal(await t.page.locator('.mv').count(), 0, '不会打开 MV');
     await t.close();
     for (const set of [{ mvs: {} }, { old: true }]) {
       state = { ...fresh(), ...set };

@@ -1865,6 +1865,17 @@ class ClientApiService(
             )
         }
 
+        internal fun entryRow(e: JSONObject, track: Track, ref: String = e.optString("ref")) =
+                FavoriteRow(
+                    track = track,
+                    state = e.optString("state"),
+                    places = e.optJSONArray("locations").objects().map { it.optString("name") }.filter { it.isNotBlank() },
+                    byName = e.optBoolean("by_name"),
+                    why = e.optString("why"),
+                    linked = e.optJSONObject("track") != null,
+                    ref = ref,
+                )
+
         internal fun parseFavoritePage(
             body: String,
             baseUrl: String = "",
@@ -1877,17 +1888,7 @@ class ClientApiService(
             check(entries != null || root.optJSONArray("tracks") != null) { "收藏清单无效" }
             val tracks = parsePlaylistEntriesJson(body, baseUrl, token, qualityKey).map { it.first.copy(isFavorite = true) }
             fun named(key: String) = root.optJSONArray(key).objects().map { it.optString("id") to it.optString("name") }
-            val rows = entries.objects().zip(tracks) { e, track ->
-                FavoriteRow(
-                    track = track,
-                    state = e.optString("state"),
-                    places = e.optJSONArray("locations").objects().map { it.optString("name") }.filter { it.isNotBlank() },
-                    byName = e.optBoolean("by_name"),
-                    why = e.optString("why"),
-                    linked = e.optJSONObject("track") != null,
-                    ref = e.optString("ref"),
-                )
-            }
+            val rows = entries.objects().zip(tracks) { e, track -> entryRow(e, track) }
             return FavoritePage(
                 tracks = tracks,
                 total = root.optInt("total", from + tracks.size),

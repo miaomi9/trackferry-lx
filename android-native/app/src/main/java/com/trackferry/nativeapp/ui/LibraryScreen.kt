@@ -363,7 +363,6 @@ fun LibraryScreen(
                         onOpenOutputSheet = onOpenOutputSheet,
                         onBack = { route = LibraryRoute.Root },
                         onPlayFromIndex = { list, idx -> onPlayQueue(list, idx) },
-                        onToggleFavorite = onToggleFavorite,
                         onOpenTrackMenu = openMenu,
                         onRenamePlaylist = { nextName -> checkNotNull(actions).renamePlaylist(pl.guid.ifBlank { pl.id }, nextName) },
                         onDeletePlaylist = {

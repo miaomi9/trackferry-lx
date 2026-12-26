@@ -51,6 +51,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -240,6 +241,8 @@ fun LibraryScreen(
             },
             label = "LibraryRouteTransition",
         ) { r ->
+            // 退场动画还会短暂保留旧列表，立即释放它的底栏和返回键。
+            CompositionLocalProvider(LocalTabActive provides (LocalTabActive.current && r == route)) {
             when (r) {
             LibraryRoute.Root -> LibraryHomeContent(
                 library = library,
@@ -566,6 +569,7 @@ fun LibraryScreen(
                 onSearchTrack = { q -> onOpenSearch(q) },
             )
             }
+            }
         }
     }
 }
@@ -644,7 +648,6 @@ private fun LibraryHomeContent(
         missingCount = loaded.size
     }
     val head = rememberLibraryHead(app, isLive, library.catalogRevision, listen)
-    val bottomClearance = contentBottomClearance(hasNowBar = currentTrackId != null)
     var favorites by remember(mirrorRepository) { mutableStateOf(library.tracks.filter { it.isFavorite }) }
     var favoriteTotal by remember(mirrorRepository) { mutableStateOf<Int?>(null) }
     val favoriteScope = rememberCoroutineScope()
@@ -697,6 +700,8 @@ private fun LibraryHomeContent(
     val tracksById = remember(library.tracks) { library.tracks.associateBy(Track::id) }
 
     val allSongs = remember(mirrorRepository) { AllSongsState() }
+    val selection = rememberSongsSelection(allSongs)
+    val bottomClearance = contentBottomClearance(hasNowBar = currentTrackId != null || selection.active)
     val homeListState = androidx.compose.foundation.lazy.rememberLazyListState()
     val online = songsOnline(app, isLive)
     LaunchedEffect(allSongs, allSongs.request, library.catalogRevision, library.trackCount, online) {
@@ -1214,6 +1219,7 @@ private fun LibraryHomeContent(
 
         allSongsSection(
             state = allSongs,
+            selection = selection,
             knownTotal = library.trackCount,
             drawingSongs = drawingSongs,
             onRandom = {
@@ -1231,6 +1237,7 @@ private fun LibraryHomeContent(
                 // 全部歌曲是最后一块：翻页时把标题行滚回顶部，再换这一页
                 val head = homeListState.layoutInfo.totalItemsCount - allSongs.items.size - 2
                 allSongsScope.launch { if (head >= 0) homeListState.scrollToItem(head) }
+                selection.exit()
                 allSongs.go(page)
             },
         )
@@ -1430,8 +1437,14 @@ internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
     }
 }
 
+@Composable
+internal fun rememberSongsSelection(state: AllSongsState) = rememberTrackSelection(
+    "songs:" + state.sort + "/" + state.page, state.items, state.pages > 1,
+)
+
 private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(
     state: AllSongsState,
+    selection: TrackSelection,
     knownTotal: Int? = null,
     drawingSongs: Boolean,
     onRandom: () -> Unit,
@@ -1485,41 +1498,43 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(
                 }
             }
             Spacer(Modifier.height(DesignTokens.Layout.spaceLgDp))
-            BatchTracks(state.items, paged = state.pages > 1)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-            // 排序：分段选择，选中项墨色实底
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(DesignTokens.Layout.spaceLgDp))
-                    .background(palette.ink.copy(alpha = if (palette.isDark) 0.10f else 0.055f))
-                    .padding(DesignTokens.Layout.spaceXsDp),
-                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xsDp),
-            ) {
-                listOf("added" to "最近收录", "name" to "歌名").forEach { (key, label) ->
-                    val enabled = key != "name" || nameSortAvailable
-                    val on = state.sort == key && enabled
-                    Text(
-                        text = label,
-                        color = when {
-                            on -> palette.bg
-                            enabled -> palette.ink2
-                            else -> palette.ink3.copy(alpha = 0.5f)
-                        },
-                        fontSize = DesignTokens.TypeSize.caption,
-                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    BatchSelectButton(selection, state.items, state.pages > 1, DesignTokens.Layout.spaceLgDp)
+                    // 排序：分段选择，选中项墨色实底
+                    Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(DesignTokens.Layout.spaceSmDp))
-                            .background(if (on) palette.ink else Color.Transparent)
-                            .clickable(enabled = enabled) { state.sortBy(key) }
-                            .padding(horizontal = DesignTokens.Layout.space2xlDp, vertical = DesignTokens.Layout.spaceSmDp),
-                    )
+                            .clip(RoundedCornerShape(DesignTokens.Layout.spaceLgDp))
+                            .background(palette.ink.copy(alpha = if (palette.isDark) 0.10f else 0.055f))
+                            .padding(DesignTokens.Layout.spaceXsDp),
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xsDp),
+                    ) {
+                        listOf("added" to "最近收录", "name" to "歌名").forEach { (key, label) ->
+                            val enabled = key != "name" || nameSortAvailable
+                            val on = state.sort == key && enabled
+                            Text(
+                                text = label,
+                                color = when {
+                                    on -> palette.bg
+                                    enabled -> palette.ink2
+                                    else -> palette.ink3.copy(alpha = 0.5f)
+                                },
+                                fontSize = DesignTokens.TypeSize.caption,
+                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(DesignTokens.Layout.spaceSmDp))
+                                    .background(if (on) palette.ink else Color.Transparent)
+                                    .clickable(enabled = enabled) { state.sortBy(key) }
+                                    .padding(horizontal = DesignTokens.Layout.space2xlDp, vertical = DesignTokens.Layout.spaceSmDp),
+                            )
+                        }
+                    }
                 }
-            }
-            ShelfMoreLink("看全部", label = "看全部歌曲", arrow = true, onClick = onSeeAll)
+                ShelfMoreLink("看全部", label = "看全部歌曲", arrow = true, onClick = onSeeAll)
             }
             if (!nameSortAvailable) {
                 Text(
@@ -1538,12 +1553,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(
             }
         }
     }
-    allSongsRows(state, DesignTokens.Layout.gutterDp, currentTrackId, onPlayQueue, onToggleFavorite, onOpenTrackMenu, onTurnPage)
+    allSongsRows(state, selection, DesignTokens.Layout.gutterDp, currentTrackId, onPlayQueue, onToggleFavorite, onOpenTrackMenu, onTurnPage)
 }
 
 /** 当前页的歌和下面的翻页条；曲库页最下方和「全部歌曲」目录页共用。 */
 internal fun androidx.compose.foundation.lazy.LazyListScope.allSongsRows(
     state: AllSongsState,
+    selection: TrackSelection,
     side: androidx.compose.ui.unit.Dp,
     currentTrackId: String?,
     onPlayQueue: (List<Track>, Int) -> Unit,
@@ -1559,6 +1575,7 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.allSongsRows(
                 .graphicsLayer { alpha = if (state.loading) 0.55f else 1f },
         ) {
             LibraryPagedTrackRow(
+                selection = selection,
                 track = track,
                 isPlayingCurrent = track.id == currentTrackId,
                 showDivider = idx < rows.lastIndex,
@@ -1751,6 +1768,7 @@ private fun DriftingCoverWall(
 
 @Composable
 private fun LibraryPagedTrackRow(
+    selection: TrackSelection? = null,
     track: Track,
     isPlayingCurrent: Boolean,
     showDivider: Boolean,
@@ -1759,13 +1777,15 @@ private fun LibraryPagedTrackRow(
     onOpenMenu: () -> Unit,
 ) {
     val palette = LocalPalette.current
+    val batch = selection?.let { batchRow(it, track) }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = DesignTokens.Layout.dockHeightDp)
-                .clip(RoundedCornerShape(12.dp))
-                .clickable(onClick = onClick)
+                .then(batch?.modifier ?: Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onClick))
                 .padding(vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1792,7 +1812,7 @@ private fun LibraryPagedTrackRow(
                     }
                 }
                 // 1:1 对齐 PWA app.css:687 `.play-btn { background: var(--ink); color: var(--ink-inv); }`
-                Box(
+                if (batch == null) Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .offset(
@@ -1817,14 +1837,16 @@ private fun LibraryPagedTrackRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = track.title,
-                    color = if (isPlayingCurrent) palette.stone else palette.inkBright,
+                    color = if (isPlayingCurrent) {
+                        if (batch?.checked == true) palette.stoneHi else palette.stone
+                    } else palette.inkBright,
                     fontSize = DesignTokens.TypeSize.body,
                     fontWeight = if (isPlayingCurrent) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(2.dp))
-                MvLine(track) {
+                MvLine(track, interactive = batch == null) {
                     Text(
                         text = listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "),
                         color = palette.ink2,
@@ -1834,27 +1856,32 @@ private fun LibraryPagedTrackRow(
                     )
                 }
             }
-            Box(
-                modifier = Modifier
-                    .size(DesignTokens.Layout.folderGlyphLargeDp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onToggleFavorite),
-                contentAlignment = Alignment.Center,
-            ) {
-                TfVectorIcon(
-                    icon = if (track.isFavorite) TfIcon.HeartFilled else TfIcon.HeartOutline,
-                    tint = if (track.isFavorite) palette.heart else palette.ink3,
-                    size = 16.dp,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(DesignTokens.Layout.folderSearchHeightDp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onOpenMenu),
-                contentAlignment = Alignment.Center,
-            ) {
-                TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = 18.dp)
+            if (batch != null) {
+                Spacer(Modifier.width(DesignTokens.Layout.folderGlyphLargeDp))
+                BatchCheck(batch, DesignTokens.Layout.folderSearchHeightDp)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(DesignTokens.Layout.folderGlyphLargeDp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onToggleFavorite),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TfVectorIcon(
+                        icon = if (track.isFavorite) TfIcon.HeartFilled else TfIcon.HeartOutline,
+                        tint = if (track.isFavorite) palette.heart else palette.ink3,
+                        size = 16.dp,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(DesignTokens.Layout.folderSearchHeightDp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenMenu),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = 18.dp)
+                }
             }
         }
         // 分隔线占 1，最后一行也留着，和网页每行一样高

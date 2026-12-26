@@ -1,6 +1,15 @@
 package com.trackferry.nativeapp
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
@@ -87,19 +96,41 @@ class SpecParityTest {
     )
 
     @Test
-    fun libraryBatchBarSelectsPageAndReachesLimit() {
-        val count = androidx.compose.runtime.mutableIntStateOf(0)
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun libraryBatchBarFitsPhoneAndSelectsPage() {
+        val selection = com.trackferry.nativeapp.ui.TrackSelection()
+        val song = SandboxRepository().library.value.tracks.first()
+        selection.enter((1..2001).map { song.copy(id = it.toString(), sourceKey = "library") }, paged = true)
+        val layout = DesignTokens.Layout
         rule.setContent {
             TrackFerryTheme(preset = ThemePreset.Night) {
-                com.trackferry.nativeapp.ui.BatchBar(count.intValue, 2001, true,
-                    onAll = { count.intValue = 2000 }, onCancel = { count.intValue = 0 }, onAdd = {})
+                Box(Modifier.width(360.dp).padding(horizontal = layout.dockHorizontalMarginDp)) {
+                    if (selection.active) com.trackferry.nativeapp.ui.BatchActionBar(selection)
+                }
             }
         }
-        rule.onNodeWithTag("library.batch").assertIsDisplayed()
-        rule.onNodeWithText("全选本页").performClick()
-        rule.onNodeWithText("已选 2000 首（已到上限）").assertIsDisplayed()
-        rule.onNodeWithText("取消").performClick()
+        val bar = rule.onNodeWithTag("library.batch").assertIsDisplayed()
+        bar.assertHeightIsEqualTo(layout.nowBarHeightDp).assertWidthIsEqualTo(360.dp - layout.dockHorizontalMarginDp * 2)
+        val attributes = bar.fetchSemanticsNode().config
+        assertTrue(attributes.getOrNull(SpecRadius) == layout.nowBarRadiusDp.value)
+        assertTrue(attributes.getOrNull(SpecPadLeft) == layout.space3xlDp.value)
+        assertTrue(attributes.getOrNull(SpecPadRight) == layout.spaceSmDp.value)
+        assertTrue(attributes.getOrNull(SpecFont) == (14f to 520))
+        rule.onNodeWithText("加入歌单").assertIsNotEnabled()
+        rule.onNodeWithText("全选本页").assertHeightIsEqualTo(layout.chipHeightDp).performClick()
+        rule.onNodeWithText("已选 2000 首").assertIsDisplayed()
+        rule.onNodeWithText("加入歌单").assertIsEnabled().assertIsDisplayed()
+        for (label in listOf("已选 2000 首", "取消全选", "取消", "加入歌单")) {
+            val results = mutableListOf<TextLayoutResult>()
+            rule.onNodeWithText(label, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+            val result = results.single()
+            assertTrue("$label / $result / 文字宽高 ${result.multiParagraph.width} × ${result.multiParagraph.height}",
+                result.lineCount == 1 && !result.hasVisualOverflow && result.getLineEnd(0) == label.length)
+        }
+        rule.onNodeWithText("取消全选").performClick()
         rule.onNodeWithText("已选 0 首").assertIsDisplayed()
+        rule.onNodeWithText("取消").performClick()
+        bar.assertDoesNotExist()
     }
 
     @Test

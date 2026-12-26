@@ -136,7 +136,7 @@ internal fun MvMenuRows(
 
 /** 有 MV 的歌才有的小标；没有就什么都不画，也不占位。看着小，能点的范围由系统补到 48dp。 */
 @Composable
-internal fun MvTag(track: Track?, modifier: Modifier = Modifier, big: Boolean = false) {
+internal fun MvTag(track: Track?, modifier: Modifier = Modifier, big: Boolean = false, interactive: Boolean = true) {
     val mv = LocalMv.current
     if (track == null || !mv.has(track)) return
     val palette = LocalPalette.current
@@ -148,12 +148,11 @@ internal fun MvTag(track: Track?, modifier: Modifier = Modifier, big: Boolean = 
             .height(if (big) layout.space4xlDp else layout.gutterDp)
             .clip(shape)
             .border(layout.hairlineDp, palette.ink.copy(alpha = 0.3f), shape)
-            .clickable { mv.watch(track) }
-            .clearAndSetSemantics {
+            .then(if (interactive) Modifier.clickable { mv.watch(track) }.clearAndSetSemantics {
                 contentDescription = "看《${track.title}》的 MV"
                 role = Role.Button
                 onClick { mv.watch(track); true }
-            },
+            } else Modifier),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
@@ -165,13 +164,13 @@ internal fun MvTag(track: Track?, modifier: Modifier = Modifier, big: Boolean = 
 
 /** 列表里歌名下面那一行：有 MV 时小标排在最前，没有时原样。 */
 @Composable
-internal fun MvLine(track: Track?, content: @Composable () -> Unit) {
+internal fun MvLine(track: Track?, interactive: Boolean = true, content: @Composable () -> Unit) {
     if (!LocalMv.current.has(track)) {
         content()
         return
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        MvTag(track)
+        MvTag(track, interactive = interactive)
         Spacer(Modifier.width(DesignTokens.Layout.spaceSmDp))
         content()
     }

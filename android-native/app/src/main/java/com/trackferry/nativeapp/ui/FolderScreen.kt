@@ -726,7 +726,8 @@ fun FolderBrowseScreen(
                                 if (k.isEmpty()) d.tracks
                                 else d.tracks.filter { "${it.title} ${it.artist} ${it.album}".lowercase().contains(k) }
                             }
-                            val bottomPad = contentBottomClearance(hasNowBar = currentTrackId != null)
+                            val selection = rememberTrackSelection("folder:" + activeFolderId, filteredTracks)
+                            val bottomPad = contentBottomClearance(hasNowBar = currentTrackId != null || selection.active)
                             val activeRuleBadges = remember(d.randomExcluded, d.inheritedFrom, d.listening) {
                                 buildList {
                                     if (d.randomExcluded) add("不参与随机")
@@ -858,7 +859,7 @@ fun FolderBrowseScreen(
                                                     )
                                                 }
                                                 if (folder.totalTracks > 0) {
-                                                    BatchTracks(d.tracks, folderId = folder.id, count = folder.totalTracks)
+                                                    FolderAddAll(folder.id, folder.totalTracks)
                                                 }
                                             }
                                         }
@@ -1214,7 +1215,7 @@ fun FolderBrowseScreen(
                                         Column(Modifier.padding(bottom = DesignTokens.Layout.spaceSmDp)) {
                                             FolderSectionHead("本层歌曲", filteredTracks.size) {
                                                 FolderSortPick(trackSorts, effSort) { trackSort = it }
-                                                BatchTracks(filteredTracks)
+                                                BatchSelectButton(selection, filteredTracks, radius = DesignTokens.Layout.dockBottomMarginDp)
                                             }
                                             if (d.tracks.size > 8) {
                                                 LiquidGlassSurface(
@@ -1251,30 +1252,32 @@ fun FolderBrowseScreen(
                                         Text("当前目录下没有匹配的歌曲。", color = palette.ink2, fontSize = DesignTokens.TypeSize.body)
                                     }
                                     keyedItemsIndexed(filteredTracks, key = { _, t -> "tr_${t.id}" }) { idx, track ->
+                                        val batch = batchRow(selection, track)
                                         val active = track.id == currentTrackId
                                         val favorite = favorites[track.id] ?: track.isFavorite
                                         Column(modifier = Modifier.fillMaxWidth()) {
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(DesignTokens.Layout.spaceXlDp))
-                                                    .background(if (active) palette.ink.copy(alpha = 0.08f) else Color.Transparent)
-                                                    .clickable {
-                                                        playJob?.cancel()
-                                                        if (d.tracks.size > ListRules.MAX_QUEUE) {
-                                                            android.widget.Toast.makeText(context, "一次最多播放 20,000 首，请选择较小的歌单", android.widget.Toast.LENGTH_SHORT).show()
-                                                            return@clickable
-                                                        }
-                                                        val index = if (trackFilter.isBlank()) idx else d.tracks.indexOfFirst { it.id == track.id }
-                                                        if (index < 0) return@clickable
-                                                        onPlayFolderQueue(
-                                                            d.tracks,
-                                                            index,
-                                                            0L,
-                                                            d.listId,
-                                                            d.listening.ordered,
-                                                        )
-                                                    }
+                                                    .then(batch?.modifier ?: Modifier
+                                                        .clip(RoundedCornerShape(DesignTokens.Layout.spaceXlDp))
+                                                        .background(if (active) palette.ink.copy(alpha = 0.08f) else Color.Transparent)
+                                                        .clickable {
+                                                            playJob?.cancel()
+                                                            if (d.tracks.size > ListRules.MAX_QUEUE) {
+                                                                android.widget.Toast.makeText(context, "一次最多播放 20,000 首，请选择较小的歌单", android.widget.Toast.LENGTH_SHORT).show()
+                                                                return@clickable
+                                                            }
+                                                            val index = if (trackFilter.isBlank()) idx else d.tracks.indexOfFirst { it.id == track.id }
+                                                            if (index < 0) return@clickable
+                                                            onPlayFolderQueue(
+                                                                d.tracks,
+                                                                index,
+                                                                0L,
+                                                                d.listId,
+                                                                d.listening.ordered,
+                                                            )
+                                                        })
                                                     .padding(horizontal = DesignTokens.Layout.spaceSmDp, vertical = DesignTokens.Layout.spaceMdDp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceLgDp),
@@ -1304,13 +1307,17 @@ fun FolderBrowseScreen(
                                                 Column(Modifier.weight(1f)) {
                                                     Text(
                                                         text = track.title,
-                                                        color = if (active) palette.stone else palette.inkBright,
+                                                        color = when {
+                                                            !active -> palette.inkBright
+                                                            batch?.checked == true -> palette.stoneHi
+                                                            else -> palette.stone
+                                                        },
                                                         fontSize = DesignTokens.TypeSize.folderTitle,
                                                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
-                                                    MvLine(track) {
+                                                    MvLine(track, interactive = batch == null) {
                                                         Text(
                                                             text = listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "),
                                                             color = palette.ink2,
@@ -1325,27 +1332,32 @@ fun FolderBrowseScreen(
                                                     color = palette.ink3,
                                                     fontSize = DesignTokens.TypeSize.micro,
                                                 )
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(DesignTokens.Layout.folderRowIconDp)
-                                                        .clip(CircleShape)
-                                                        .clickable { repository?.setFavorite(track, !favorite) },
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    TfVectorIcon(
-                                                        icon = if (favorite) TfIcon.HeartFilled else TfIcon.HeartOutline,
-                                                        tint = if (favorite) palette.heart else palette.ink3,
-                                                        size = DesignTokens.Layout.space3xlDp,
-                                                    )
-                                                }
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(DesignTokens.Layout.folderRowIconDp)
-                                                        .clip(CircleShape)
-                                                        .clickable { onOpenTrackMenu(track) },
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink2, size = DesignTokens.Layout.space3xlDp)
+                                                if (batch != null) {
+                                                    Spacer(Modifier.width(DesignTokens.Layout.folderRowIconDp))
+                                                    BatchCheck(batch, DesignTokens.Layout.folderRowIconDp)
+                                                } else {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(DesignTokens.Layout.folderRowIconDp)
+                                                            .clip(CircleShape)
+                                                            .clickable { repository?.setFavorite(track, !favorite) },
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        TfVectorIcon(
+                                                            icon = if (favorite) TfIcon.HeartFilled else TfIcon.HeartOutline,
+                                                            tint = if (favorite) palette.heart else palette.ink3,
+                                                            size = DesignTokens.Layout.space3xlDp,
+                                                        )
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(DesignTokens.Layout.folderRowIconDp)
+                                                            .clip(CircleShape)
+                                                            .clickable { onOpenTrackMenu(track) },
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink2, size = DesignTokens.Layout.space3xlDp)
+                                                    }
                                                 }
                                             }
                                             if (idx < filteredTracks.lastIndex) {

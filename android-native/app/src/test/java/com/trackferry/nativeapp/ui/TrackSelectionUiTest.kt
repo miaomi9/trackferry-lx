@@ -1,0 +1,88 @@
+package com.trackferry.nativeapp.ui
+
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.trackferry.nativeapp.data.SandboxRepository
+import com.trackferry.nativeapp.design.DesignTokens
+import com.trackferry.nativeapp.design.ThemePreset
+import com.trackferry.nativeapp.design.TrackFerryTheme
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [35], application = android.app.Application::class)
+class TrackSelectionUiTest {
+    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun rowOwnsTapIncludingMvAndBackOnlyExitsSelection() {
+        val track = SandboxRepository().library.value.tracks.first().copy(id = "1", sourceKey = "library")
+        val songs = AllSongsState().apply {
+            items = listOf(track, track.copy(id = "online:2", title = "在线条目", sourceKey = "online"))
+            loading = false
+        }
+        var otherActions = 0
+        val host = mutableStateOf<TrackSelection?>(null)
+        val visible = mutableStateOf(true)
+        val mv = MvEntry(setOf(1L)) { _, _ -> otherActions++ }
+        lateinit var selection: TrackSelection
+        val restore = StateRestorationTester(rule)
+        restore.setContent {
+            TrackFerryTheme(ThemePreset.Mist) {
+                CompositionLocalProvider(LocalMv provides mv, LocalBatchBar provides host, LocalTabActive provides visible.value) {
+                    BackHandler { otherActions++ }
+                    val batch = rememberSongsSelection(songs)
+                    selection = batch
+                    LazyColumn {
+                        allSongsRows(songs, batch, DesignTokens.Layout.gutterDp, null,
+                            { _, _ -> otherActions++ }, { otherActions++ }, { otherActions++ }, {})
+                    }
+                }
+            }
+        }
+        val title = rule.onNodeWithText(track.title, useUnmergedTree = true)
+        val original = title.fetchSemanticsNode().boundsInRoot
+        rule.runOnIdle { selection.enter(songs.items) }
+        rule.onNode(isToggleable()).assertIsOff()
+        assertEquals(original, title.fetchSemanticsNode().boundsInRoot)
+        rule.onNodeWithText("MV", useUnmergedTree = true).performTouchInput { click() }
+        rule.onNode(isToggleable()).assertIsOn()
+        rule.onNodeWithText("在线条目").performTouchInput { click() }
+        rule.runOnIdle { assertEquals(1, host.value?.count) }
+        restore.emulateSavedInstanceStateRestore()
+        rule.onNode(isToggleable()).assertIsOn()
+        rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.runOnIdle {
+            assertNull(host.value)
+            assertFalse(selection.active)
+            assertEquals(0, otherActions)
+        }
+        title.performTouchInput { click() }
+        rule.runOnIdle {
+            assertEquals(1, otherActions)
+            selection.enter(songs.items)
+        }
+        rule.onNode(isToggleable()).performClick()
+        rule.runOnIdle { songs.page++ }
+        rule.runOnIdle {
+            assertNull(host.value)
+            assertEquals(0, selection.count)
+            selection.enter(songs.items)
+        }
+        rule.onNode(isToggleable()).performClick()
+        rule.runOnIdle { visible.value = false }
+        rule.runOnIdle {
+            assertNull(host.value)
+            assertFalse(selection.active)
+        }
+    }
+}

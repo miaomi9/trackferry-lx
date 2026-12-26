@@ -237,6 +237,8 @@ fun TrackFerryRoot(
     var activeTab by remember { mutableStateOf(RootTab.Home) }
     var pendingLibraryRoute by remember { mutableStateOf<LibraryRoute?>(null) }
     var pendingSearchQuery by remember { mutableStateOf("") }
+    val batchHost = remember { mutableStateOf<TrackSelection?>(null) }
+    val batch = batchHost.value?.takeIf { activeTab == RootTab.Library && it.active }
     var dockSmall by remember { mutableStateOf(false) }
     LaunchedEffect(activeTab) {
         dockSmall = false
@@ -244,7 +246,7 @@ fun TrackFerryRoot(
     }
     val homePicture = playback.currentTrack?.let { WaterPicture.Cover(it.coverUrl.orEmpty(), it.artwork) } ?: WaterPicture.Brand(brand)
     LaunchedEffect(activeTab == RootTab.Home, homePicture.key) { if (activeTab == RootTab.Home) waterPicture = homePicture }
-    val dockFolded = dockSmall && activeTab != RootTab.Home && activeTab != RootTab.Search && playback.currentTrack != null
+    val dockFolded = batch == null && dockSmall && activeTab != RootTab.Home && activeTab != RootTab.Search && playback.currentTrack != null
     val densityLocal = LocalDensity.current
     var dockHeightPx by remember(densityLocal) { mutableIntStateOf(0) }
     val dockScrollConnection = remember(densityLocal) {
@@ -501,6 +503,7 @@ fun TrackFerryRoot(
 
         val showWater = remember { { picture: WaterPicture -> waterPicture = picture } }
         CompositionLocalProvider(
+            LocalBatchBar provides batchHost,
             LocalTrackFerryActions provides actions,
             LocalMv provides mvEntry,
             LocalListening provides listen,
@@ -899,7 +902,16 @@ fun TrackFerryRoot(
                         )
                     }
 
-                    AnimatedVisibility(
+                    if (batch != null) {
+                        val rise = remember(batch) { Animatable(if (android.animation.ValueAnimator.areAnimatorsEnabled()) 0f else 1f) }
+                        LaunchedEffect(batch) { rise.animateTo(1f, tween(500, easing = FastOutSlowInEasing)) }
+                        Box(Modifier.padding(bottom = DesignTokens.Layout.nowBarBottomOffsetDp).graphicsLayer {
+                            translationY = size.height * (1f - rise.value)
+                            alpha = rise.value
+                        }) {
+                            BatchActionBar(batch)
+                        }
+                    } else AnimatedVisibility(
                         visible = activeTab != RootTab.Home && currentTrack != null,
                         enter = fadeIn(tween(220)) + slideInVertically(
                             animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
@@ -1968,6 +1980,22 @@ private fun Modifier.attentionDot(color: Color): Modifier = semantics { contentD
     )
 }
 
+@Composable
+internal fun NowBarSurface(modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
+    val palette = LocalPalette.current
+    LiquidGlassSurface(
+        shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
+        elevation = DesignTokens.Layout.dockCapsulePaddingDp * 0,
+        fillOverride = floatingFill(),
+        blurRadius = DesignTokens.Layout.trackCoverRadiusDp,
+        refraction = true,
+        refractionRadius = DesignTokens.Layout.nowBarRadiusDp,
+        refractionTintAlpha = if (palette.isDark) 0.14f else 0.20f,
+        modifier = modifier,
+        content = content,
+    )
+}
+
 /**
  * 非「此刻」页的液态玻璃迷你播放条 `.nowbar`：
  * - 展开态：悬浮在 Dock 上方（高 56dp、圆角 28dp、封面 40dp/r11、含切输出/播放/下一首）；
@@ -2026,14 +2054,7 @@ private fun MiniNowBar(
     val coverRadius = lerp(DesignTokens.Layout.nowBarCoverRadiusDp, DesignTokens.Layout.gutterDp, safeFold)
         .coerceAtLeast(DesignTokens.Layout.dockCapsulePaddingDp)
 
-    LiquidGlassSurface(
-        shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
-        elevation = DesignTokens.Layout.dockCapsulePaddingDp * 0,
-        fillOverride = floatingFill(),
-        blurRadius = DesignTokens.Layout.trackCoverRadiusDp,
-        refraction = true,
-        refractionRadius = DesignTokens.Layout.nowBarRadiusDp,
-        refractionTintAlpha = if (palette.isDark) 0.14f else 0.20f,
+    NowBarSurface(
         modifier = modifier
             .fillMaxWidth()
             .height(barHeight)

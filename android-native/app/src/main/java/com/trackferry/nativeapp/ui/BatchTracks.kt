@@ -1,23 +1,52 @@
 package com.trackferry.nativeapp.ui
 
+import android.animation.ValueAnimator
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.trackferry.nativeapp.TrackFerryApp
+import com.trackferry.nativeapp.data.libraryNumber
 import com.trackferry.nativeapp.design.DesignTokens
+import com.trackferry.nativeapp.design.DesignTokens.Layout as L
 import com.trackferry.nativeapp.design.GlassBottomSheet
 import com.trackferry.nativeapp.design.LocalPalette
 import com.trackferry.nativeapp.design.spec
@@ -25,92 +54,195 @@ import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.network.AdminApiHelper
 import kotlinx.coroutines.launch
 
-private const val selectionLimit = 2000
+internal val LocalBatchBar = staticCompositionLocalOf<MutableState<TrackSelection?>?> { null }
+private val selectionSaver = Saver<TrackSelection, LongArray>(save = { it.save() }, restore = { TrackSelection(it) })
 
-/** 弹层打开时固定本页的曲目和顺序。翻页、筛选或刷新不替换用户已选的歌曲。 */
+/** 在页面持有，标题滚出 LazyColumn 时不能卸掉底栏。换页、切标签和退出动画都要交还播放条。 */
 @Composable
-internal fun BatchTracks(tracks: List<Track>, paged: Boolean = false, folderId: String? = null, count: Int = tracks.size) {
-    val context = LocalContext.current
-    val app = context.applicationContext as? TrackFerryApp ?: return
-    if (!AdminApiHelper.rememberIsLive(app) || count <= 0) return
-    val repository = app.networkRepository
-    val scope = rememberCoroutineScope()
-    var rows by remember { mutableStateOf(emptyList<Track>()) }
-    var selectedIds by remember { mutableStateOf(emptySet<String>()) }
-    var loading by remember { mutableStateOf(false) }
-    var picking by remember { mutableStateOf(false) }
-    val palette = LocalPalette.current
-    fun notify(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
-    fun show(songs: List<Track>) {
-        val unique = songs.filter { (it.id.toLongOrNull() ?: 0) > 0 }.distinctBy { it.id }
-        if (unique.isEmpty()) return notify("没有可加入的曲库歌曲")
-        if (folderId != null && unique.size > selectionLimit) return notify("一次最多加入 2,000 首，请进入子目录操作")
-        rows = unique
-        selectedIds = if (folderId != null) unique.map { it.id }.toSet() else emptySet()
-        picking = folderId != null
-    }
-    PwaButton(if (loading) "正在读取…" else if (folderId == null) "多选" else "加入歌单", small = true, enabled = !loading, onClick = {
-        when {
-            folderId == null -> show(tracks)
-            count > selectionLimit -> notify("一次最多加入 2,000 首，请进入子目录操作")
-            else -> {
-                loading = true
-                scope.launch {
-                    try {
-                        repository.loadFolderDetail(folderId, recursive = true)
-                            .onSuccess { show(it.tracks) }.onFailure { notify(it.message ?: "暂时读不到这个目录") }
-                    } finally { loading = false }
-                }
-            }
+internal fun rememberTrackSelection(key: String, tracks: List<Track>, paged: Boolean = false): TrackSelection {
+    val selection = rememberSaveable(key, saver = selectionSaver) { TrackSelection() }
+    val host = LocalBatchBar.current
+    val visible = LocalTabActive.current
+    if (selection.active && visible) {
+        SideEffect { selection.update(tracks, paged) }
+        DisposableEffect(selection, host) {
+            host?.value = selection
+            onDispose { if (host?.value === selection) host.value = null }
         }
-    })
-    if (rows.isEmpty()) return
-    fun close() { rows = emptyList(); selectedIds = emptySet(); picking = false }
-    // 按钮会放在一行里，抽屉单开一层，不占这一行的位置
-    Dialog(onDismissRequest = ::close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        GlassBottomSheet(visible = true, title = if (picking) "把已选的 ${selectedIds.size} 首歌加入" else "多选",
-            onDismiss = ::close, showBack = picking, onBack = { picking = false }) {
-            if (picking) {
-                val batch = remember(selectedIds, rows) { rows.filter { it.id in selectedIds } }
-                AddToPlaylistSheetContent(playlists = emptyList(), track = batch.first(), batchTracks = batch,
-                    onPickPlaylist = {}, onCompleted = { notify(it); close() })
-            } else {
-                BatchBar(selectedIds.size, rows.size, paged, onAll = {
-                    if (selectedIds.size == minOf(rows.size, selectionLimit)) selectedIds = emptySet()
-                    else {
-                        selectedIds = rows.take(selectionLimit).map { it.id }.toSet()
-                        if (rows.size > selectionLimit) notify("一次最多选 2,000 首，先加入这些，再选剩下的")
-                    }
-                }, onCancel = ::close, onAdd = { picking = true })
-                LazyColumn(Modifier.weight(1f, fill = false)) {
-                    keyedItems(rows, key = { it.id }) { row ->
-                        val checked = row.id in selectedIds
-                        Text((if (checked) "✓  " else "○  ") + row.title + " · " + row.artist,
-                            color = if (checked) palette.stone else palette.ink, fontSize = DesignTokens.TypeSize.body,
-                            modifier = Modifier.fillMaxWidth().semantics { selected = checked }.clickable {
-                                if (checked) selectedIds = selectedIds - row.id
-                                else if (selectedIds.size < selectionLimit) selectedIds = selectedIds + row.id
-                                else notify("一次最多选 2,000 首")
-                            }.padding(vertical = DesignTokens.Layout.spaceMdDp))
-                    }
+        BackHandler { selection.exit() }
+    } else if (!visible && selection.active) {
+        SideEffect { selection.exit() }
+    }
+    return selection
+}
+
+@Composable
+internal fun BatchSelectButton(selection: TrackSelection, tracks: List<Track>, paged: Boolean = false, radius: Dp = L.spaceSmDp) {
+    val context = LocalContext.current
+    val active = selection.active
+    if (!active && (tracks.isEmpty() || !AdminApiHelper.rememberIsLive(context.applicationContext as? TrackFerryApp))) return
+    val palette = LocalPalette.current
+    val fill by animateColorAsState(if (active) palette.stone.copy(alpha = 0.1f) else Color.Transparent,
+        if (ValueAnimator.areAnimatorsEnabled()) tween(200) else snap(), label = "BatchToggle")
+    Box(Modifier.height(L.chipHeightDp).semantics { selected = active }
+        .clickable(role = Role.Button, indication = null, interactionSource = remember { MutableInteractionSource() }) {
+            if (active) selection.exit()
+            else if (!selection.enter(tracks, paged)) Toast.makeText(context, "没有可加入的曲库歌曲", Toast.LENGTH_LONG).show()
+        }, contentAlignment = Alignment.Center) {
+        Box(Modifier.height(L.folderResumeHeightDp).background(fill, RoundedCornerShape(radius))
+            .padding(horizontal = L.spaceXlDp), contentAlignment = Alignment.Center) {
+            Text(if (active) "完成" else "多选", color = if (active) palette.stoneHi else palette.ink2,
+                fontSize = DesignTokens.TypeSize.folderNote, maxLines = 1, softWrap = false)
+        }
+    }
+}
+
+internal class BatchRow(val modifier: Modifier, val enabled: Boolean, val checked: Boolean)
+
+/** 每行只观察自己的勾选状态。普通浏览时不建立交互源，也不解析曲库编号。 */
+@Composable
+internal fun batchRow(selection: TrackSelection, track: Track): BatchRow? {
+    if (!selection.active) return null
+    val id = track.libraryNumber() ?: return BatchRow(Modifier, false, false)
+    val context = LocalContext.current
+    val checked by remember(selection, id) { derivedStateOf(structuralEqualityPolicy()) { selection.contains(id) } }
+    val interactions = remember { MutableInteractionSource() }
+    val pressed by interactions.collectIsPressedAsState()
+    val palette = LocalPalette.current
+    val tint = when {
+        checked -> palette.stone.copy(alpha = if (pressed) 0.15f else 0.1f)
+        pressed -> palette.ink.copy(alpha = 0.08f)
+        else -> Color.Transparent
+    }
+    val fill = animateColorAsState(tint, if (ValueAnimator.areAnimatorsEnabled()) tween(200) else snap(), label = "BatchRow")
+    val modifier = Modifier.drawBehind {
+        val dx = L.spaceLgDp.toPx()
+        val dy = L.space2xsDp.toPx()
+        drawRoundRect(fill.value, Offset(-dx, dy), Size(size.width + 2 * dx, size.height - 2 * dy), CornerRadius(L.spaceXlDp.toPx()))
+    }.semantics { stateDescription = if (checked) "已选中" else "未选中" }
+        .toggleable(checked, interactionSource = interactions, indication = null, role = Role.Checkbox) {
+            if (!selection.toggle(id)) Toast.makeText(context, "一次最多选 2,000 首", Toast.LENGTH_LONG).show()
+        }
+    return BatchRow(modifier, true, checked)
+}
+
+/** 外层沿用各列表原来的更多按钮宽度，40×44 的勾选区居中画，不挤动文字。 */
+@Composable
+internal fun BatchCheck(row: BatchRow, slot: Dp) {
+    val palette = LocalPalette.current
+    val motion = ValueAnimator.areAnimatorsEnabled()
+    val fill = animateFloatAsState(if (row.checked) 1f else 0f, if (motion) tween(200) else snap(), label = "BatchFill")
+    val tick = animateFloatAsState(if (row.checked) 1f else 0f, if (motion) tween(250) else snap(), label = "BatchTick")
+    Box(Modifier.width(slot), contentAlignment = Alignment.Center) {
+        if (row.enabled) Canvas(Modifier.requiredSize(L.nowBarCoverSizeDp, L.chipHeightDp)) {
+            val stroke = L.folderArtGapDp.toPx()
+            val radius = L.controlSecondaryIconDp.toPx() / 2
+            drawCircle(palette.stone, radius, alpha = fill.value)
+            drawCircle(androidx.compose.ui.graphics.lerp(palette.ink3, palette.stone, fill.value), radius - stroke / 2, style = Stroke(stroke))
+            if (tick.value > 0f) {
+                val unit = L.space2xlDp.toPx() * (0.6f + 0.4f * tick.value) / 16f
+                val path = Path().apply {
+                    moveTo(center.x - 4.8f * unit, center.y + 0.2f * unit)
+                    lineTo(center.x - 1.6f * unit, center.y + 3.4f * unit)
+                    lineTo(center.x + 5f * unit, center.y - 3.2f * unit)
                 }
+                drawPath(path, palette.inkOnStone, alpha = tick.value,
+                    style = Stroke(L.hairlineDp.toPx() * 2.2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
         }
     }
 }
 
 @Composable
-internal fun BatchBar(count: Int, total: Int, paged: Boolean, onAll: () -> Unit, onCancel: () -> Unit, onAdd: () -> Unit) {
-    val full = count == minOf(total, selectionLimit)
-    val label = if (full) "取消全选" else if (paged) "全选本页" else "全选"
-    Column(Modifier.fillMaxWidth().spec("library.batch")) {
-        Text("已选 $count 首" + if (count >= selectionLimit) "（已到上限）" else "", color = LocalPalette.current.ink, fontSize = DesignTokens.TypeSize.body)
-        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-            PwaButton(label, small = true, onClick = onAll)
-            PwaButton("取消", kind = PwaBtnKind.Quiet, small = true, onClick = onCancel)
-            PwaButton("加入歌单", kind = PwaBtnKind.Primary, small = true, enabled = count > 0, onClick = onAdd)
+internal fun BatchActionBar(selection: TrackSelection) {
+    val context = LocalContext.current
+    var pending by remember(selection) { mutableStateOf<List<Track>?>(null) }
+    BatchBar(selection.count, selection.full, selection.paged, onAll = {
+        if (!selection.toggleAll()) Toast.makeText(context, "一次最多选 2,000 首，先加入这些，再选剩下的", Toast.LENGTH_LONG).show()
+    }, onCancel = selection::exit, onAdd = { pending = selection.ordered() })
+    pending?.takeIf { it.isNotEmpty() }?.let { songs ->
+        BatchAddSheet(songs, onClose = { pending = null }, onDone = selection::exit)
+    }
+}
+
+@Composable
+private fun BatchBar(count: Int, full: Boolean, paged: Boolean, onAll: () -> Unit, onCancel: () -> Unit, onAdd: () -> Unit) {
+    val palette = LocalPalette.current
+    val style = TextStyle(fontSize = DesignTokens.TypeSize.folderNote, fontWeight = FontWeight(520))
+    NowBarSurface(Modifier.fillMaxWidth().height(L.nowBarHeightDp)
+        // 点击计数或按钮之间的空白不能勾到底下的歌。
+        .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+        .spec("library.batch", L.nowBarRadiusDp, style, L.space3xlDp, L.spaceSmDp)) {
+        Row(Modifier.fillMaxSize().background(palette.bg.copy(alpha = 0.72f)).padding(start = L.space3xlDp, end = L.spaceSmDp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("已选 $count 首", style = style, color = palette.ink, maxLines = 1, softWrap = false,
+                modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+            BatchAction(if (full) "取消全选" else if (paged) "全选本页" else "全选", onAll)
+            BatchAction("取消", onCancel)
+            BatchAction("加入歌单", onAdd, primary = true, enabled = count > 0)
         }
     }
+}
+
+@Composable
+private fun BatchAction(label: String, onClick: () -> Unit, primary: Boolean = false, enabled: Boolean = true) {
+    val palette = LocalPalette.current
+    Box(Modifier.height(L.chipHeightDp).alpha(if (enabled) 1f else 0.42f).clip(RoundedCornerShape(L.chipRadiusDp))
+        .background(if (primary) palette.stone else Color.Transparent).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        .padding(horizontal = if (primary) L.space3xlDp else L.spaceMdDp), contentAlignment = Alignment.Center) {
+        val font = DesignTokens.TypeSize.folderNote
+        Text(
+            label,
+            // 按钮都是全角汉字。整字宽度向上留出像素取整的余量，内边距单独保留。
+            modifier = Modifier.width(with(LocalDensity.current) { font.toDp() * label.length } + L.hairlineDp),
+            style = TextStyle(fontSize = font, lineHeight = DesignTokens.TypeSize.folderNoteLineHeight),
+            textAlign = TextAlign.Center,
+            color = if (primary) palette.inkOnStone else palette.ink2,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun BatchAddSheet(songs: List<Track>, onClose: () -> Unit, onDone: () -> Unit) {
+    val context = LocalContext.current
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        GlassBottomSheet(visible = true, title = "把已选的 ${songs.size} 首歌加入", onDismiss = onClose) {
+            AddToPlaylistSheetContent(playlists = emptyList(), track = songs.first(), batchTracks = songs,
+                onPickPlaylist = {}, onCompleted = { Toast.makeText(context, it, Toast.LENGTH_LONG).show(); onDone() })
+        }
+    }
+}
+
+@Composable
+internal fun FolderAddAll(folderId: String, count: Int) {
+    val context = LocalContext.current
+    val app = context.applicationContext as? TrackFerryApp ?: return
+    if (!AdminApiHelper.rememberIsLive(app) || count <= 0) return
+    val scope = rememberCoroutineScope()
+    var pending by remember(folderId) { mutableStateOf<List<Track>?>(null) }
+    var loading by remember(folderId) { mutableStateOf(false) }
+    fun notify(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+    val limitMessage = "一次最多加入 2,000 首，请进入子目录操作"
+    PwaButton(if (loading) "正在读取…" else "加入歌单", small = true, enabled = !loading, onClick = {
+        if (count > selectionLimit) notify(limitMessage) else {
+            loading = true
+            scope.launch {
+                try {
+                    app.networkRepository.loadFolderDetail(folderId, recursive = true).onSuccess {
+                        val songs = libraryRows(it.tracks).values.toList()
+                        when {
+                            songs.isEmpty() -> notify("没有可加入的曲库歌曲")
+                            songs.size > selectionLimit -> notify(limitMessage)
+                            else -> pending = songs
+                        }
+                    }.onFailure { notify(it.message ?: "暂时读不到这个目录") }
+                } finally { loading = false }
+            }
+        }
+    })
+    pending?.let { BatchAddSheet(it, onClose = { pending = null }, onDone = { pending = null }) }
 }
 
 @Composable

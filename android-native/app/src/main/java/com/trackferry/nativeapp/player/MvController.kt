@@ -156,6 +156,7 @@ class MvController(
 
     private val infos = mutableMapOf<Long, List<MvItem>>()
     private var etag = ""
+    private var poolNeedsCheck = false
     private var adminKnown: Boolean? = null
     private var adminCheckedAtMs = Long.MIN_VALUE
     private var account = 0
@@ -205,11 +206,12 @@ class MvController(
                 val recheck = canAdmin && adminKnown == false &&
                     (adminCheckedAtMs == Long.MIN_VALUE || started - adminCheckedAtMs >= MV_ADMIN_RECHECK_MS)
                 val isZeroTag = etag == "0" || etag == "\"0\"" || etag == "W/\"0\""
-                val skipEtag = (_owned.value.isEmpty() && _anyVideo.value) ||
-                    (canAdmin && !isZeroTag && (adminKnown == null || recheck))
-                val sendTag = if (skipEtag) "" else etag
+                // ETag 只覆盖配上歌的视频。纯听查不了视频池，切回管理员或扫描后补查一次。
+                val checkPool = poolNeedsCheck && _owned.value.isEmpty() && adminKnown == true
+                if (canAdmin && !isZeroTag && (adminKnown == null || recheck || checkPool)) etag = ""
+                poolNeedsCheck = !canAdmin
                 val got = try {
-                    host.list(sendTag, canAdmin, adminKnown, recheck)
+                    host.list(etag, canAdmin, adminKnown, recheck)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -272,7 +274,11 @@ class MvController(
         resumeFolderScan = null
         _folderScanError.value = null
         _folderScanPayload.value = initial.payload
-        if (visible && (saved || wasWatching && !initial.scanning)) refresh()
+        fun refreshPool() {
+            poolNeedsCheck = true
+            if (visible) refresh()
+        }
+        if (saved || wasWatching && !initial.scanning) refreshPool()
         if (!initial.scanning) return
 
         var prevVideos = initial.videos
@@ -303,7 +309,7 @@ class MvController(
                     failures = 0
                     _folderScanError.value = null
                     _folderScanPayload.value = now.payload
-                    if (!now.scanning || now.videos != prevVideos) refresh()
+                    if (!now.scanning || now.videos != prevVideos) refreshPool()
                     prevVideos = now.videos
                     if (!now.scanning) {
                         resumeFolderScan = null
@@ -344,6 +350,7 @@ class MvController(
         listing?.cancel()
         listing = null
         etag = ""
+        poolNeedsCheck = false
         adminKnown = null
         adminCheckedAtMs = Long.MIN_VALUE
         infos.clear()

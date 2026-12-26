@@ -10,7 +10,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import com.trackferry.nativeapp.TrackFerryApp
 import com.trackferry.nativeapp.design.DesignTokens.Layout as L
 import com.trackferry.nativeapp.design.DesignTokens.TypeSize as T
@@ -38,21 +40,27 @@ internal fun HookMessages(app: TrackFerryApp?, data: JSONObject?, events: List<S
     val text = drafts[event].orEmpty()
     val limit = if (json) data?.optInt("json_template_bytes")?.takeIf { it > 0 } else 500
     fun length(s: String) = if (json) s.toByteArray().size else s.length
-    fun edit(next: String) { if (limit == null || length(next) <= limit) drafts[event] = next }
+    var field by remember(event, json) { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    val shown = if (field.text == text) field else TextFieldValue(text, TextRange(text.length))
+    fun edit(next: TextFieldValue) {
+        if (next.text != text && limit != null && length(next.text) > limit) return
+        field = next
+        if (next.text != text) drafts[event] = next.text
+    }
     SettingPickIndexButton(events.map { labels[it] ?: it }, events.indexOf(event), { selected = events[it] }, enabled = enabled)
     Text((if (json) "JSON 请求体" else "消息内容") + " · 留空使用默认格式", color = p.ink2)
-    TokenTextField(text, ::edit, "输入文案，或点下方变量插入", Modifier.fillMaxWidth(), false, if (json) 7 else 3, enabled)
+    TokenTextField(shown, ::edit, "输入文案，或点下方变量插入", Modifier.fillMaxWidth(), false, if (json) 7 else 3, enabled)
     val example = if (json) """{"title":"{{event}}","content":"{{message}}","timestamp":"{{at}}","payload":"{{data}}"}""" else "{{title}} · {{artist}}"
     FlowRow {
-        PwaButton("填入示例", small = true, enabled = enabled, onClick = { edit(example) })
-        PwaButton("恢复默认", small = true, enabled = enabled, onClick = { edit("") })
+        PwaButton("填入示例", small = true, enabled = enabled && text.isBlank(), onClick = { edit(TextFieldValue(example, TextRange(example.length))) })
+        PwaButton("恢复默认", small = true, enabled = enabled, onClick = { edit(TextFieldValue("")) })
         if (limit != null) Text("${length(text)} / $limit" + if (json) " 字节" else "", color = p.ink3)
     }
     val fields = data?.optJSONObject(if (json) "json_fields" else "fields")?.optJSONArray(event)
     if (fields != null) FlowRow {
         for (i in 0 until fields.length()) {
             val variable = "{{${fields.optString(i)}}}"
-            PwaButton(variable, small = true, enabled = enabled, onClick = { edit(text + if (json) JSONObject.quote(variable) else variable) })
+            PwaButton(variable, small = true, enabled = enabled, onClick = { edit(insertHookVariable(shown, variable, json)) })
         }
     }
     var preview by remember(event, text, keyword, json) { mutableStateOf("正在生成预览…") }
@@ -64,6 +72,14 @@ internal fun HookMessages(app: TrackFerryApp?, data: JSONObject?, events: List<S
     }
     Text((if (json) "请求体预览" else "消息预览") + " · 示例数据", color = p.ink2)
     Text(preview, color = p.ink)
+}
+
+/** 变量放在光标处或替换选中的字；写 JSON 时不在引号里就自己带上引号，同网页 `Hooks.tsx`。 */
+internal fun insertHookVariable(value: TextFieldValue, variable: String, json: Boolean): TextFieldValue {
+    val start = value.selection.min
+    val before = value.text.take(start).replace(Regex("""\\[\s\S]"""), "")
+    val token = if (json && before.count { it == '"' } % 2 == 0) "\"$variable\"" else variable
+    return TextFieldValue(value.text.replaceRange(start, value.selection.max, token), TextRange(start + token.length))
 }
 
 @Composable

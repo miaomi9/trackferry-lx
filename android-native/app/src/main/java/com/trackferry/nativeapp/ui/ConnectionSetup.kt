@@ -61,7 +61,7 @@ internal object ConnectionSetupDraftStore {
 
 /** 管理员设置在家、在外地址：填网址 → 检测 → 连不上时用手机流量验证 → 看各设备是否就绪。 */
 @Composable
-internal fun ConnectionSetup(app: TrackFerryApp, homeDraft: String, onHomeDraft: (String) -> Unit, onDiscover: () -> Unit) {
+internal fun ConnectionSetup(app: TrackFerryApp, picked: String?, onPicked: () -> Unit, onDiscover: () -> Unit) {
     val palette = LocalPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -79,6 +79,7 @@ internal fun ConnectionSetup(app: TrackFerryApp, homeDraft: String, onHomeDraft:
     var phoneOk by remember(serverKey) { mutableStateOf(initialDraft.phoneOk) }
     var httpOk by remember(serverKey) { mutableStateOf(initialDraft.httpOk) }
     var homeOpen by remember(serverKey) { mutableStateOf(false) }
+    var homeDraft by remember(serverKey) { mutableStateOf("") }
     var deleting by remember(serverKey) { mutableStateOf(false) }
     var busy by remember(serverKey) { mutableStateOf(false) }
     var notice by remember(serverKey) { mutableStateOf(initialDraft.notice) }
@@ -123,6 +124,15 @@ internal fun ConnectionSetup(app: TrackFerryApp, homeDraft: String, onHomeDraft:
         homeOpen = false
         notice = message
         app.refreshCurrentMe()
+    }
+
+    // 点了发现的实例：填进去，直接打开“修改”
+    LaunchedEffect(picked) {
+        if (picked != null) {
+            homeDraft = picked
+            homeOpen = true
+            onPicked()
+        }
     }
 
     // 在线时定期拉取网络状态与各设备就绪清单；离线切回在线时自动继续
@@ -194,10 +204,10 @@ internal fun ConnectionSetup(app: TrackFerryApp, homeDraft: String, onHomeDraft:
             note("当前已断开家里网络：若正在用手机流量验证，打开下方「用流量打开」看到「能打开」后，连回 Wi-Fi 即可自动继续。", palette.stone)
         }
         val canEdit = net?.optBoolean("can_edit", true) != false
-        val home = net?.optString("home_url").orEmpty().ifBlank { homeDraft }
+        val home = net?.optString("home_url").orEmpty().ifBlank { serverConfig.lanUrl }
         note((if (away.isBlank()) "地址　" else "在家　") + home.ifBlank { "还没有设置" }, palette.ink)
         if (canEdit) actions {
-            SubActionPill("修改", enabled = !busy) { homeOpen = true }
+            SubActionPill("修改", enabled = !busy) { homeDraft = home; homeOpen = true }
             SubActionPill("查找家里服务器") { onDiscover() }
         }
         if (canEdit) for ((field, action) in listOf("suggest_home_url" to "使用", "ip_changed_url" to "更新")) {
@@ -206,12 +216,12 @@ internal fun ConnectionSetup(app: TrackFerryApp, homeDraft: String, onHomeDraft:
                 note(if (field == "suggest_home_url") "建议把在家地址设为 $next" else "在家地址似乎已不是本机当前 IP，建议改用 $next")
                 SubActionPill(action, enabled = !busy && !isOffline) { run {
                     AdminApiHelper.requestJson(app, "PUT", "/api/network/home", JSONObject().put("url", next))
-                        .onSuccess { onHomeDraft(next); saved(it, "已保存") }.onFailure { notice = it.message }
+                        .onSuccess { saved(it, "已保存") }.onFailure { notice = it.message }
                 } }
             }
         }
         if (homeOpen) UpdateDialog("在家地址", { if (!busy) homeOpen = false }) {
-        SubAddressField(label = "填家里局域网里打开 TrackFerry 的地址", value = homeDraft, onValueChange = onHomeDraft)
+        SubAddressField(label = "填家里局域网里打开 TrackFerry 的地址", value = homeDraft, onValueChange = { homeDraft = it })
         actions {
             SubActionPill("保存", enabled = !busy && !isOffline) {
                 run {

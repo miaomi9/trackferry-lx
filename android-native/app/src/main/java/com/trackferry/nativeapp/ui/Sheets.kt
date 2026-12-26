@@ -1134,7 +1134,7 @@ internal fun TrackMenuSheetContent(
                     },
                 )
             }
-            if (!entryMenu && !missing && LocalListening.current && app != null && track.id.toLongOrNull() != null) {
+            if (!missing && searchOnline != true && LocalListening.current && app != null && track.id.toLongOrNull() != null) {
                 val downloaded = app.repository.library.collectAsState().value.downloadedTrackIds.contains(track.id)
                 TrackMenuActionRow(icon = TfIcon.Download, label = if (downloaded) "移除下载" else "下载",
                     onClick = { app.repository.toggleDownload(track.id); onDismiss() })
@@ -4664,6 +4664,8 @@ internal fun AddToPlaylistSheetContent(
                     previous?.withRetry(result) ?: result
                 }
             } finally { busy = false }
+            // 收起后才用底部提示；换了账号就不提了
+            if (!isOpen() && !session.current()) return@launch
             written.onSuccess { results ->
                 val summary = if (results.incomplete) "" else results.addSummary(name, track.title, batchTracks?.size)
                 when {

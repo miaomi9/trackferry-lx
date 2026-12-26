@@ -1602,30 +1602,17 @@ class NetworkRepository(
         }
     }
 
-    private suspend fun refreshLibrarySideData(gen: Long, baseUrl: String, token: String) {
-        // 顺带刷新可接力输出设备、在线音源元信息（含 Subsonic 名称/角标）与网易云关注歌单，失败不影响曲库同步结果
-        val epoch = homeGeneration.get()
-        fun current() = homeAllowed && epoch == homeGeneration.get() && gen == syncGeneration.get()
-        if (current()) {
-            liveClient.ensureRunning()
-        } else {
-            return
-        }
-        apiService.getOutputs(baseUrl, token).onSuccess { targets ->
-            publishOutputs(epoch, targets)
-        }
-        if (!current()) return
-        postAdminJson(baseUrl, token, "GET", "/api/sources", null).onSuccess { res ->
-            if (current()) {
-                SourceCatalog.learnFromSourcesJson(res.optJSONArray("sources"), whole = true)
-            }
-        }
-        // 拉取完整歌单列表（含飞牛音乐、Navidrome、Jellyfin、Emby 与本地歌单），解决 /api/client/v1/library/sync 仅返回部分本地歌单的问题
-        if (!current()) return
-        refreshPlaylists()
-        if (!current()) return
-        postAdminJson(baseUrl, token, "GET", "/api/lists/netease", null).onSuccess { res ->
-            if (!current()) return@onSuccess
+    /** 只重读关注的网易云歌单。 */
+    internal suspend fun refreshNeteasePlaylists(): Result<Unit> = withContext(Dispatchers.IO) {
+        val gen = syncGeneration.get()
+        val (baseUrl, token) = resolveConnection()
+            ?: return@withContext Result.failure(IllegalStateException("未连接到 TrackFerry 服务端"))
+        readNeteasePlaylists(baseUrl, token) { gen == syncGeneration.get() }
+    }
+
+    private suspend fun readNeteasePlaylists(baseUrl: String, token: String, current: () -> Boolean): Result<Unit> {
+        return postAdminJson(baseUrl, token, "GET", "/api/lists/netease", null).map { res ->
+            if (!current()) return@map
             val linkedFlag = if (res.has("linked")) res.optBoolean("linked", false) else null
             val arr = res.optJSONArray("lists") ?: res.optJSONArray("playlists") ?: res.optJSONArray("items")
             val parsed: List<NeteasePlaylist>? = if (arr != null) {
@@ -1658,6 +1645,31 @@ class NetworkRepository(
                 )
             }
         }
+    }
+
+    private suspend fun refreshLibrarySideData(gen: Long, baseUrl: String, token: String) {
+        // 顺带刷新可接力输出设备、在线音源元信息（含 Subsonic 名称/角标）与网易云关注歌单，失败不影响曲库同步结果
+        val epoch = homeGeneration.get()
+        fun current() = homeAllowed && epoch == homeGeneration.get() && gen == syncGeneration.get()
+        if (current()) {
+            liveClient.ensureRunning()
+        } else {
+            return
+        }
+        apiService.getOutputs(baseUrl, token).onSuccess { targets ->
+            publishOutputs(epoch, targets)
+        }
+        if (!current()) return
+        postAdminJson(baseUrl, token, "GET", "/api/sources", null).onSuccess { res ->
+            if (current()) {
+                SourceCatalog.learnFromSourcesJson(res.optJSONArray("sources"), whole = true)
+            }
+        }
+        // 拉取完整歌单列表（含飞牛音乐、Navidrome、Jellyfin、Emby 与本地歌单），解决 /api/client/v1/library/sync 仅返回部分本地歌单的问题
+        if (!current()) return
+        refreshPlaylists()
+        if (!current()) return
+        readNeteasePlaylists(baseUrl, token, ::current)
         if (!current()) return
         postAdminJson(baseUrl, token, "GET", "/api/lists/netease/mine", null).onSuccess { res ->
             if (!current()) return@onSuccess

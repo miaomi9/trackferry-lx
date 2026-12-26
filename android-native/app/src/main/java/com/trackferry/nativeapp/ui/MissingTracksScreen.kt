@@ -481,7 +481,7 @@ fun MissingTracksScreen(
                             modifier = Modifier.padding(top = DesignTokens.Layout.gutterDp),
                         ) {
                             if (acquireReady) {
-                            if (batchBusy) PlaybackSpinner()
+                                if (batchBusy) PlaybackSpinner()
                                 PwaButton(
                                     text = if (batchBusy) "正在排队" else "经${serversSaid}全部补齐",
                                     kind = PwaBtnKind.Primary,

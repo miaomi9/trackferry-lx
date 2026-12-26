@@ -46,7 +46,8 @@ internal fun SpeakerTestPanel(speaker: SpeakerDeviceState) {
     var ready by remember(speaker.id) { mutableStateOf<Boolean?>(null) }
     var busy by remember { mutableStateOf(false) }
     var source by remember { mutableStateOf("提示音") }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember(speaker.id) { mutableStateOf<String?>(null) }
+    var readError by remember(speaker.id) { mutableStateOf<String?>(null) }
     val running = runs.any { it.optString("outcome") == "running" }
     LaunchedEffect(speaker.id, running, busy) {
         if (busy || !AdminApiHelper.isLive(app)) return@LaunchedEffect
@@ -57,8 +58,8 @@ internal fun SpeakerTestPanel(speaker: SpeakerDeviceState) {
                 runs = (0 until items.length()).mapNotNull(items::optJSONObject).filter {
                     it.optString("kind") == "test" && it.optString("device_id") == speaker.id
                 }.take(3)
-                error = null
-            }.onFailure { error = it.message }
+                readError = null
+            }.onFailure { readError = it.message }
             delay(if (running) 700 else 4000)
         }
     }
@@ -70,6 +71,7 @@ internal fun SpeakerTestPanel(speaker: SpeakerDeviceState) {
         if (busy || running) PlaybackSpinner()
         PwaButton(if (busy || running) "正在接管…" else "开始测试", enabled = !busy && !running && ready == true, onClick = {
             busy = true
+            error = null
             scope.launch {
                 val body = JSONObject().put("source", if (source == "提示音") "tone" else "library")
                 AdminApiHelper.requestJson(app, "POST", "/api/devices/${speaker.id}/takeover-test", body)
@@ -78,7 +80,7 @@ internal fun SpeakerTestPanel(speaker: SpeakerDeviceState) {
             }
         })
     }
-    error?.let { Text(it, color = p.bad) }
+    (error ?: readError)?.let { Text(it, color = p.bad) }
     runs.forEach { row ->
         val run = parseStereoTestRunJson(row)
         val outcome = when (run.outcome) {

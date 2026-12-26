@@ -179,6 +179,19 @@ class ListeningArchiveTest {
     }
 
     @Test
+    fun singleSongsDoNotPushOutARealList() {
+        val root = Files.createTempDirectory("tf-kept-single").toFile()
+        try {
+            val archive = ListeningArchive(root, "srv-1", 1L)
+            val id = java.util.UUID.randomUUID().toString()
+            archive.put(id, songs("1", "2"))
+            for (at in 3..6) archive.shelve(java.util.UUID.randomUUID().toString(),
+                PlaybackSnapshot(queue = songs("$at"), currentIndex = 0), null, "", 2, songs("${at + 1}"), null)
+            assertEquals(listOf(id), archive.kept.map { it.id })
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
     fun playingOnNeverRewritesABigKeptList() {
         val root = Files.createTempDirectory("tf-kept-big").toFile()
         try {

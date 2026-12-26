@@ -1577,6 +1577,9 @@ private fun FolderTreeList(
         }
     }
 
+    // 只有换了目录、点「定位」或改了搜索词才滚；展开、收起时停在原处。[seek] 的后一半是看得见也照样滚
+    var seek by remember { mutableStateOf(0 to false) }
+    var sought by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(activeId, byId) {
         val next = expanded.toMutableSet()
         var cur = byId[activeId]?.parentId.orEmpty()
@@ -1586,6 +1589,10 @@ private fun FolderTreeList(
         }
         if (tree.rootId.isNotEmpty()) next.add(tree.rootId)
         expanded = next
+        if (sought != activeId && activeId in byId) {
+            sought = activeId
+            seek = seek.first + 1 to false
+        }
     }
 
     val term = query.trim().lowercase()
@@ -1616,10 +1623,12 @@ private fun FolderTreeList(
         out
     }
 
-    var locate by remember { mutableIntStateOf(0) }
-    LaunchedEffect(locate, term, activeId, rows.indexOfFirst { it.node.id == activeId }) {
-        val idx = rows.indexOfFirst { it.node.id == activeId }
-        if (rows.isNotEmpty()) listState.scrollToItem(idx.coerceAtLeast(0))
+    suspend fun scrollToActive() {
+        if (rows.isNotEmpty()) listState.scrollToItem(rows.indexOfFirst { it.node.id == activeId }.coerceAtLeast(0))
+    }
+    LaunchedEffect(term) { scrollToActive() }
+    LaunchedEffect(seek) {
+        if (seek.second || listState.layoutInfo.visibleItemsInfo.none { it.key == activeId }) scrollToActive()
     }
     @Composable fun tool(label: String, icon: TfIcon, click: () -> Unit) {
         Box(Modifier.size(DesignTokens.Layout.folderSearchHeightDp).semantics { contentDescription = label }
@@ -1642,7 +1651,7 @@ private fun FolderTreeList(
                 tool("定位当前目录", TfIcon.FlowRoute) {
                     query = ""
                     expanded = expanded + activePath + tree.rootId
-                    locate++
+                    seek = seek.first + 1 to true
                 }
                 tool("展开全部目录", TfIcon.Plus) { expanded = childrenMap.keys }
                 tool("收起全部目录", TfIcon.ChevronRight) { expanded = setOf(tree.rootId) }

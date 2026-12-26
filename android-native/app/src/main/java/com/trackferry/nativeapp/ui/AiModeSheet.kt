@@ -639,7 +639,8 @@ internal fun AiModeConfigSheet(
     // 运行记录状态（AIHistory.tsx，支持 anchor 分页）
     var sessions by remember { mutableStateOf(if (com.trackferry.nativeapp.network.AdminApiHelper.isLive(app)) emptyList() else sandboxAiSessions(speakers)) }
     var historyPage by remember { mutableStateOf(1) }
-    var historyAnchor by remember { mutableStateOf(0L) }
+    var historyAnchor by remember { mutableStateOf(0L) } // 0 是一直看最新的
+    var historyShown by remember { mutableStateOf(0L) } // 服务端答的，翻页时才用
     var historyPages by remember { mutableStateOf(1) }
     var historyTotal by remember { mutableStateOf<Int?>(null) }
     var historyRevision by remember { mutableStateOf(0) }
@@ -759,7 +760,7 @@ internal fun AiModeConfigSheet(
                 sessions = parseAiHistory(obj.optJSONArray("items") ?: JSONArray())
                 historyTotal = obj.optInt("total", sessions.size)
                 historyPages = obj.optInt("pages", 1).coerceAtLeast(1)
-                historyAnchor = obj.optLong("anchor")
+                historyShown = obj.optLong("anchor")
                 val live = obj.optJSONArray("active_sessions")
                 activeSessions = if (live == null) sessions.filter { it.active }.map { it.deviceId to it.id }
                 else (0 until live.length()).mapNotNull { i -> live.optJSONObject(i)?.let { it.optString("device") to it.optInt("session") } }
@@ -773,15 +774,17 @@ internal fun AiModeConfigSheet(
     fun page(number: Int, latest: Boolean = false) {
         expandedSessionId = null
         expandedTurnId = null
-        if (latest) historyAnchor = 0
+        historyAnchor = if (latest) 0L else historyShown
         historyPage = number
         historyRevision++
     }
-    LaunchedEffect(tab, expandedTurnId, detailRevision) {
+    // 进行中的那轮每次有进展就重读，已经结束的不再读
+    val openTurn = expandedTurnId?.let { id -> sessions.firstNotNullOfOrNull { group -> group.turns.find { it.id == id } } }
+    LaunchedEffect(tab, expandedTurnId, openTurn?.stage, openTurn?.elapsedMs, detailRevision) {
         val id = expandedTurnId ?: return@LaunchedEffect
         detailError = null
-        if (tab != "history" || !isLive || turnDetails.containsKey(id)) return@LaunchedEffect
-        val turn = sessions.asSequence().flatMap { it.turns.asSequence() }.find { it.id == id } ?: return@LaunchedEffect
+        val turn = openTurn ?: return@LaunchedEffect
+        if (tab != "history" || !isLive || turnDetails[id]?.let { it.stage == turn.stage && it.elapsedMs == turn.elapsedMs } == true) return@LaunchedEffect
         aiRequestJson(app, "GET", "/history/${turn.id}").onSuccess { d ->
             val evArr = d.optJSONArray("events")
             val baseAt = turn.atMs.takeIf { it > 0L }
@@ -1615,7 +1618,7 @@ internal fun AiModeConfigSheet(
                                                 Text(group.title, color = palette.inkBright, fontSize = DesignTokens.TypeSize.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 Text("$devName · ${formatAiTime(group.atMs)}", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
                                             }
-                                        if (group.active) Text("会话中", color = palette.ok)
+                                            if (group.active) Text("会话中", color = palette.ok)
                                             Text("${group.turns.size} 条记录", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
                                             SvgPathIcon(
                                                 pathData = if (isOpen) "M6 15l6-6 6 6" else "M6 9l6 6 6-6",
@@ -1631,7 +1634,7 @@ internal fun AiModeConfigSheet(
                                                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
                                             ) {
                                                 group.turns.forEach { rawTurn ->
-                                                    val turn = turnDetails[rawTurn.id] ?: rawTurn
+                                                    val turn = turnDetails[rawTurn.id]?.copy(stage = rawTurn.stage, elapsedMs = rawTurn.elapsedMs) ?: rawTurn
                                                     val turnOpen = expandedTurnId == turn.id
                                                     Column(
                                                         modifier = Modifier
@@ -1668,10 +1671,10 @@ internal fun AiModeConfigSheet(
                                                                 modifier = Modifier.padding(top = DesignTokens.Layout.trackCoverRadiusDp),
                                                                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
                                                             ) {
-                                                    if (detailError != null) {
-                                                        Text(detailError.orEmpty(), color = palette.bad)
-                                                        PwaButton("重试", small = true, onClick = { detailRevision++ })
-                                                    } else if (isLive && !turnDetails.containsKey(turn.id)) Text("正在读取这轮详情…", color = palette.ink2)
+                                                                if (detailError != null) {
+                                                                    Text(detailError.orEmpty(), color = palette.bad)
+                                                                    PwaButton("重试", small = true, onClick = { detailRevision++ })
+                                                                } else if (isLive && !turnDetails.containsKey(turn.id)) Text("正在读取这轮详情…", color = palette.ink2)
                                                                 if (turn.question.isNotBlank()) {
                                                                     Text("语音识别：${turn.question}", color = palette.ink2, fontSize = DesignTokens.TypeSize.micro)
                                                                 }
@@ -1709,7 +1712,7 @@ internal fun AiModeConfigSheet(
                         .height(DesignTokens.Glass.borderWidth)
                         .background(palette.line),
                 )
-            if (isDirty && busyLabel.isEmpty()) Text("有未保存的修改", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                if (isDirty && busyLabel.isEmpty()) Text("有未保存的修改", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,

@@ -1982,9 +1982,11 @@ internal fun LibraryCatalogScreen(
                     title = "${title}排序",
                     onDismiss = { sortSheetOpen = false },
                 ) {
+                    val tracksNameSortAvailable = songs.nameSortAvailable && (live || repository == null || library.trackCount == null)
                     Column(modifier = Modifier.fillMaxWidth()) {
                         options.forEachIndexed { idx, opt ->
-                            val selected = opt == activeSort
+                            val enabled = !(isTracks && opt == CatalogSort.Name && !tracksNameSortAvailable)
+                            val selected = opt == activeSort && enabled
                             if (idx > 0) {
                                 Box(
                                     modifier = Modifier
@@ -1997,7 +1999,7 @@ internal fun LibraryCatalogScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = DesignTokens.Layout.trackCoverSizeDp)
-                                    .clickable {
+                                    .clickable(enabled = enabled) {
                                         when (kind) {
                                             CatalogKind.Artists -> artistSort = opt
                                             CatalogKind.Albums -> albumSort = opt
@@ -2011,12 +2013,21 @@ internal fun LibraryCatalogScreen(
                             ) {
                                 Text(
                                     text = sortLabel(opt),
-                                    color = if (selected) palette.stone else palette.inkBright,
+                                    color = when {
+                                        selected -> palette.stone
+                                        enabled -> palette.inkBright
+                                        else -> palette.ink3.copy(alpha = 0.5f)
+                                    },
                                     fontSize = DesignTokens.TypeSize.body,
                                     fontWeight = if (selected) FontWeight(520) else FontWeight.Normal,
                                 )
-                                if (selected) {
-                                    TfVectorIcon(icon = TfIcon.Check, tint = palette.stone, size = DesignTokens.Layout.gutterDp)
+                                when {
+                                    !enabled -> Text(
+                                        text = "断网不可用",
+                                        color = palette.ink3,
+                                        fontSize = DesignTokens.TypeSize.caption,
+                                    )
+                                    selected -> TfVectorIcon(icon = TfIcon.Check, tint = palette.stone, size = DesignTokens.Layout.gutterDp)
                                 }
                             }
                         }

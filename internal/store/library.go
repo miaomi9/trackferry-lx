@@ -575,3 +575,44 @@ func (s *Store) SetSettings(ctx context.Context, kv map[string]string) error {
 	}
 	return tx.Commit()
 }
+
+// CueRejections only includes definite failures, never network errors.
+func (s *Store) CueRejections(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT fingerprint, reason FROM cue_rejections")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]string)
+	for rows.Next() {
+		var key, reason string
+		if err := rows.Scan(&key, &reason); err != nil {
+			return nil, err
+		}
+		out[key] = reason
+	}
+	return out, rows.Err()
+}
+
+// A complete scan forgets failures whose source version disappeared.
+func (s *Store) UpdateCueRejections(ctx context.Context, add, forget map[string]string) error {
+	if len(add)+len(forget) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for key, reason := range add {
+		if _, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO cue_rejections(fingerprint,reason) VALUES(?,?)", key, reason); err != nil {
+			return err
+		}
+	}
+	for key := range forget {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM cue_rejections WHERE fingerprint=?", key); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

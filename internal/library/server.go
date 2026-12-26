@@ -233,7 +233,9 @@ func (l *Library) AwaitImportedTrack(ctx context.Context, title, artist, savedRe
 				}
 			}
 		}
-		return l.Locate(title, artist)
+		// A pre-existing CUE with this title cannot be the new standalone file.
+		t, ok := l.Locate(title, artist)
+		return t, ok && t.Cue == nil
 	}
 
 	// ready 找到这首歌；各台服务器扫出来的若不是同一条曲目，per 记下每台各自那一条。
@@ -248,7 +250,7 @@ func (l *Library) AwaitImportedTrack(ctx context.Context, title, artist, savedRe
 			if !slices.Contains(wantServers, kind) {
 				continue
 			}
-			if _, has := l.CopyOn(t.ID, kind); has {
+			if copy, has := l.CopyOn(t.ID, kind); has && copy.Cue == nil {
 				per[kind] = t.ID
 				continue
 			}

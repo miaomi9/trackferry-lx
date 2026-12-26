@@ -225,6 +225,13 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 		return err
 	}
 
+	var rejected map[string]string
+	if scope != "" {
+		rejected, err = l.st.CueRejections(ctx)
+		if err != nil {
+			return err
+		}
+	}
 	pager, adaptive := srv.(adaptivePager)
 	reqSize := pageSize
 	if adaptive {
@@ -341,6 +348,14 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 					if l.CueCache == nil {
 						rep.skip(cueUnavailable, t.Title)
 						continue
+					}
+					if len(rejected) > 0 && old.ID == 0 {
+						key := cueFingerprint(t)
+						if reason := rejected[key]; reason != "" {
+							delete(rejected, key)
+							rep.skip(reason, t.Title)
+							continue
+						}
 					}
 					work.part = rep
 					work.tracks = append(work.tracks, t)
@@ -532,6 +547,9 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 		n += int64(len(part))
 	}
 	gone = nil
+	if err := l.st.UpdateCueRejections(ctx, nil, rejected); err != nil {
+		return err
+	}
 	pending[prefix] = missing
 	l.mu.Lock()
 	rep.Removed = n

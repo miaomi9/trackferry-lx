@@ -61,6 +61,9 @@ func TestCueSyncAndReopen(t *testing.T) {
 	if res := l.Song("山谷", "甲", "山谷"); len(res.Matches) == 0 || res.Matches[0].ID != b.ID {
 		t.Fatal(res)
 	}
+	if _, _, matched := l.AwaitImportedTrack(ctx, "山谷", "甲", "new.mp3", []string{KindFeiniu}, time.Nanosecond); matched {
+		t.Fatal("matched an existing CUE as a new import")
+	}
 	reopened := New(dir, l.st, l.log)
 	reopened.Servers = l.Servers
 	reopened.CueCache = cache
@@ -73,14 +76,20 @@ func TestCueSyncAndReopen(t *testing.T) {
 	if err := reopened.Scan(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if r := reopened.Status().Last; r.Added != 0 || r.CuePending != 2 {
+	if r := reopened.Status().Last; r.Added != 0 || r.CuePending != 0 || r.SkippedBy[cueBadStart] != 1 || r.SkippedBy[cueBadLength] != 1 {
 		t.Fatal(r)
 	}
+	// Bad declarations survive restart without a new transcode. A changed
+	// source is checked again even when the GUID is unchanged.
+	f.songs[2].Audio.Size++
 	delete(cache.failures, "g3")
+	if err := reopened.Scan(ctx); err != nil || reopened.Status().Last.CuePending != 1 {
+		t.Fatal(err, reopened.Status().Last)
+	}
 	if err := reopened.verifyCues(ctx, <-reopened.cueJobs); err != nil {
 		t.Fatal(err)
 	}
-	if cache.verified != 6 || reopened.Size() != 4 {
+	if cache.verified != 5 || reopened.Size() != 4 {
 		t.Fatal(cache.verified, reopened.Size())
 	}
 	// A fresh declaration is verified before replacing the previous result.

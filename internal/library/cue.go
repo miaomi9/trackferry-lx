@@ -2,8 +2,10 @@ package library
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -28,6 +30,13 @@ const (
 	cueBadLength   = "CUE 分轨时长不符，请核对整轨文件"
 	cueUnavailable = "飞牛未能提供完整的 CUE 单曲，下次同步重试"
 )
+
+// Include the same listing fields as a verified cache hit. A repair, a new
+// import or a different account must not inherit the earlier failure.
+func cueFingerprint(t store.TrackRow) string {
+	raw, _ := json.Marshal([]any{t.GUID, t.Cue.Source, t.FilePath, t.AddedMS})
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
 
 type cueBatch struct {
 	scanID       int64
@@ -111,11 +120,15 @@ func (l *Library) publishCues(ctx context.Context, b *cueBatch, checks []cueChec
 	}
 	var good []store.TrackRow
 	var gone []int64
+	rejected := map[string]string{}
 	for _, c := range checks {
 		if c.why == "" {
 			good = append(good, c.track)
-		} else if c.track.ID != 0 && c.why != cueUnavailable {
-			gone = append(gone, c.track.ID)
+		} else if c.why != cueUnavailable {
+			rejected[cueFingerprint(c.track)] = c.why
+			if c.track.ID != 0 {
+				gone = append(gone, c.track.ID)
+			}
 		}
 	}
 	if len(good) > 0 {
@@ -127,6 +140,9 @@ func (l *Library) publishCues(ctx context.Context, b *cueBatch, checks []cueChec
 		if err := l.st.DropTracks(ctx, gone); err != nil {
 			return err
 		}
+	}
+	if err := l.st.UpdateCueRejections(ctx, rejected, nil); err != nil {
+		return err
 	}
 	if len(good) > 0 || len(gone) > 0 {
 		if err := l.Load(ctx); err != nil {

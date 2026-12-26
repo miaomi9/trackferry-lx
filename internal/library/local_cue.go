@@ -44,26 +44,6 @@ func flacCacheKey(assetID string, size, modified int64) string {
 	return fmt.Sprintf("%s/%d/%d", assetID, size, modified)
 }
 
-func (c *flacIndexCache) clear() {
-	c.mu.Lock()
-	clear(c.m)
-	c.mu.Unlock()
-}
-
-func (c *flacIndexCache) dropAsset(assetID string) {
-	if assetID == "" {
-		return
-	}
-	prefix := assetID + "/"
-	c.mu.Lock()
-	for k := range c.m {
-		if strings.HasPrefix(k, prefix) {
-			delete(c.m, k)
-		}
-	}
-	c.mu.Unlock()
-}
-
 func (c *flacIndexCache) get(id string) *mediaflac.Index {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -775,36 +755,6 @@ func (l *Library) loadFLACIndexWith(ctx context.Context, assetID string, size, m
 	}
 	l.flacCache.put(key, idx)
 	return idx, nil
-}
-
-// pruneCueAssets 在对应作用域已完整读完后，清理确认已从磁盘消失的整轨资产及其帧索引。
-func (l *Library) pruneCueAssets(ctx context.Context, completeScopes map[string]bool) error {
-	if len(completeScopes) == 0 {
-		return nil
-	}
-	albums, err := l.st.CueAlbums(ctx)
-	if err != nil || len(albums) == 0 {
-		return err
-	}
-	var drop []string
-	for _, a := range albums {
-		if !completeScopes[a.Scope] {
-			continue
-		}
-		if _, err := os.Stat(l.File(a.Path)); errors.Is(err, fs.ErrNotExist) {
-			drop = append(drop, a.ID)
-		}
-	}
-	if len(drop) == 0 {
-		return nil
-	}
-	if err := l.st.DropCueAssets(ctx, drop); err != nil {
-		return err
-	}
-	for _, id := range drop {
-		l.flacCache.dropAsset(id)
-	}
-	return nil
 }
 
 func (l *Library) openLocalFile(ctx context.Context, t store.TrackRow) (*os.File, error) {

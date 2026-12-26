@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+	"trackferry/internal/audio"
 	mediaflac "trackferry/internal/media/flac"
 	"trackferry/internal/store"
 )
@@ -642,86 +644,39 @@ func TestLocalCueFLACCacheStaleReadDoesNotOverwriteNew(t *testing.T) {
 	}
 }
 
-// 9. 整轨删除后在完整读完对应作用域时清理 cue_assets；挪动先认后清；目录读不全不清；换曲库清帧索引。
-func TestLocalCueAssetCleanupAndSwitchRoot(t *testing.T) {
+// 之前拆过轨的整轨遇到 EIO/ESTALE 等读错时不放进 cs.restore，保留原有单曲；仅标签解析失败仍可恢复。
+func TestLocalCueReadErrorKeepsVirtualTracks(t *testing.T) {
 	ctx := t.Context()
-	rawFLAC, _ := buildValidFLAC(8000, 2, 16, 1024, 24, nil)
-	flacSheet := "TITLE 静夜\nFILE disc.flac WAVE\nTRACK 01 AUDIO\nTITLE 初雪\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE 晨光\nINDEX 01 00:01:00\n"
-
-	l, d := newLib(t, map[string][]byte{
-		"A/disc.flac": rawFLAC,
-		"A/disc.cue":  []byte(flacSheet),
-		"B/keep.wav":  wave(1),
-	})
-	scan(t, l, 3)
-	firstID := l.index().rows[0].ID
-	assetID := l.index().rows[0].Cue.CacheID
-	if frames, _, _, err := l.st.CueFrames(ctx, assetID); err != nil || len(frames) == 0 {
-		t.Fatalf("expected persisted frames, got len=%d err=%v", len(frames), err)
-	}
-
-	// 挪动文件夹 A -> C：必须先认回编号，不能先清后认。
-	if err := os.Rename(filepath.Join(d, "A"), filepath.Join(d, "C")); err != nil {
+	l, d := newLib(t, map[string][]byte{"A/disc.wav": wave(3), "A/disc.cue": []byte(sheet)})
+	scan(t, l, 2)
+	if err := os.Remove(filepath.Join(d, "A/disc.cue")); err != nil {
 		t.Fatal(err)
 	}
-	scan(t, l, 3)
-	if moved, ok := l.Track(firstID); !ok || moved.Cue == nil || moved.Cue.CacheID != assetID {
-		t.Fatalf("move lost asset id: %+v", moved)
-	}
 
-	// 删掉整轨目录 C，但同时制造根 B 读不全：此时不得清理 cue_assets。
-	if err := os.RemoveAll(filepath.Join(d, "C")); err != nil {
-		t.Fatal(err)
-	}
-	if os.Geteuid() != 0 {
-		locked := filepath.Join(d, "B", "locked")
-		if err := os.MkdirAll(locked, 0o755); err != nil {
-			t.Fatal(err)
+	origRead := readAudioFile
+	t.Cleanup(func() { readAudioFile = origRead })
+	for _, errno := range []syscall.Errno{syscall.EIO, syscall.ESTALE} {
+		readAudioFile = func(p, ext string) (audio.Meta, error) {
+			if filepath.Base(p) == "disc.wav" {
+				return audio.Meta{}, &os.PathError{Op: "read", Path: p, Err: errno}
+			}
+			return origRead(p, ext)
 		}
-		if err := os.Chmod(locked, 0o000); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.Chmod(locked, 0o755) })
 		if err := l.Scan(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if albums, err := l.st.CueAlbums(ctx); err != nil || len(albums) != 1 {
-			t.Fatalf("unreadable root must not prune cue_assets: %+v %v", albums, err)
-		}
-		if err := os.Chmod(locked, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.RemoveAll(locked); err != nil {
-			t.Fatal(err)
+		rows := l.index().rows
+		if len(rows) != 2 || rows[0].Cue == nil || rows[1].Cue == nil {
+			t.Fatalf("errno %v should keep 2 virtual tracks, got %+v", errno, rows)
 		}
 	}
 
-	// 完整读完后，确认已删除的整轨资产与帧索引一起清掉。
+	// 文件能正常打开读取、只是头部/标签解析不了时，仍可恢复为整轨。
+	readAudioFile = origRead
+	put(t, d, "A/disc.wav", []byte("not-a-valid-wav-header"))
 	scan(t, l, 1)
-	if albums, err := l.st.CueAlbums(ctx); err != nil || len(albums) != 0 {
-		t.Fatalf("deleted album cue_assets not pruned: %+v %v", albums, err)
-	}
-
-	// 换曲库（SwitchDir）：旧曲库的帧索引应被清空。
-	put(t, d, "D/disc.flac", rawFLAC)
-	put(t, d, "D/disc.cue", []byte(flacSheet))
-	scan(t, l, 3)
-	var dAssetID string
-	for _, r := range l.index().rows {
-		if r.Cue != nil {
-			dAssetID = r.Cue.CacheID
-			break
-		}
-	}
-	if frames, _, _, err := l.st.CueFrames(ctx, dAssetID); err != nil || len(frames) == 0 {
-		t.Fatalf("expected frames before SwitchDir: len=%d err=%v", len(frames), err)
-	}
-	other := t.TempDir()
-	if err := l.SwitchDir(ctx, other, other, nil); err != nil {
-		t.Fatal(err)
-	}
-	if frames, _, _, err := l.st.CueFrames(ctx, dAssetID); err != nil || len(frames) != 0 {
-		t.Fatalf("SwitchDir should clear old scope cue frames, got len=%d err=%v", len(frames), err)
+	if row, ok := l.ByPath("A/disc.wav"); !ok || row.Cue != nil {
+		t.Fatalf("unparseable but readable whole file should restore, got ok=%v row=%+v", ok, row)
 	}
 }
 

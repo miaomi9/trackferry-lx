@@ -77,8 +77,25 @@ type conversion struct {
 	cancel    context.CancelFunc // 非 nil 表示尚未开始且无人等待时可撤销排队
 }
 
+// cleanParts 在启动或切入新目录前清理异常退出残留的 *.part 临时文件。
+func cleanParts(dir string) {
+	if dir == "" {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".part") {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
 // NewMP3 prepares the converter; dir is created when needed.
 func NewMP3(ffmpeg, dir string, capBytes int64) *MP3 {
+	cleanParts(dir)
 	return &MP3{FFmpeg: ffmpeg, Dir: dir, Cap: capBytes, Limit: 3 * time.Minute, running: map[string]*conversion{}, slot: make(chan struct{}, 1)}
 }
 
@@ -98,6 +115,7 @@ func (m *MP3) SetDir(dir string) {
 	if dir == old {
 		return
 	}
+	cleanParts(dir)
 	m.moved.Store(&dir)
 	go func() {
 		entries, _ := os.ReadDir(old)
@@ -281,7 +299,7 @@ func (m *MP3) MakeQueued(ctx context.Context, key string, fill func(ctx context.
 		go func() {
 			defer jobCancel()
 			defer waitCancel()
-			c.path, c.err = m.makeWithContext(waitCtx, key, func(tctx context.Context, tmp string) error {
+			c.path, c.err = m.makeQueued(waitCtx, key, func(tctx context.Context, tmp string) error {
 				return fill(tctx, start, tmp)
 			})
 			m.mu.Lock()
@@ -316,10 +334,23 @@ func (m *MP3) MakeQueued(ctx context.Context, key string, fill func(ctx context.
 func (m *MP3) make(key string, fill func(ctx context.Context, tmp string) error) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), m.Limit)
 	defer cancel()
-	return m.makeWithContext(ctx, key, fill)
+	if err := os.MkdirAll(m.Where(), 0o755); err != nil {
+		return "", err
+	}
+	out := m.pathOf(key)
+	tmp := out + ".part"
+	os.Remove(tmp)
+	if err := fill(ctx, tmp); err != nil {
+		os.Remove(tmp)
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("转码超过 %d 秒", int(m.Limit.Seconds()))
+		}
+		return "", err
+	}
+	return m.finish(tmp, out)
 }
 
-func (m *MP3) makeWithContext(ctx context.Context, key string, fill func(ctx context.Context, tmp string) error) (string, error) {
+func (m *MP3) makeQueued(ctx context.Context, key string, fill func(ctx context.Context, tmp string) error) (string, error) {
 	if err := os.MkdirAll(m.Where(), 0o755); err != nil {
 		return "", err
 	}
@@ -333,6 +364,10 @@ func (m *MP3) makeWithContext(ctx context.Context, key string, fill func(ctx con
 		}
 		return "", err
 	}
+	return m.finish(tmp, out)
+}
+
+func (m *MP3) finish(tmp, out string) (string, error) {
 	if fi, err := os.Stat(tmp); err != nil || fi.Size() == 0 {
 		os.Remove(tmp)
 		return "", errors.New("转码没有输出")

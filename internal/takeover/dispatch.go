@@ -341,6 +341,10 @@ func (d *Dispatcher) begin(ctx context.Context, dev string) (context.Context, fu
 
 // TrackOf prepares a route's audio. ok is false when Xiao AI keeps the request.
 func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Track, bool, error) {
+	return d.trackOf(context.Background(), dev, rt, tr)
+}
+
+func (d *Dispatcher) trackOf(ctx context.Context, dev string, rt *routing.Route, tr *live.Trace) (Track, bool, error) {
 	var h *stream.Handle
 	var err error
 	converted := false
@@ -370,7 +374,13 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 			}
 		}
 		if h == nil || err != nil {
-			h, err = d.Streams.Song(rt.Path, rt.Label(), length)
+			if sc, ok := d.Streams.(interface {
+				SongContext(context.Context, string, string, time.Duration) (*stream.Handle, error)
+			}); ok {
+				h, err = sc.SongContext(ctx, rt.Path, rt.Label(), length)
+			} else {
+				h, err = d.Streams.Song(rt.Path, rt.Label(), length)
+			}
 		}
 		if h != nil && h.Lossless() && d.Store != nil {
 			if dv, e := d.Store.Device(context.Background(), dev); e == nil && xiaomi.NoFLAC(dv.Hardware) {
@@ -669,7 +679,7 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		return
 	}
 	if q := d.queued(c.DeviceID); take && q != nil && (in.Control == "next" || in.Control == "previous") {
-		rt, req, ok := d.skip(q, c, hardware, tr)
+		rt, req, ok := d.skip(ctx, q, c, hardware, tr)
 		if !current() {
 			tr.Done("同一台音箱有了更新的口令")
 			stage(store.StageSkipped, "superseded while preparing")
@@ -774,7 +784,13 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		stage(store.StageObserved, rt.Decision)
 		return
 	}
-	t, ok, err := d.TrackOf(c.DeviceID, rt, tr)
+	t, ok, err := d.trackOf(ctx, c.DeviceID, rt, tr)
+	// Checked again right before acting: preparing audio takes time too.
+	if !current() {
+		tr.Done("同一台音箱有了更新的口令")
+		stage(store.StageSkipped, "superseded while preparing")
+		return
+	}
 	if err != nil {
 		rt.Reason, rt.Decision = "准备音频失败："+err.Error(), routing.Native
 		d.Log.Warn("点歌　准备音频失败", "记录", c.ID, "原因", err)
@@ -797,12 +813,6 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 			d.Engine.Hear(c.DeviceID, Heard{Audio: true})
 		}
 		stage(store.StageNative, rt.Reason)
-		return
-	}
-	// Checked again right before acting: preparing audio takes time too.
-	if !current() {
-		tr.Done("同一台音箱有了更新的口令")
-		stage(store.StageSkipped, "superseded while preparing")
 		return
 	}
 	var offset time.Duration

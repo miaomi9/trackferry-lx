@@ -1439,7 +1439,7 @@ internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
 
 @Composable
 internal fun rememberSongsSelection(state: AllSongsState) = rememberTrackSelection(
-    "songs:" + state.sort + "/" + state.page, state.items, state.pages > 1, loaded = state.loaded,
+    "songs:" + state.sort + "/" + state.page, state.items, state.pages > 1,
 )
 
 private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(

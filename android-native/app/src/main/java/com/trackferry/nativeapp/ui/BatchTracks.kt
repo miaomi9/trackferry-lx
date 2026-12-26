@@ -59,19 +59,16 @@ private val selectionSaver = Saver<TrackSelection, LongArray>(save = { it.save()
 
 /** 在页面持有，标题滚出 LazyColumn 时不能卸掉底栏。换页、切标签和退出动画都要交还播放条。 */
 @Composable
-internal fun rememberTrackSelection(key: String, tracks: List<Track>, paged: Boolean = false, loaded: Boolean = false): TrackSelection {
+internal fun rememberTrackSelection(key: String, tracks: List<Track>, paged: Boolean = false): TrackSelection {
     val selection = rememberSaveable(key, saver = selectionSaver) { TrackSelection() }
     val host = LocalBatchBar.current
     val visible = LocalTabActive.current
     // 应用被回收后重建时列表还是空的，等第一批歌到了再剔除已选
-    val seen = remember(selection) { booleanArrayOf(false) }
+    val loaded = remember(selection) { booleanArrayOf(false) }
     if (selection.active && visible) {
         SideEffect {
-            if (tracks.isNotEmpty() || selection.total > 0 || loaded) seen[0] = true
-            if (seen[0]) {
-                selection.update(tracks, paged)
-                if (loaded && tracks.isEmpty()) selection.exit()
-            }
+            if (tracks.isNotEmpty() || selection.total > 0) loaded[0] = true
+            if (loaded[0]) selection.update(tracks, paged)
         }
         DisposableEffect(selection, host) {
             host?.value = selection

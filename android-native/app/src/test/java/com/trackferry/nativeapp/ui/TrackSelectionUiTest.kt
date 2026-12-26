@@ -13,6 +13,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.trackferry.nativeapp.data.SandboxRepository
 import com.trackferry.nativeapp.design.DesignTokens
+import com.trackferry.nativeapp.design.LocalGlassBlurEnabled
+import com.trackferry.nativeapp.design.LocalHazeState
 import com.trackferry.nativeapp.design.ThemePreset
 import com.trackferry.nativeapp.design.TrackFerryTheme
 import com.trackferry.nativeapp.model.Track
@@ -125,20 +127,19 @@ class TrackSelectionUiTest {
         }
     }
 
-    @Test fun restoredPicksExitOnceTheLoadedListTurnsOutEmpty() {
+    @Test fun restoredPicksStayUntilAddToPlaylistFindsNothing() {
         val track = SandboxRepository().library.value.tracks.first().copy(id = "1", sourceKey = "library")
         val all = listOf(track, track.copy(id = "2"))
         var firstRows = all
-        var firstLoaded = true
-        lateinit var rows: MutableState<List<Track>>
-        lateinit var loaded: MutableState<Boolean>
         lateinit var selection: TrackSelection
         val restore = StateRestorationTester(rule)
         restore.setContent {
-            CompositionLocalProvider(LocalTabActive provides true) {
-                rows = remember { mutableStateOf(firstRows) }
-                loaded = remember { mutableStateOf(firstLoaded) }
-                selection = rememberTrackSelection("songs:1", rows.value, loaded = loaded.value)
+            TrackFerryTheme(ThemePreset.Mist) {
+                CompositionLocalProvider(LocalHazeState provides null, LocalGlassBlurEnabled provides false, LocalTabActive provides true) {
+                    val rows = remember { mutableStateOf(firstRows) }
+                    selection = rememberTrackSelection("songs:1", rows.value)
+                    BatchActionBar(selection)
+                }
             }
         }
         rule.runOnIdle {
@@ -147,18 +148,40 @@ class TrackSelectionUiTest {
         }
         rule.waitForIdle()
         firstRows = emptyList()
-        firstLoaded = false // 重建时列表还没加载完
         restore.emulateSavedInstanceStateRestore()
         rule.runOnIdle {
             assertTrue(selection.active)
             assertEquals(2, selection.count)
         }
-        rule.runOnIdle {
-            loaded.value = true // 加载完了，确实一首歌都没有
-        }
+        rule.onNodeWithText("加入歌单").performClick()
         rule.waitForIdle()
         rule.runOnIdle {
             assertFalse(selection.active)
+            assertEquals(0, selection.count)
+        }
+    }
+
+    @Test fun filteringToNoMatchesKeepsSelectionActive() {
+        val track = SandboxRepository().library.value.tracks.first().copy(id = "1", sourceKey = "library")
+        val all = listOf(track, track.copy(id = "2"))
+        lateinit var rows: MutableState<List<Track>>
+        lateinit var selection: TrackSelection
+        rule.setContent {
+            CompositionLocalProvider(LocalTabActive provides true) {
+                rows = remember { mutableStateOf(all) }
+                selection = rememberTrackSelection("artist:1", rows.value)
+            }
+        }
+        rule.runOnIdle {
+            selection.enter(all)
+            selection.toggleAll()
+            assertEquals(2, selection.count)
+        }
+        rule.waitForIdle()
+        rule.runOnIdle { rows.value = emptyList() }
+        rule.waitForIdle()
+        rule.runOnIdle {
+            assertTrue("筛选没有结果仍留在多选", selection.active)
             assertEquals(0, selection.count)
         }
     }

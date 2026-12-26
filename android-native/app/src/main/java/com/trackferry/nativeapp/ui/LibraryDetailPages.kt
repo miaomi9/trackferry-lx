@@ -2947,7 +2947,7 @@ internal fun AlbumDetailScreen(
     WaterBackdrop(WaterPicture.Cover(albumCoverUrl.orEmpty(), album.artwork))
     val tabletAlbum = isTabletWidth()
 
-    val selection = rememberTrackSelection("album:" + album.id, orderedTracks, loaded = true)
+    val selection = rememberTrackSelection("album:" + album.id, orderedTracks)
 
     @Composable
     fun AlbumMetaBlock(modifier: Modifier = Modifier) {
@@ -3209,7 +3209,7 @@ internal fun ArtistDetailScreen(
         }
     }
 
-    val selection = rememberTrackSelection("artist:" + artist.id, filteredTracks, loaded = true)
+    val selection = rememberTrackSelection("artist:" + artist.id, filteredTracks)
     LazyColumn(
         flingBehavior = rememberIosFlingBehavior(),
         contentPadding = PaddingValues(

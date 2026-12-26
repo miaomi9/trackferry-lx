@@ -907,7 +907,8 @@
   transform: scale(.98);
 }
 
-.folder-play-secondary .play > .btn {
+.folder-play-secondary .play > .btn,
+.folder-hero-actions > .btn {
   min-height: 38px;
   padding: 0 15px;
   border-radius: 19px;
@@ -917,7 +918,12 @@
   font-weight: 520;
 }
 
-.folder-play-secondary .play > .btn:hover {
+.folder-hero-actions > .btn {
+  box-shadow: none;
+}
+
+.folder-play-secondary .play > .btn:hover,
+.folder-hero-actions > .btn:hover:not(:disabled) {
   background: rgb(var(--ink-rgb) / .14);
 }
 

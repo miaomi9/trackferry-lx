@@ -129,14 +129,14 @@ export function Tracks({ tracks, from, devices, numbered = false, showAlbum = fa
       {tracks.map((t, i) => {
         const what = 'collection' in from ? { ...from, start: t.id, song: trackHere(t) } : { ...from, start: t.id };
         const picked = selecting && selection.selected.has(t.id);
-        const cls = [on.has(t.id) ? 'on-now' : '', picked ? 'is-selected' : ''].filter(Boolean).join(' ') || undefined;
         return (
           <li
             key={t.id}
-            className={cls}
+            className={on.has(t.id) ? 'on-now' : undefined}
             aria-current={on.has(t.id) || undefined}
             role={selecting ? 'checkbox' : undefined}
             aria-checked={selecting ? picked : undefined}
+            aria-label={selecting ? [t.title, t.artist].filter(Boolean).join('，') : undefined}
             tabIndex={selecting ? 0 : undefined}
             onClick={selecting ? (e) => { e.preventDefault(); selection.onToggle(t.id); } : undefined}
             onKeyDown={selecting ? (e) => {
@@ -147,21 +147,13 @@ export function Tracks({ tracks, from, devices, numbered = false, showAlbum = fa
             } : undefined}
           >
             <span className="track-lead">
-              {selecting ? (
-                <span className={`track-check ${picked ? 'on' : ''}`} aria-hidden="true">
-                  {picked && <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m3.2 8.2 3.2 3.2L13 4.8" /></svg>}
-                </span>
-              ) : (
-                <>
-                  {numbered ? <span className="num track-no">{i + 1}</span> : <Cover cover={t.cover} title={t.title} artist={t.artist} />}
-                  <Play what={what} title={t.title} devices={devices} />
-                </>
-              )}
+              {numbered ? <span className="num track-no">{i + 1}</span> : <Cover cover={t.cover} title={t.title} artist={t.artist} />}
+              <Play what={what} title={t.title} devices={devices} />
             </span>
-            <span className="track-name">
+            <span className="track-name" inert={selecting}>
               <b>{on.get(t.id) && <em className="eq" aria-hidden="true"><u /><u /><u /></em>}{t.title}</b>
               <small>
-                {!selecting && <MVTag song={t} />}
+                <MVTag song={t} />
                 <Singers name={t.artist} besides={by} to={(a) => `#/library/artist/${encodeURIComponent(a)}`} go={(a) => { if (!selecting) navigate({ page: 'library', kind: 'artist', id: a }); }} />
                 {showAlbum && t.album && (t.album_id ? <a href={`#/library/album/${t.album_id}`} onClick={(e) => { e.preventDefault(); if (!selecting) navigate({ page: 'library', kind: 'album', id: t.album_id }); }}>{t.album}</a> : <span>{t.album}</span>)}
               </small>
@@ -169,6 +161,7 @@ export function Tracks({ tracks, from, devices, numbered = false, showAlbum = fa
             <span className="track-tech num">{t.format.toUpperCase()}{t.bits > 16 && t.format !== 'mp3' ? ` ${t.bits}bit` : ''}{t.sample_rate > 48000 ? ` ${t.sample_rate / 1000}k` : ''}</span>
             <Heart trackID={t.id} title={t.title} on={!!t.favorite} />
             <span className="num track-len">{length(t.duration_ms)}</span>
+            {selecting && <span className="track-check" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m3.2 8.2 3.2 3.2L13 4.8" /></svg></span>}
             <TrackMenu track={t} from={what} devices={devices} navigate={navigate} />
           </li>
         );
@@ -890,14 +883,16 @@ function Catalog({ kind, place, devices, navigate }: { kind: CatalogKind; place:
           {(['artists', 'albums', 'tracks'] as const).map((item) =>
             <CatalogLink key={item} to={{ page: 'library', kind: item }} current={kind === item} navigate={turn}>{catalogNames[item]}</CatalogLink>)}
         </nav>
-        {kind === 'tracks' && <BatchSelectButton batch={batch} />}
-        <button ref={sortButton} type="button" className="catalog-sort" aria-haspopup="dialog" aria-expanded={sortOpen}
-          aria-label={`${title}排序，当前${catalogSortLabels[sort]}`} onClick={() => setSortOpen(true)}>
-          <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M3 5h9M3 9h6M3 13h4M15 5v10m-3-3 3 3 3-3" />
-          </svg>
-          {catalogSortLabels[sort]}
-        </button>
+        <div className="catalog-tools">
+          {kind === 'tracks' && <BatchSelectButton batch={batch} />}
+          <button ref={sortButton} type="button" className="catalog-sort" aria-haspopup="dialog" aria-expanded={sortOpen}
+            aria-label={`${title}排序，当前${catalogSortLabels[sort]}`} onClick={() => setSortOpen(true)}>
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 5h9M3 9h6M3 13h4M15 5v10m-3-3 3 3 3-3" />
+            </svg>
+            {catalogSortLabels[sort]}
+          </button>
+        </div>
       </div>
       {sortOpen && <Sheet title={`${title}排序`} className="catalog-sort-sheet" onClose={closeSort}>
         <ul className="catalog-sort-options">

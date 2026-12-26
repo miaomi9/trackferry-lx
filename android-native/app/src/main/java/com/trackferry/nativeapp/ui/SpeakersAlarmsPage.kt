@@ -1191,7 +1191,7 @@ fun SpeakersAlarmsPage(onBack: () -> Unit, onLinkAccount: () -> Unit = {}, onOpe
                 }
             }
         }
-    if (grantsOpen && currentMe.canSettings && app != null) FamilyManager(app) { grantsOpen = false }
+    if (grantsOpen && currentMe.canSettings && app != null) FamilyManager(app, grantsOnly = true) { grantsOpen = false }
         // 1:1 音箱设置抽屉（Speaker.tsx:200-218）
         val activeSpeaker = speakers.firstOrNull { it.id == editingSpeakerId }
         if (activeSpeaker != null) {

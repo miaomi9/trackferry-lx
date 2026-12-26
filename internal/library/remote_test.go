@@ -113,25 +113,6 @@ func TestUnchangedSyncWritesNothingAndCutShortSyncHeals(t *testing.T) {
 	}
 }
 
-func TestPartialSyncAlreadyLoaded(t *testing.T) {
-	t.Parallel()
-	l, _ := newLib(t, nil)
-	f := &fakeRemote{linked: true, songs: makeSongs(1), total: 1}
-	l.Servers = []Server{Feiniu{f}}
-	scan(t, l, 1)
-	loads := 0
-	l.SetLoadHook(func(context.Context) { loads++ })
-	f.songs, f.total = makeSongs(2), 3
-	if err := l.Scan(t.Context()); err == nil || loads != 1 || l.Size() != 2 {
-		t.Fatalf("partial scan: %v, loads %d, size %d", err, loads, l.Size())
-	}
-	f.total = 2
-	scan(t, l, 2)
-	if loads != 1 {
-		t.Fatalf("unchanged retry rebuilt the partial index: %d loads", loads)
-	}
-}
-
 // A 飞牛 song left out says why; one without a title comes in under its file's name.
 func TestRemoteSaysWhyASongIsLeftOut(t *testing.T) {
 	t.Parallel()
@@ -659,6 +640,29 @@ func TestFixedPagesDisplacedSongs(t *testing.T) {
 			if _, ok := l.ByPath(prefix + "g202"); ok {
 				t.Fatal("deleted song still present")
 			}
+		})
+	}
+}
+
+func TestRestartResetsMissing(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"between scans", "during scan"} {
+		t.Run(when, func(t *testing.T) {
+			l, _ := newLib(t, nil)
+			f := &pagedFeiniuRemote{songs: makeSongs(1)}
+			l.Servers = []Server{Feiniu{f}}
+			scan(t, l, 1)
+			f.songs = nil
+			if when == "during scan" {
+				f.beforePage = func(bool, int, int) error { l.Restart(); return nil }
+			}
+			scan(t, l, 1)
+			f.beforePage = nil
+			if when == "between scans" {
+				l.Restart()
+			}
+			scan(t, l, 1) // first empty result under the new account
+			scan(t, l, 0)
 		})
 	}
 }

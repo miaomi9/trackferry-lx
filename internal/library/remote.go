@@ -208,13 +208,13 @@ func skippedKey(s Row) string {
 
 // sync mirrors a server's index. Nothing is removed unless every page was read. Songs of the
 // other servers stay in the database, hidden, so switching back needs no full read.
-func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) error {
+func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, pending missingByServer) error {
 	l.mu.Lock()
 	rep.Source = srv.Kind()
 	l.mu.Unlock()
 	prefix := srv.Prefix()
-	previous := l.missing[prefix]
-	delete(l.missing, prefix) // an interrupted scan breaks the sequence
+	previous := pending[prefix]
+	delete(pending, prefix) // an interrupted scan breaks the sequence
 	known, err := l.st.ServerTracks(ctx, prefix)
 	if err != nil {
 		return err
@@ -240,10 +240,8 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 		l.mu.RLock()
 		added := rep.Added
 		l.mu.RUnlock()
-		if added > 0 && ctx.Err() == nil && l.Load(ctx) == nil {
-			l.mu.Lock()
-			rep.partialLoaded = true
-			l.mu.Unlock()
+		if added > 0 && ctx.Err() == nil {
+			_ = l.Load(ctx)
 		}
 		return syncErr
 	}
@@ -509,7 +507,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 		n += int64(len(part))
 	}
 	gone = nil
-	l.missing[prefix] = missing
+	pending[prefix] = missing
 	l.mu.Lock()
 	rep.Removed = n
 	same := rep.Added == 0 && n == 0

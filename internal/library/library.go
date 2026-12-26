@@ -70,8 +70,7 @@ type Report struct {
 	Roots       []RootReport        `json:"roots"`
 	// Parts are the servers read, one report each, when the library has more than one
 	// source; the counts above add them up.
-	Parts         []*Report `json:"parts,omitempty"`
-	partialLoaded bool      // a failed server scan already loaded its committed changes
+	Parts []*Report `json:"parts,omitempty"`
 }
 
 // clone copies a report being written, to read it outside the lock.
@@ -105,6 +104,9 @@ const EmptyGrace = 24 * time.Hour
 
 const settingEmptySince = "library.empty_since"
 
+// Server prefix → IDs missing from one uncertain scan.
+type missingByServer map[string]map[int64]bool
+
 // Library is safe for concurrent use.
 type Library struct {
 	dir    string
@@ -119,7 +121,7 @@ type Library struct {
 
 	mu                    sync.RWMutex
 	scanMu                sync.Mutex
-	missing               map[string]map[int64]bool // scanMu: server prefix → IDs missing from one uncertain scan
+	missing               missingByServer // mu guards replacement, scanMu guards the contents
 	loadMu                sync.Mutex
 	idx                   *index
 	formatPrefs           FormatPrefs
@@ -163,7 +165,7 @@ type Library struct {
 // New returns a Library over dir. Call Run to load the index and keep it fresh.
 func New(dir string, st *store.Store, log *slog.Logger) *Library {
 	return &Library{dir: dir, st: st, log: log, idx: newIndex(nil), trigger: make(chan struct{}, 1), retimed: make(chan struct{}, 1),
-		missing: make(map[string]map[int64]bool), mvs: mvState{wake: make(chan struct{}, 1)}}
+		missing: make(missingByServer), mvs: mvState{wake: make(chan struct{}, 1)}}
 }
 
 // Dir 返回当前生效的音乐文件夹路径。
@@ -620,7 +622,8 @@ func (l *Library) Rescan() bool {
 func (l *Library) Restart() {
 	l.mu.Lock()
 	cancel := l.cancel
-	l.loaded = false // the next scan reads the index again under the new switches
+	l.loaded = false                  // the next scan reads the index again under the new switches
+	l.missing = make(missingByServer) // a running scan can only update its old map
 	l.mvs.scope.Add(1)
 	l.mu.Unlock()
 	if cancel != nil {
@@ -695,7 +698,7 @@ func (l *Library) scan(ctx context.Context) (err error) {
 		return err
 	}
 	l.mu.RLock()
-	loaded := l.loaded
+	loaded, missing := l.loaded, l.missing
 	l.mu.RUnlock()
 	if !loaded { // a scan cut short wrote what is not in memory yet
 		if err := l.Load(ctx); err != nil {
@@ -713,9 +716,7 @@ func (l *Library) scan(ctx context.Context) (err error) {
 		rep.FinishedMS = time.Now().UnixMilli()
 		if err != nil {
 			state, rep.Error = "failed", err.Error()
-			if !rep.partialLoaded {
-				l.loaded = false
-			}
+			l.loaded = false
 		}
 		raw, _ := json.Marshal(rep)
 		l.running, l.cur, l.last = false, nil, rep
@@ -729,7 +730,7 @@ func (l *Library) scan(ctx context.Context) (err error) {
 	src := l.Sources(ctx)
 	for _, srv := range l.Servers {
 		if !srv.Linked() { // logged out: its tracks go; only switched off, they stay hidden
-			delete(l.missing, srv.Prefix())
+			delete(missing, srv.Prefix())
 			if err := l.st.DropServer(ctx, srv.Prefix()); err != nil {
 				return err
 			}
@@ -766,7 +767,7 @@ func (l *Library) scan(ctx context.Context) (err error) {
 			rep.Parts = append(rep.Parts, part)
 			l.mu.Unlock()
 		}
-		err := l.sync(ctx, id, part, srv)
+		err := l.sync(ctx, id, part, srv, missing)
 		l.mu.Lock()
 		part.FinishedMS = time.Now().UnixMilli()
 		if part != rep {
@@ -800,9 +801,6 @@ func (l *Library) scan(ctx context.Context) (err error) {
 	}
 	if !src.Folder {
 		if failed != nil && len(rep.Parts) > 0 && every(rep.Parts, func(p *Report) bool { return p.Error != "" }) {
-			l.mu.Lock()
-			rep.partialLoaded = rep.Parts[len(rep.Parts)-1].partialLoaded
-			l.mu.Unlock()
 			return failed
 		}
 		return nil // each sync loaded what changed; a switch loaded at the start (see Restart)

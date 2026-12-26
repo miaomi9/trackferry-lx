@@ -51,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.Alignment
@@ -1641,6 +1642,27 @@ internal enum class CatalogKind(val title: String, val unit: String) {
 }
 
 private const val CATALOG_PAGE = 50
+private const val GRID_PAGE = 24
+
+internal data class CatalogGrid(
+    val page: Int, val pages: Int, val total: Int,
+    val artists: List<Artist> = emptyList(), val albums: List<Album> = emptyList(),
+)
+
+internal fun catalogGrid(root: JSONObject, artists: Boolean, base: String): CatalogGrid {
+    val items = root.getJSONArray("items")
+    val total = root.getInt("total")
+    val page = root.getInt("page")
+    val pages = root.getInt("pages")
+    check(page in 1..pages && (total == 0 || items.length() > 0)) { "目录读取不完整" }
+    return if (artists) CatalogGrid(page, pages, total,
+        artists = ClientApiService.parseShelfArtists(JSONObject().put("artists", items), base))
+    else CatalogGrid(page, pages, total, albums = List(items.length()) { i ->
+        val row = items.getJSONObject(i)
+        ClientApiService.parseMirrorAlbum(row.put("title", row.getString("name"))
+            .put("cover_url", row.optString("cover")).put("track_count", row.optInt("tracks")), base)
+    })
+}
 
 /**
  * 1:1 移植 `web/src/pages/Library.tsx:569-670` + `library-catalog.css` 的 `Catalog`（全部专辑 / 全部歌手统一目录页）：
@@ -1660,7 +1682,7 @@ internal fun LibraryCatalogScreen(
     onSwitchKind: (CatalogKind) -> Unit,
     onBack: () -> Unit,
     onOpenAlbum: (String) -> Unit,
-    onOpenArtist: (String) -> Unit,
+    onOpenArtist: (Artist) -> Unit,
     repository: NetworkRepository? = null,
     catalogRevision: Long = 0,
     total: Int? = null,
@@ -1686,8 +1708,8 @@ internal fun LibraryCatalogScreen(
         val online = songsOnline(app, live)
         LaunchedEffect(songs, songs.request, catalogRevision, library.trackCount, online) { songs.load(app, repository, library, online) }
     }
-    var albumSort by remember { mutableStateOf(CatalogSort.Added) }
-    var artistSort by remember { mutableStateOf(CatalogSort.Tracks) }
+    var albumSort by rememberSaveable { mutableStateOf(CatalogSort.Added) }
+    var artistSort by rememberSaveable { mutableStateOf(CatalogSort.Tracks) }
     var sortSheetOpen by remember { mutableStateOf(false) }
 
     val activeSort = when (kind) {
@@ -1700,37 +1722,55 @@ internal fun LibraryCatalogScreen(
         CatalogSort.Tracks -> "count"
         CatalogSort.Name -> "name"
     }
-    var pagedAlbums by remember(repository, kind, activeSort, catalogRevision) { mutableStateOf<List<Album>?>(null) }
-    var pagedArtists by remember(repository, kind, activeSort, catalogRevision) { mutableStateOf<List<Artist>?>(null) }
-    var next by remember(repository, kind, activeSort, catalogRevision) { mutableStateOf<JSONObject?>(null) }
-
-    suspend fun readPage(after: JSONObject?) {
-        if (isTracks) return
-        val source = repository ?: return
-        if (isArtists) {
-            val result = withContext(Dispatchers.IO) {
-                source.artistPage(after, order = order)?.let { first ->
-                    if (first.reset) source.artistPage(null, order = order)?.let { it to true }
-                    else first to false
+    var requested by rememberSaveable(kind, activeSort) { mutableStateOf(1) }
+    var retry by remember { mutableStateOf(0) }
+    val session = LocalListSession.current
+    val online = songsOnline(app, live) && session != null
+    val cursors = remember(repository, kind, activeSort, catalogRevision) { hashMapOf<Int, JSONObject>() }
+    var grid by remember(kind, activeSort, requested, retry, catalogRevision, online, session) { mutableStateOf<CatalogGrid?>(null) }
+    var error by remember(kind, activeSort, requested, retry, catalogRevision, online, session) { mutableStateOf<String?>(null) }
+    if (!isTracks) LaunchedEffect(kind, activeSort, requested, retry, catalogRevision, online, session, repository) {
+        val target = requested
+        val next = HashMap(cursors)
+        playbackResult {
+            withContext(Dispatchers.IO) {
+                if (online) {
+                    val path = if (isArtists) "artists" else "albums"
+                    val sort = activeSort.name.lowercase()
+                    val root = checkNotNull(session).request("GET", "/api/library/$path?page=$target&sort=$sort")
+                    return@withContext catalogGrid(root, isArtists, app?.activeBaseUrl().orEmpty())
                 }
-            } ?: return
-            val (page, reset) = result
-            pagedArtists = if (after == null || reset) page.rows else (pagedArtists.orEmpty() + page.rows).distinctBy { it.id }
-            next = page.next
-        } else {
-            val result = withContext(Dispatchers.IO) {
-                source.albumPage(after, order = order)?.let { first ->
-                    if (first.reset) source.albumPage(null, order = order)?.let { it to true }
-                    else first to false
+                val count = if (isArtists) library.artistCount ?: artists.size else library.albumCount ?: albums.size
+                val pages = maxOf(1, (count + GRID_PAGE - 1) / GRID_PAGE)
+                val page = target.coerceIn(1, pages)
+                val start = (page - 1) * GRID_PAGE
+                if (count == 0) return@withContext CatalogGrid(1, 1, 0)
+                if (isArtists) {
+                    val rows = if (repository != null) walkMirror(GRID_PAGE, { after, size ->
+                        repository.artistPage(after, size, order)
+                    }, next, page, count) else (if (activeSort == CatalogSort.Name) artists.sortedBy { it.name }
+                        else artists.sortedByDescending { it.trackCount }).drop(start).take(GRID_PAGE)
+                    CatalogGrid(page, pages, count, artists = checkNotNull(rows) { "没取到歌手列表" })
+                } else {
+                    val rows = if (repository != null) walkMirror(GRID_PAGE, { after, size ->
+                        repository.albumPage(after, size, order)
+                    }, next, page, count) else when (activeSort) {
+                        CatalogSort.Added -> albums.sortedByDescending { if (it.addedMs > 0L) it.addedMs else it.year.toLong() }
+                        CatalogSort.Tracks -> albums.sortedByDescending { maxOf(it.songCount, it.trackIds.size) }
+                        CatalogSort.Name -> albums.sortedBy { it.title }
+                    }.drop(start).take(GRID_PAGE)
+                    CatalogGrid(page, pages, count, albums = checkNotNull(rows) { "没取到专辑列表" })
                 }
-            } ?: return
-            val (page, reset) = result
-            pagedAlbums = if (after == null || reset) page.rows else (pagedAlbums.orEmpty() + page.rows).distinctBy { it.id }
-            next = page.next
+            }
+        }.onSuccess {
+            cursors.clear()
+            cursors.putAll(next)
+            grid = it
+        }.onFailure {
+            error = if ((it as? com.trackferry.nativeapp.network.AdminApiException)?.statusCode == 404) "当前服务端还不支持完整目录。更新服务端后可重试。"
+                else it.message ?: "没取到${kind.title}列表"
         }
     }
-
-    LaunchedEffect(repository, kind, activeSort, catalogRevision) { readPage(null) }
     val sortLabel: (CatalogSort) -> String = { s ->
         when (s) {
             CatalogSort.Added -> "最近收录"
@@ -1738,19 +1778,8 @@ internal fun LibraryCatalogScreen(
             CatalogSort.Name -> "名称顺序"
         }
     }
-    val sortedAlbums = pagedAlbums ?: remember(albums, albumSort) {
-        when (albumSort) {
-            CatalogSort.Added -> albums.sortedByDescending { if (it.addedMs > 0L) it.addedMs else it.year.toLong() }
-            CatalogSort.Tracks -> albums.sortedByDescending { maxOf(it.songCount, it.trackIds.size) }
-            CatalogSort.Name -> albums.sortedBy { it.title }
-        }
-    }
-    val sortedArtists = pagedArtists ?: remember(artists, artistSort) {
-        when (artistSort) {
-            CatalogSort.Tracks, CatalogSort.Added -> artists.sortedByDescending { it.trackCount }
-            CatalogSort.Name -> artists.sortedBy { it.name }
-        }
-    }
+    val sortedAlbums = grid?.albums.orEmpty()
+    val sortedArtists = grid?.artists.orEmpty()
     val title = kind.title
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
     // 420 以下专辑两列、歌手三列，同网页
@@ -1760,7 +1789,7 @@ internal fun LibraryCatalogScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
-            state = listState,
+            state = if (if (isTracks) songs.loaded else grid != null) listState else rememberLazyListState(),
             flingBehavior = rememberIosFlingBehavior(),
             contentPadding = PaddingValues(
                 start = DesignTokens.Layout.gutterDp,
@@ -1798,11 +1827,10 @@ internal fun LibraryCatalogScreen(
                         fontWeight = FontWeight(520),
                     )
                     val count = when (kind) {
-                        CatalogKind.Artists -> total ?: sortedArtists.size
-                        CatalogKind.Albums -> total ?: sortedAlbums.size
+                        CatalogKind.Artists, CatalogKind.Albums -> grid?.total
                         CatalogKind.Tracks -> if (songs.loaded) songs.total else total ?: library.trackCount ?: library.tracks.size
                     }
-                    Text(
+                    if (count != null) Text(
                         text = "${grouped(count)} ${kind.unit}",
                         color = palette.ink2,
                         fontSize = DesignTokens.TypeSize.folderNote,
@@ -1893,6 +1921,14 @@ internal fun LibraryCatalogScreen(
                     selection.exit()
                     songs.go(page)
                 }
+            } else if (grid == null) {
+                item(key = "cat_state") {
+                    val message = error
+                    if (message == null) LoadingState("正在加载$title…") else Column {
+                        Text(message, color = palette.bad, fontSize = DesignTokens.TypeSize.body)
+                        PwaButton(text = "重试", onClick = { retry++ })
+                    }
+                }
             } else if (isArtists) {
                 if (sortedArtists.isEmpty()) {
                     item(key = "cat_art_empty") {
@@ -1914,7 +1950,7 @@ internal fun LibraryCatalogScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
-                                        .clickable { onOpenArtist(artist.id) },
+                                        .clickable { onOpenArtist(artist) },
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
                                     CoverArtwork(
@@ -2008,9 +2044,12 @@ internal fun LibraryCatalogScreen(
                     }
                 }
             }
-            next?.let { cursor ->
-                item(key = "catalog_next_page") {
-                    LaunchedEffect(cursor) { readPage(cursor) }
+            grid?.takeIf { it.pages > 1 }?.let { data ->
+                item(key = "catalog_pager") {
+                    AllSongsPager(data.page, data.pages) {
+                        listState.requestScrollToItem(0)
+                        requested = it
+                    }
                 }
             }
         }
@@ -2047,6 +2086,7 @@ internal fun LibraryCatalogScreen(
                                     .fillMaxWidth()
                                     .heightIn(min = DesignTokens.Layout.trackCoverSizeDp)
                                     .clickable(enabled = enabled) {
+                                        if (!selected) listState.requestScrollToItem(0)
                                         when (kind) {
                                             CatalogKind.Artists -> artistSort = opt
                                             CatalogKind.Albums -> albumSort = opt

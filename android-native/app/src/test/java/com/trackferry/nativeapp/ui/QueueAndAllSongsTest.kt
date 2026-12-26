@@ -20,6 +20,20 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class QueueAndAllSongsTest {
+    @Test fun gridJumpUsesServerPageAndMirrorDiscardsStaleCursor() = runBlocking {
+        val grid = catalogGrid(JSONObject("""{"page":3,"pages":3,"total":49,"items":[{"name":"Singer","tracks":42}]}"""), true, "")
+        assertEquals(3, grid.page)
+        assertEquals(42, grid.artists.single().trackCount)
+        val cursors = hashMapOf(2 to JSONObject().put("offset", -1))
+        val last = walkMirror(24, { cursor, limit ->
+            val start = cursor?.getInt("offset") ?: 0
+            NetworkRepository.CatalogPage((start until minOf(49, start + limit)).toList(),
+                JSONObject().put("offset", start + limit), start < 0)
+        }, cursors, 3, 49)
+        assertEquals(listOf(48), last)
+        assertEquals(24, cursors.getValue(2).getInt("offset"))
+    }
+
 
     @Test
     fun loopAtLastOrSecondLastHidesReorderEntry() {

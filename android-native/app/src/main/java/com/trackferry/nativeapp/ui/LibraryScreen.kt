@@ -528,7 +528,7 @@ fun LibraryScreen(
                     },
                     onBack = { route = LibraryRoute.Root },
                     onOpenAlbum = { route = LibraryRoute.AlbumDetail(it) },
-                    onOpenArtist = { route = LibraryRoute.ArtistDetail(it) },
+                    onOpenArtist = { route = LibraryRoute.ArtistDetail(it.id, it) },
                     repository = mirrorRepository,
                     catalogRevision = library.catalogRevision,
                     // 歌手数和曲库页同一口径，见 LibraryCounts
@@ -1280,6 +1280,26 @@ internal fun songsOnline(app: TrackFerryApp?, live: Boolean): Boolean =
     live && app != null && app.routeStatus.collectAsState().value.kind != com.trackferry.nativeapp.model.RouteKind.Offline
 
 private const val LOCAL_NAME_LIMIT = 5000
+internal suspend fun <T> walkMirror(pageSize: Int, fetch: (JSONObject?, Int) -> NetworkRepository.CatalogPage<T>?, cursors: MutableMap<Int, JSONObject>, goal: Int, count: Int): List<T>? {
+    var retriedReset = false
+    var at = cursors.keys.filter { it <= goal }.maxOrNull() ?: 1
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        val got = fetch(cursors[at], pageSize) ?: return null
+        if (got.reset) {
+            if (retriedReset || at == 1) return null
+            cursors.clear()
+            at = 1
+            retriedReset = true
+            continue
+        }
+        if (got.rows.size != minOf(pageSize, count - (at - 1) * pageSize)) return null
+        if (at == goal) return got.rows
+        at++
+        cursors[at] = got.next ?: return null
+    }
+}
+
 private typealias TrackPageReader = (JSONObject?, Int) -> NetworkRepository.CatalogPage<Track>?
 
 /**
@@ -1362,7 +1382,7 @@ internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
                 sortKey == "name" -> readByName(fetchMirrorPage, count, goal)
                 else -> {
                     cursors = HashMap(cursors)
-                    walkMirror(fetchMirrorPage, cursors, goal, count)
+                    walkMirror(pageSize, fetchMirrorPage, cursors, goal, count)
                 }
             }
         }
@@ -1409,26 +1429,6 @@ internal class AllSongsState(private val pageSize: Int = PAGE_SIZE) {
         }
         if (tracks.size != count) return null
         return slice(tracks, goal, true)
-    }
-
-    private suspend fun walkMirror(fetch: TrackPageReader, cursors: MutableMap<Int, JSONObject>, goal: Int, count: Int): List<Track>? {
-        var retriedReset = false
-        var at = cursors.keys.filter { it <= goal }.maxOrNull() ?: 1
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val got = fetch(cursors[at], pageSize) ?: return null
-            if (got.reset) {
-                if (retriedReset || at == 1) return null
-                cursors.clear()
-                at = 1
-                retriedReset = true
-                continue
-            }
-            if (got.rows.size != minOf(pageSize, count - (at - 1) * pageSize)) return null
-            if (at == goal) return got.rows
-            at++
-            cursors[at] = got.next ?: return null
-        }
     }
 
     private fun show(rows: List<Track>, at: Int, pageCount: Int, count: Int) {
@@ -1592,15 +1592,15 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.allSongsRows(
         }
     }
     item(key = "all_songs_pager") {
-        if (state.pages > 1) AllSongsPager(state, onTurnPage)
+        if (state.pages > 1) AllSongsPager(state.page, state.pages, onTurnPage)
     }
 }
 
 @Composable
-private fun AllSongsPager(state: AllSongsState, onTurnPage: (Int) -> Unit) {
+internal fun AllSongsPager(page: Int, pages: Int, onTurnPage: (Int) -> Unit) {
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val palette = LocalPalette.current
-    var draft by remember(state.page) { mutableStateOf(state.page.toString()) }
+    var draft by remember(page) { mutableStateOf(page.toString()) }
     val well = palette.ink.copy(alpha = if (palette.isDark) 0.10f else 0.055f)
     @Composable
     fun PagerButton(label: String, enabled: Boolean, target: Int) {
@@ -1612,18 +1612,18 @@ private fun AllSongsPager(state: AllSongsState, onTurnPage: (Int) -> Unit) {
             modifier = Modifier
                 .clip(RoundedCornerShape(DesignTokens.Layout.spaceLgDp))
                 .background(well)
-                .clickable(enabled = enabled) { onTurnPage(target) }
-                .padding(horizontal = DesignTokens.Layout.space2xlDp, vertical = DesignTokens.Layout.spaceMdDp),
+                .clickable(enabled = enabled) { keyboard?.hide(); onTurnPage(target) }
+                .padding(horizontal = DesignTokens.Layout.spaceMdDp, vertical = DesignTokens.Layout.spaceMdDp),
         )
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.space3xlDp),
+            .padding(vertical = DesignTokens.Layout.space3xlDp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceLgDp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp, Alignment.CenterHorizontally),
     ) {
-        PagerButton("上一页", state.page > 1, state.page - 1)
+        PagerButton("上一页", page > 1, page - 1)
         // 页码框：输入页码后按键盘上的「前往」跳页
         BasicTextField(
             value = draft,
@@ -1638,17 +1638,19 @@ private fun AllSongsPager(state: AllSongsState, onTurnPage: (Int) -> Unit) {
             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = {
                 keyboard?.hide()
                 val target = draft.toIntOrNull()
-                if (target != null && target in 1..state.pages && target != state.page) onTurnPage(target)
-                else draft = state.page.toString()
+                if (target != null && target in 1..pages && target != page) onTurnPage(target)
+                else draft = page.toString()
             }),
             modifier = Modifier
-                .width(DesignTokens.Layout.nowBarHeightDp)
+                .weight(1f, fill = false).width(DesignTokens.Layout.nowBarHeightDp)
+                .semantics { contentDescription = "跳转到页码" }
                 .clip(RoundedCornerShape(DesignTokens.Layout.spaceMdDp))
                 .background(well)
                 .padding(vertical = DesignTokens.Layout.spaceMdDp),
         )
-        Text(text = "/ ${state.pages}", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
-        PagerButton("下一页", state.page < state.pages, state.page + 1)
+        Text(text = "/ ${pages}", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+        PagerButton("跳转", draft.toIntOrNull()?.let { it in 1..pages && it != page } == true, draft.toIntOrNull() ?: page)
+        PagerButton("下一页", page < pages, page + 1)
     }
 }
 

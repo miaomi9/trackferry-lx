@@ -240,8 +240,10 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 		l.mu.RLock()
 		added := rep.Added
 		l.mu.RUnlock()
-		if added > 0 && ctx.Err() == nil {
-			_ = l.Load(ctx)
+		if added > 0 && ctx.Err() == nil && l.Load(ctx) == nil {
+			l.mu.Lock()
+			rep.partialLoaded = true
+			l.mu.Unlock()
 		}
 		return syncErr
 	}

@@ -113,6 +113,25 @@ func TestUnchangedSyncWritesNothingAndCutShortSyncHeals(t *testing.T) {
 	}
 }
 
+func TestPartialSyncAlreadyLoaded(t *testing.T) {
+	t.Parallel()
+	l, _ := newLib(t, nil)
+	f := &fakeRemote{linked: true, songs: makeSongs(1), total: 1}
+	l.Servers = []Server{Feiniu{f}}
+	scan(t, l, 1)
+	loads := 0
+	l.SetLoadHook(func(context.Context) { loads++ })
+	f.songs, f.total = makeSongs(2), 3
+	if err := l.Scan(t.Context()); err == nil || loads != 1 || l.Size() != 2 {
+		t.Fatalf("partial scan: %v, loads %d, size %d", err, loads, l.Size())
+	}
+	f.total = 2
+	scan(t, l, 2)
+	if loads != 1 {
+		t.Fatalf("unchanged retry rebuilt the partial index: %d loads", loads)
+	}
+}
+
 // A 飞牛 song left out says why; one without a title comes in under its file's name.
 func TestRemoteSaysWhyASongIsLeftOut(t *testing.T) {
 	t.Parallel()

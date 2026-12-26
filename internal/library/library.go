@@ -70,7 +70,8 @@ type Report struct {
 	Roots       []RootReport        `json:"roots"`
 	// Parts are the servers read, one report each, when the library has more than one
 	// source; the counts above add them up.
-	Parts []*Report `json:"parts,omitempty"`
+	Parts         []*Report `json:"parts,omitempty"`
+	partialLoaded bool      // a failed server scan already loaded its committed changes
 }
 
 // clone copies a report being written, to read it outside the lock.
@@ -712,7 +713,9 @@ func (l *Library) scan(ctx context.Context) (err error) {
 		rep.FinishedMS = time.Now().UnixMilli()
 		if err != nil {
 			state, rep.Error = "failed", err.Error()
-			l.loaded = false
+			if !rep.partialLoaded {
+				l.loaded = false
+			}
 		}
 		raw, _ := json.Marshal(rep)
 		l.running, l.cur, l.last = false, nil, rep
@@ -797,6 +800,9 @@ func (l *Library) scan(ctx context.Context) (err error) {
 	}
 	if !src.Folder {
 		if failed != nil && len(rep.Parts) > 0 && every(rep.Parts, func(p *Report) bool { return p.Error != "" }) {
+			l.mu.Lock()
+			rep.partialLoaded = rep.Parts[len(rep.Parts)-1].partialLoaded
+			l.mu.Unlock()
 			return failed
 		}
 		return nil // each sync loaded what changed; a switch loaded at the start (see Restart)

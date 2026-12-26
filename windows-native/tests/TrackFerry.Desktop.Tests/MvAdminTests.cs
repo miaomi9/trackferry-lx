@@ -188,6 +188,41 @@ public sealed class MvAdminTests : IDisposable
         Assert.Equal(1, Volatile.Read(ref modeChanged));
     }
 
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("[12]")]
+    public async Task SwitchingBackToAdminKeepsAssignMenuWhenRevisionIsUnchanged(string tracks)
+    {
+        var admin = true;
+        var unchanged = 0;
+        _route = req =>
+        {
+            const string tag = "\"r1\"";
+            if (req.RawUrl == "/api/client/v1/mv")
+            {
+                if (req.Headers["If-None-Match"] == tag)
+                {
+                    Interlocked.Increment(ref unchanged);
+                    return (304, "", tag);
+                }
+                return (200, $$"""{"rev":"r1","tracks":{{tracks}}}""", tag);
+            }
+            return admin ? (200, """{"items":[],"total":1}""", null) : (403, "{}", null);
+        };
+        using var api = new HttpTrackFerryApiClient(_url, "device-token");
+        var index = new MvIndex(tag => api.GetMvListAsync(tag, canAdmin: admin));
+        var song = Song("99");
+        await index.RefreshAsync();
+        Assert.True(index.WantsManageMenu(song, admin));
+        admin = false;
+        await index.RefreshAsync();
+        Assert.False(index.WantsManageMenu(song, admin));
+        admin = true;
+        await index.RefreshAsync();
+        Assert.True(index.WantsManageMenu(song, admin));
+        if (tracks != "[]") Assert.True(Volatile.Read(ref unchanged) > 0);
+    }
+
     [Fact]
     public async Task OldServerAdminSupportIsProbedAgainAfterFiveMinutes()
     {

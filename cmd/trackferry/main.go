@@ -1255,7 +1255,7 @@ func castTrack(ctx context.Context, t store.TrackRow, st *store.Store, streams *
 	var err error
 	// Lossless songs as MP3, for a TV that does not play them, when chosen (设置 → 音质).
 	// What cannot be converted (no ffmpeg, not 飞牛's, not lossless) goes as it is.
-	if v, _ := st.Setting(ctx, api.CastMP3Setting); v == "1" && t.Cue == nil {
+	if v, _ := st.Setting(ctx, api.CastMP3Setting); v == "1" && (t.Cue == nil || t.Cue.Local != nil) {
 		mctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		h, err = streams.SongMP3(mctx, t.Path, label, d)
 		cancel()

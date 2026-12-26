@@ -146,7 +146,7 @@ func (s *Server) hereAudio(w http.ResponseWriter, r *http.Request) {
 // smaller reports whether a song at kbps is a real saving over its original: always for a
 // lossless one, else when the original is clearly larger (or its rate is unknown).
 func (s *Server) smaller(t store.TrackRow, kbps int) bool {
-	if t.Cue != nil || !stream.Rate(kbps) {
+	if t.Cue != nil && t.Cue.Local == nil || !stream.Rate(kbps) {
 		return false
 	}
 	if lossless[t.Format] || stream.Lossless(filepath.Ext(t.Path)) {

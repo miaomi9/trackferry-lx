@@ -17,4 +17,13 @@ type Cue struct {
 	CacheID   string
 	Version   string
 	MissingMS int64
+	Local     *Local `json:"Local,omitempty"`
+}
+
+// Local describes only a sample interval. The frame index belongs to the album.
+type Local struct {
+	Path                       string
+	Size, Modified, Start, End int64
+	WAV                        *WAV
+	Sheet                      string
 }

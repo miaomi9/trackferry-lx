@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -216,7 +217,7 @@ func (l *Library) publishCues(ctx context.Context, b *cueBatch) error {
 // Look up the actual copy, including a secondary Feiniu copy. ByPath
 // deliberately returns the displayed twin, which may be a different file.
 func (l *Library) cueAt(rel string) (store.TrackRow, bool) {
-	if !strings.HasPrefix(rel, RemotePrefix) {
+	if !strings.HasPrefix(rel, RemotePrefix) && !virtual(rel) {
 		return store.TrackRow{}, false
 	}
 	x := l.index()
@@ -244,9 +245,17 @@ func (l *Library) IsCue(guid string) bool {
 func (l *Library) Media(rel string) *media.Representation {
 	t, ok := l.cueAt(rel)
 	if !ok {
+		if virtual(rel) {
+			return &media.Representation{Open: func(context.Context) (media.Reader, error) { return nil, os.ErrNotExist }}
+		}
 		return nil
 	}
 	m := &media.Representation{Format: t.Format, Size: t.Size, Duration: time.Duration(t.DurationMS) * time.Millisecond, Version: t.Cue.Version}
+	if t.Cue.Local != nil {
+		m.Local = true
+		m.Open = func(ctx context.Context) (media.Reader, error) { return l.openLocalCue(ctx, t) }
+		return m
+	}
 	if srv := l.ServerOf(rel); srv == nil || !srv.Ready() || l.CueCache == nil || l.CueCache.NeedsCheck(t.Cue) || l.CueCache.Scope() != t.Cue.Source.Scope {
 		m.Size = 0
 	}

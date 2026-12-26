@@ -1,6 +1,6 @@
 // Thin client for the TrackFerry management API. Every mutating request carries the
 // CSRF header the server requires for cookie sessions.
-import { learnSources } from './route';
+import { learnSources } from './route.ts';
 import { experienceVersion, notifyExperience, remoteEnabled, type Mode as ExperienceMode, type Experience } from './experience.ts';
 import { resolveURLList, resolveURLParts, type URLParts } from './publicurl-rules.ts';
 
@@ -652,7 +652,21 @@ export interface ScanReport {
 export function reportOf(r: ScanReport | null | undefined, source: LibraryKind | 'files'): ScanReport | null {
   if (!r) return null;
   if (r.source === source) return r;
-  if (source === 'files') return r.source === 'many' ? { ...r, parts: undefined, total: undefined, skipped: undefined, skipped_by: undefined, skipped_some: undefined } : null;
+  if (source === 'files') {
+    if (r.source !== 'many') return null;
+    // Server reports precede the folder scan. Keep only the folder's own reasons and examples.
+    const skipped_by = { ...r.skipped_by };
+    const skipped_some = { ...r.skipped_some };
+    for (const part of r.parts ?? []) {
+      for (const [why, count] of Object.entries(part.skipped_by ?? {})) {
+        const left = (skipped_by[why] ?? 0) - count;
+        if (left > 0) skipped_by[why] = left;
+        else delete skipped_by[why];
+        skipped_some[why] = (skipped_some[why] ?? []).slice(part.skipped_some?.[why]?.length ?? 0);
+      }
+    }
+    return { ...r, parts: undefined, total: undefined, skipped: Object.values(skipped_by).reduce((a, b) => a + b, 0), skipped_by, skipped_some };
+  }
   return r.parts?.find((p) => p.source === source) ?? null;
 }
 

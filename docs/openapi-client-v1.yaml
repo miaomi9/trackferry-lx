@@ -522,7 +522,7 @@ components:
           format: int64
         media_version:
           type: string
-          description: 音频内容版本，用于区分同一曲目替换前后的缓存。飞牛 CUE 分轨使用单曲内容摘要，与 ETag 去掉引号后的值相同。
+          description: 音频内容版本，用于区分同一曲目替换前后的缓存。本地 CUE 分轨按单曲区间和音频版本生成。飞牛 CUE 分轨使用单曲内容摘要，与 ETag 去掉引号后的值相同。
         cover:
           type: string
         favorite:

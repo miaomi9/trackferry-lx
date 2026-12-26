@@ -102,18 +102,24 @@ func (x *index) withFilePlaylists(rows []store.FolderPlaylistRow) {
 		idxs := make([]int, 0, len(r.Entries))
 		cover := ""
 		for _, ref := range r.Entries {
-			idx, ok := resolve(ref)
-			if !ok {
-				continue
+			indexes := x.cuePaths[ref]
+			if len(indexes) == 0 {
+				idx, ok := resolve(ref)
+				if !ok {
+					continue
+				}
+				indexes = []int{idx}
 			}
-			t := x.rows[idx]
-			if seen[t.ID] {
-				continue
-			}
-			seen[t.ID] = true
-			idxs = append(idxs, idx)
-			if cover == "" && t.Cover != "" {
-				cover = t.Cover
+			for _, idx := range indexes {
+				t := x.rows[idx]
+				if seen[t.ID] {
+					continue
+				}
+				seen[t.ID] = true
+				idxs = append(idxs, idx)
+				if cover == "" && t.Cover != "" {
+					cover = t.Cover
+				}
 			}
 		}
 		if len(idxs) == 0 {

@@ -26,6 +26,7 @@ type index struct {
 	byArtistHan          map[string][]int // 高信任中文简称索引（如 "邓紫棋" → G.E.M.邓紫棋），不影响歌手页分组
 	hanClash             map[string]bool  // 中文简称分属几位歌手（"小鱼" → DJ小鱼、MC小鱼）：只说简称时不替人挑
 	byArtistLatin        map[string][]int // 低信任拉丁简称索引（如 "gem"、"eric"），仅在受限场景兜底
+	cuePaths             map[string][]int
 	byPath               map[string]int
 	byID                 map[int64]int
 	hay                  []string // normalised title, artist and album, for Find

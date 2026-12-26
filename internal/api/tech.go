@@ -155,7 +155,7 @@ func (s *Server) tech(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) trackTech(t store.TrackRow) techView {
 	tt := online.Tech{Format: t.Format, SampleRate: t.SampleRate, Bits: t.Bits}
-	if t.Cue != nil {
+	if t.Cue != nil && t.Cue.Local == nil {
 		tt.Kbps = 320
 		v := viewOf(tt, true)
 		v.Cue, v.MissingTailMS = true, t.Cue.MissingMS
@@ -167,7 +167,7 @@ func (s *Server) trackTech(t store.TrackRow) techView {
 		v.From = strings.TrimSpace(viewOf(online.Tech{Format: src.Format, SampleRate: src.Rate, Bits: src.Bits}, true).Label + " 整轨")
 		return v
 	}
-	if t.GUID == "" && !strings.HasPrefix(t.Path, library.RemotePrefix) {
+	if t.GUID == "" && t.Cue == nil && !strings.HasPrefix(t.Path, library.RemotePrefix) {
 		// The folder's own file: read its frames for the real bit rate.
 		ext := strings.ToLower(filepath.Ext(t.Path))
 		if !filepath.IsLocal(filepath.FromSlash(t.Path)) {

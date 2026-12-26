@@ -401,7 +401,7 @@ func (s *Server) SongMP3(ctx context.Context, rel, label string, d time.Duration
 	if err := s.Ready(); err != nil {
 		return nil, err
 	}
-	if m := s.representation(rel); m != nil {
+	if m := s.representation(rel); m != nil && !m.Local {
 		return s.registerMedia(ctx, m, label)
 	}
 	out, err := s.mp3Of(ctx, rel)
@@ -422,7 +422,7 @@ func (s *Server) WarmMP3(rel string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), s.MP3.Limit)
 		defer cancel()
-		if m := s.representation(rel); m != nil {
+		if m := s.representation(rel); m != nil && !m.Local {
 			if f, err := m.Open(ctx); err == nil {
 				f.Close()
 			}
@@ -450,7 +450,7 @@ func (s *Server) SongHereAt(w http.ResponseWriter, r *http.Request, rel, label s
 	if !Rate(kbps) {
 		return fmt.Errorf("码率只能是 %v", Rates)
 	}
-	if m := s.representation(rel); m != nil {
+	if m := s.representation(rel); m != nil && !m.Local {
 		s.heard(w, r, mediaItem(m, label), rel)
 		return nil
 	}
@@ -473,10 +473,17 @@ func (s *Server) SongHereAt(w http.ResponseWriter, r *http.Request, rel, label s
 // HasAt reports whether a converted copy of a song at kbps (AAC when aac and AAC() allows) is
 // kept: what a browser that asked for that rate is playing.
 func (s *Server) HasAt(rel string, kbps int, aac bool) bool {
-	if s.MP3 == nil || !Rate(kbps) || s.representation(rel) != nil {
+	if s.MP3 == nil || !Rate(kbps) {
 		return false
 	}
 	aac = aac && s.AAC()
+	if m := s.representation(rel); m != nil {
+		if !m.Local {
+			return false
+		}
+		_, ok := s.MP3.Cached(variantAs(m.Version, kbps, aac))
+		return ok
+	}
 	if s.remote(rel) {
 		_, ok := s.MP3.Cached(variantAs(rel, kbps, aac))
 		return ok
@@ -620,6 +627,15 @@ func (s *Server) localKey(rel string) (string, error) {
 func (s *Server) mp3At(ctx context.Context, rel string, kbps int, any, aac bool) (string, error) {
 	if s.MP3 == nil {
 		return "", errors.New("没有 ffmpeg")
+	}
+	if m := s.representation(rel); m != nil {
+		if !m.Local {
+			return "", ErrNoConverter
+		}
+		return s.MP3.ConvertOpenAt(ctx, variantAs(m.Version, kbps, aac), func(ctx context.Context) (io.ReadCloser, error) {
+			r, _, err := mediaItem(m, "").mediaSource(ctx, 0, -1)
+			return r, err
+		}, kbps)
 	}
 	if s.remote(rel) {
 		open, ext := s.Remote(rel)

@@ -348,7 +348,7 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 	length := time.Duration(rt.DurationMS) * time.Millisecond
 	switch {
 	case rt.Match() != nil:
-		if rt.Match().Cue == nil && d.MP3 != nil && d.MP3(dev) {
+		if (rt.Match().Cue == nil || rt.Match().Cue.Local != nil) && d.MP3 != nil && d.MP3(dev) {
 			ctx, cancel := context.WithTimeout(context.Background(), mp3Wait)
 			start := time.Now()
 			h, err = d.Streams.SongMP3(ctx, rt.Path, rt.Label(), length)

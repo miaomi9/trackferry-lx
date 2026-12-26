@@ -227,3 +227,94 @@ func TestFeiniuCuePlayback(t *testing.T) {
 		t.Fatal("requested whole album", originals.Load())
 	}
 }
+
+func TestLocalCueDownload(t *testing.T) {
+	s, _, dir := setupClientTestServer(t)
+	s.Stream.Media = s.Library.Media
+	b := make([]byte, 44+32000)
+	copy(b, "RIFF")
+	le := binary.LittleEndian
+	le.PutUint32(b[4:], uint32(len(b)-8))
+	copy(b[8:], "WAVEfmt ")
+	le.PutUint32(b[16:], 16)
+	le.PutUint16(b[20:], 1)
+	le.PutUint16(b[22:], 1)
+	le.PutUint32(b[24:], 8000)
+	le.PutUint32(b[28:], 16000)
+	le.PutUint16(b[32:], 2)
+	le.PutUint16(b[34:], 16)
+	copy(b[36:], "data")
+	le.PutUint32(b[40:], 32000)
+	for i := 16044; i < len(b); i++ {
+		b[i] = 7
+	}
+	for name, data := range map[string][]byte{"x.wav": b, "x.cue": []byte(`FILE x.wav WAVE
+TRACK 01 AUDIO
+INDEX 01 00:00:00
+TRACK 02 AUDIO
+TITLE Dawn
+INDEX 01 00:01:00`)} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Library.Scan(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	m := s.Library.Find("Dawn", 1)
+	if len(m) != 1 {
+		t.Fatal(m)
+	}
+	song, _ := s.Library.Track(m[0].ID)
+	h := s.Handler()
+	token := issueTestClientToken(t, h)
+	for _, endpoint := range []string{"stream", "download"} {
+		p := fmt.Sprintf("%s/%s/%d?quality=128", clientAPI, endpoint, song.ID)
+		r := clientCall(h, "GET", p, token, "", nil, "")
+		if r.Code != 200 || r.Body.Len() != 16044 || !bytes.Equal(r.Body.Bytes()[44:], b[16044:]) || r.Header().Get("ETag") != strconv.Quote(song.Cue.Version) || endpoint == "download" && !strings.Contains(r.Header().Get("Content-Disposition"), ".wav") {
+			t.Fatal(r.Code, r.Header(), r.Body.Len())
+		}
+		head := clientCall(h, "HEAD", p, token, "", nil, "")
+		if head.Code != 200 || head.Header().Get("Content-Length") != "16044" || head.Body.Len() != 0 {
+			t.Fatal(head.Code, head.Header())
+		}
+		if notMod := clientCall(h, "GET", p, token, "", map[string]string{"If-None-Match": strconv.Quote(song.Cue.Version)}, ""); notMod.Code != 304 {
+			t.Fatal(notMod.Code)
+		}
+		part := clientCall(h, "GET", p, token, "", map[string]string{"Range": "bytes=42-50", "If-Range": strconv.Quote(song.Cue.Version)}, "")
+		if part.Code != 206 || !bytes.Equal(part.Body.Bytes(), r.Body.Bytes()[42:51]) {
+			t.Fatal(part.Code)
+		}
+		if oob := clientCall(h, "GET", p, token, "", map[string]string{"Range": "bytes=99999-"}, ""); oob.Code != 416 {
+			t.Fatal(oob.Code)
+		}
+	}
+	// 音箱取流和续播拖进度都不能越出当前单曲。
+	s.Stream.SetBase("http://music.example.com")
+	sh, err := s.Stream.Song(song.Path, song.Title, time.Duration(song.DurationMS)*time.Millisecond)
+	if err != nil || !sh.Seekable() {
+		t.Fatalf("speaker song: %v %v", sh, err)
+	}
+	resumed, _, err := sh.Resume(t.Context(), 500*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	s.Stream.ServeHTTP(rec, httptest.NewRequest("GET", resumed.URL, nil))
+	if rec.Code != 200 || rec.Body.Len() != 8044 || !bytes.Equal(rec.Body.Bytes()[44:], b[16044+8000:]) {
+		t.Fatalf("speaker resume: code=%d len=%d", rec.Code, rec.Body.Len())
+	}
+	// 原文件被删除后 Openable 应立即返回 false，请求返回 502 且不泄漏整轨。
+	if !s.Stream.Openable(song.Path) {
+		t.Fatal("expected openable before removal")
+	}
+	if err := os.Remove(filepath.Join(dir, "x.wav")); err != nil {
+		t.Fatal(err)
+	}
+	if s.Stream.Openable(song.Path) {
+		t.Fatal("expected unopenable after removal")
+	}
+	if gone := clientCall(h, "GET", fmt.Sprintf("%s/stream/%d", clientAPI, song.ID), token, "", nil, ""); gone.Code != 502 {
+		t.Fatalf("removed file status = %d", gone.Code)
+	}
+}

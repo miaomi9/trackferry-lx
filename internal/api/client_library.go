@@ -439,8 +439,8 @@ func safeDownloadFilename(t store.TrackRow, kbps int, aac bool) string {
 	}
 	base = strings.NewReplacer("/", "_", "\\", "_", "\"", "'", "\r", "", "\n", "").Replace(base)
 	ext := strings.ToLower(filepath.Ext(t.Path))
-	if t.Cue != nil {
-		return base + ".mp3"
+	if t.Cue != nil && (t.Cue.Local == nil || kbps == 0) {
+		return base + "." + t.Format
 	}
 	if kbps > 0 {
 		if aac {
@@ -554,16 +554,23 @@ func (s *Server) clientStream(download bool) http.HandlerFunc {
 			return
 		}
 
+		local := t.Cue != nil && t.Cue.Local != nil
+		if local && !s.Stream.FFmpeg() {
+			kbps = 0
+		}
+		aac := codec == "aac"
 		etag := trackETag(t, quality, codec)
+		if local && kbps > 0 {
+			etag = fmt.Sprintf("%q", fmt.Sprintf("%s-%d-%t", t.Cue.Version, kbps, aac && s.Stream.AAC()))
+		}
 		w.Header().Set("ETag", etag)
 		w.Header().Set("Accept-Ranges", "bytes")
 		w.Header().Set("Cache-Control", "private, max-age=3600")
-		if ifNoneMatchHit(r.Header.Get("If-None-Match"), etag) {
+		if !local && ifNoneMatchHit(r.Header.Get("If-None-Match"), etag) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
 
-		aac := codec == "aac"
 		if download {
 			fname := safeDownloadFilename(t, kbps, aac && s.Stream.AAC())
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, fname, url.PathEscape(fname)))
@@ -581,6 +588,10 @@ func (s *Server) clientStream(download bool) http.HandlerFunc {
 			if s.Log != nil {
 				s.Log.Warn("客户端　转码失败，回退原文件", "歌", label, "码率", kbps, "原因", err)
 			}
+		}
+		if local && download && kbps > 0 {
+			fname := safeDownloadFilename(t, 0, false)
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q; filename*=UTF-8''%s", fname, url.PathEscape(fname)))
 		}
 		if err := s.Stream.SongHere(w, r, t.Path, label, r.URL.Query().Get("index") == "1"); err != nil {
 			if errors.Is(err, stream.ErrHLSNeedsFFmpeg) {

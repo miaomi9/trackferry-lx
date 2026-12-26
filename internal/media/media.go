@@ -18,6 +18,7 @@ type Reader interface {
 // Representation is immutable. Open must reopen this exact version or fail.
 // All offsets, including those used for indexing and resume, are song-relative.
 type Representation struct {
+	Local    bool
 	Format   string
 	Size     int64
 	Duration time.Duration

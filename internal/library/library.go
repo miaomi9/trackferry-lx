@@ -434,7 +434,7 @@ func (l *Library) prepareIndex(ctx context.Context, rows []store.TrackRow, versi
 	rows = slices.DeleteFunc(rows, func(t store.TrackRow) bool {
 		k := l.sourceOf(t)
 		_, on := rank[k]
-		return k != "" && !on || t.Cue != nil && t.Cue.Source.Scope != cueScope
+		return k != "" && !on || t.Cue != nil && t.Cue.Local == nil && t.Cue.Source.Scope != cueScope
 	})
 	extras := extraScopes(l.ExtraFolders())
 	scope, err := l.listRoot(ctx, dir)
@@ -475,6 +475,11 @@ func (l *Library) prepareIndex(ctx context.Context, rows []store.TrackRow, versi
 		}
 	}
 	idx.withFolders(sources, l.sourceOf)
+	if src.Folder {
+		if err := idx.cueAliases(ctx, l.st); err != nil {
+			return nil, err
+		}
+	}
 	if src.Folder {
 		if plRows, perr := l.st.FolderPlaylists(ctx); perr == nil && len(plRows) > 0 {
 			idx.withFilePlaylists(plRows)
@@ -838,6 +843,16 @@ func (l *Library) scan(ctx context.Context) (err error) {
 	}
 	l.mu.RLock()
 	known := make(map[string]store.TrackRow)
+	var previous map[string][]store.TrackRow
+	rememberCue := func(t store.TrackRow) {
+		if t.Cue != nil && t.Cue.Local != nil {
+			if previous == nil {
+				previous = map[string][]store.TrackRow{}
+			}
+			p := t.Cue.Local.Path
+			previous[p] = append(previous[p], t)
+		}
+	}
 	for i, t := range l.idx.rows {
 		if t.GUID != "" {
 			continue
@@ -845,11 +860,13 @@ func (l *Library) scan(ctx context.Context) (err error) {
 		if o, ok := l.idx.stored[i]; ok {
 			t = o // compared with what is saved, not with how it is read
 		}
+		rememberCue(t)
 		known[t.Path] = t
 	}
 	for _, ts := range l.idx.twins {
 		for _, t := range ts {
 			if t.GUID == "" {
+				rememberCue(t)
 				known[t.Path] = t
 			}
 		}
@@ -906,7 +923,7 @@ func (l *Library) scan(ctx context.Context) (err error) {
 			l.mu.Unlock()
 			continue
 		}
-		if err := l.scanRoot(ctx, id, rep, &rep.Roots[i], known, knownPL, videos, reread); err != nil {
+		if err := l.scanRoot(ctx, id, rep, &rep.Roots[i], known, knownPL, videos, reread, previous); err != nil {
 			return err
 		}
 	}
@@ -1068,7 +1085,7 @@ func skip(name string) bool {
 	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "@") || strings.HasPrefix(name, "#")
 }
 
-func (l *Library) scanRoot(ctx context.Context, id int64, rep *Report, rr *RootReport, known map[string]store.TrackRow, knownPL map[string]store.FolderPlaylistRow, videos *videoScan, reread bool) error {
+func (l *Library) scanRoot(ctx context.Context, id int64, rep *Report, rr *RootReport, known map[string]store.TrackRow, knownPL map[string]store.FolderPlaylistRow, videos *videoScan, reread bool, previous map[string][]store.TrackRow) error {
 	dir := l.Dir()
 	covers := &folderCovers{file: l.File, known: map[string]string{}}
 	fsCache := &remoteFSCache{}
@@ -1112,7 +1129,8 @@ func (l *Library) scanRoot(ctx context.Context, id int64, rep *Report, rr *RootR
 			rootReal = r
 		}
 	}
-	err := walkDirFollowSymlinks(top, rootReal, func(p string, d fs.DirEntry, werr error) error {
+	cs := cueScan{l: l, ctx: ctx, scan: id, rep: rep, root: rr, top: top, covers: covers, known: known, previous: previous, reread: reread, note: note}
+	err := walkMusic(top, rootReal, cs.folder, func(p string, d fs.DirEntry, werr error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -1140,6 +1158,9 @@ func (l *Library) scanRoot(ctx context.Context, id int64, rep *Report, rr *RootR
 			if rr.Name == "" && p != top {
 				return fs.SkipDir // other roots are scanned on their own
 			}
+			return nil
+		}
+		if cs.skip != nil && cs.skip[rel] {
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(p))
@@ -1387,7 +1408,11 @@ func (l *Library) scanRoot(ctx context.Context, id int64, rep *Report, rr *RootR
 			if t.Title == "" {
 				t.Title = path.Base(rel)
 			}
-			changed = append(changed, t)
+			if previous != nil && len(previous[rel]) > 0 {
+				cs.restore = append(cs.restore, t)
+			} else {
+				changed = append(changed, t)
+			}
 			l.count(rr, t.Tagged)
 			l.mu.Lock()
 			rep.Added++
@@ -1405,6 +1430,11 @@ func (l *Library) scanRoot(ctx context.Context, id int64, rep *Report, rr *RootR
 	}
 	if err := flush(); err != nil {
 		return err
+	}
+	if rr.Unreadable == 0 && rr.Error == "" {
+		if err := cs.finish(); err != nil {
+			return err
+		}
 	}
 	if err := videos.save(ctx); err != nil {
 		return err
@@ -1446,6 +1476,9 @@ func (n namedDirEntry) Name() string { return n.name }
 
 // walkDirFollowSymlinks 遍历目录并跟随指向真实目录的符号链接（兼容 CD2/rclone 挂载软链），内置 realpath 防循环。
 func walkDirFollowSymlinks(root, skipReal string, fn fs.WalkDirFunc, exclude ...string) error {
+	return walkMusic(root, skipReal, nil, fn, exclude...)
+}
+func walkMusic(root, skipReal string, folder func(string, []fs.DirEntry) error, fn fs.WalkDirFunc, exclude ...string) error {
 	visited := map[string]bool{}
 	if skipReal != "" {
 		visited[skipReal] = true
@@ -1475,6 +1508,17 @@ func walkDirFollowSymlinks(root, skipReal string, fn fs.WalkDirFunc, exclude ...
 			}
 			return nil
 		}
+		if folder != nil {
+			for _, e := range entries {
+				name := e.Name()
+				if len(name) > 4 && strings.EqualFold(name[len(name)-4:], ".cue") && !e.IsDir() && (e.Type().IsRegular() || e.Type()&fs.ModeSymlink != 0) && !skip(name) {
+					if err := folder(p, entries); err != nil {
+						return err
+					}
+					break
+				}
+			}
+		}
 		for _, e := range entries {
 			childPath := filepath.Join(p, e.Name())
 			entry := e
@@ -1502,8 +1546,6 @@ func walkDirFollowSymlinks(root, skipReal string, fn fs.WalkDirFunc, exclude ...
 
 func localSkipReason(ext string) string {
 	switch ext {
-	case ".cue":
-		return "cue"
 	case ".dts":
 		return "dts"
 	case ".ape", ".dsf", ".dff", ".wma", ".wv", ".opus", ".aiff", ".aif", ".mpc":

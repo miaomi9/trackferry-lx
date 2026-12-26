@@ -37,7 +37,7 @@ type TrackRow struct {
 	DiscNo  int `json:"disc_no,omitempty"`
 	// FilePath 保存远程曲库服务器上报的原始磁盘/逻辑路径，仅供后端构树与脱敏计算，禁止直接序列化输出。
 	FilePath string `json:"-"`
-	// Cue is immutable and only present on verified Feiniu tracks.
+	// Cue is immutable and only present on verified independent songs.
 	Cue *media.Cue `json:"-"`
 	// ListRoot is populated only on the published index. Physical paths never include it.
 	ListRoot string `json:"-"`
@@ -151,6 +151,12 @@ func (s *Store) SaveTracks(ctx context.Context, scanID int64, changed []TrackRow
 		return err
 	}
 	defer tx.Rollback()
+	if err := saveTracks(ctx, tx, scanID, changed, seen); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func saveTracks(ctx context.Context, tx *sql.Tx, scanID int64, changed []TrackRow, seen []int64) error {
 	if len(changed) > 0 {
 		upsert, err := tx.PrepareContext(ctx, `INSERT INTO tracks(path, root, size, mtime_ms, title, artist, album, duration_ms, format, sample_rate, bits, tagged, scan_id, guid, cover, album_id, favorite, added_ms, track_no, disc_no, file_path, cue)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -176,7 +182,7 @@ func (s *Store) SaveTracks(ctx context.Context, scanID int64, changed []TrackRow
 			var cue string
 			if t.Cue != nil {
 				if t.Cue.Version == "" || t.Cue.CacheID == "" {
-					return errors.New("未验证的飞牛分轨")
+					return errors.New("未验证的分轨")
 				}
 				b, err := json.Marshal(t.Cue)
 				if err != nil {
@@ -217,7 +223,7 @@ func (s *Store) SaveTracks(ctx context.Context, scanID int64, changed []TrackRow
 			}
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // SetFavorite marks a track.

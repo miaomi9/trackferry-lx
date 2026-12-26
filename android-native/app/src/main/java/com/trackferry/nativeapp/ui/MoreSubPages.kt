@@ -3414,6 +3414,9 @@ internal data class OnlineSourceItem(
     val brand: String = "",
     val lastError: String = "",
     val down: Boolean = false,
+    val retryAt: Long = 0,
+    val ok: Int = 0,
+    val failed: Int = 0,
 )
 
 internal fun MutableList<OnlineSourceItem>.setSourceEnabled(key: String, enabled: Boolean) {
@@ -3476,6 +3479,9 @@ private class SettingsExtraUiState {
     val acquireWrites = SettingWrites<JSONObject>()
     var acquireError by mutableStateOf<String?>(null)
     var acquireScanning by mutableStateOf(false)
+    var fill by mutableStateOf<JSONObject?>(null)
+    var fillSaving by mutableStateOf(false)
+    var neteaseExpired by mutableStateOf(false)
     var acquireKnown by mutableStateOf(false)
     var acquireReadError by mutableStateOf<String?>(null)
     var orderKnown by mutableStateOf(false)
@@ -4148,7 +4154,7 @@ fun SettingsSubPage(
             OnlineSourceItem("netease", "网易云", true, lastAt = null, lastMs = 0),
         )
     }
-    var fillMetaOn by remember { mutableStateOf(true) }
+
     var cacheSongsOn by remember { mutableStateOf(true) }
     var cachedSongsCount by remember { mutableIntStateOf(12) }
     var cachedSongsMb by remember { mutableIntStateOf(86) }
@@ -4685,9 +4691,7 @@ fun SettingsSubPage(
     var xiaomiPwChallenge by remember { mutableStateOf("") } // "" | "captcha" | "verify"
     var xiaomiPwCaptchaBytes by remember { mutableStateOf<ByteArray?>(null) }
     var xiaomiPwCode by remember { mutableStateOf("") }
-    var neteaseQrUrl by remember { mutableStateOf("") }
-    var neteaseQrState by remember { mutableStateOf("") }
-    var neteaseLoginErr by remember(libraryScope) { mutableStateOf<String?>(null) }
+
     var backupPreviewNote by remember { mutableStateOf<String?>(null) }
     var backupPendingJson by remember { mutableStateOf<String?>(null) }
     var backupDryRunSummary by remember { mutableStateOf<String?>(null) }
@@ -4999,7 +5003,7 @@ fun SettingsSubPage(
     fun applyLibraryJson(obj: JSONObject) {
         obj.optString("quality").takeIf { it.isNotBlank() }?.let { onlineQuality = it }
         if (obj.has("cast_mp3")) castMp3 = obj.optBoolean("cast_mp3", castMp3)
-        obj.optJSONObject("fill")?.let { fillMetaOn = it.optBoolean("on", fillMetaOn) }
+        if (!extraUi.fillSaving) extraUi.fill = obj.optJSONObject("fill")
         val useObj = obj.optJSONObject("use")
         val everyMin = obj.optInt("every_minutes", -1)
         if (everyMin >= 0) {
@@ -5116,6 +5120,7 @@ fun SettingsSubPage(
                             brand = s.optString("brand").trim(),
                             lastError = s.optString("last_error").trim(),
                             down = sourceDown(s),
+                            retryAt = s.optLong("open_until_ms"), ok = s.optInt("ok"), failed = s.optInt("failed"),
                         ),
                     )
                 }
@@ -5371,7 +5376,8 @@ fun SettingsSubPage(
             launch { readPlaying() }
             launch {
                 AdminApiHelper.requestJson(app, "GET", "/api/sources/netease/account").onSuccess { obj ->
-                    neteaseLinked = obj.optBoolean("linked", false)
+                    extraUi.neteaseExpired = obj.optBoolean("expired")
+                    neteaseLinked = obj.optBoolean("linked", false) && !extraUi.neteaseExpired
                     neteaseUser = obj.optString("name").ifBlank { obj.optString("nickname") }.ifBlank { obj.optString("user") }
                     readNeteaseVip(obj)
                 }
@@ -7772,8 +7778,8 @@ FolderSettingCard(
             val enabledSrcCount = onlineSources.count { it.enabled }
             var neteaseConfirmLogout by remember { mutableStateOf(false) }
             var neteaseLoginOpen by remember { mutableStateOf(false) }
-            var neteasePasteMode by remember { mutableStateOf(false) }
-            var neteaseCookieDraft by remember { mutableStateOf("") }
+
+
 
             SettingAccordionCard(
                 title = "在线音源",
@@ -7814,13 +7820,13 @@ FolderSettingCard(
                                     fontSize = DesignTokens.TypeSize.body,
                                     fontWeight = FontWeight.Medium,
                                 )
-                                if (src.key == "netease" && src.enabled) {
+                                if (src.key == "netease" && src.enabled && !src.down && src.lastError.isBlank()) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
                                     ) {
                                         Text(
-                                            text = if (neteaseLinked) neteaseUser.ifBlank { "已登录" } + if (neteaseVip) "，会员" else "" else "没登录，只放免费的",
+                                            text = if (neteaseLinked) neteaseUser.ifBlank { "已登录" } + if (neteaseVip) "，会员" else "" else if (extraUi.neteaseExpired) "登录失效，只放免费的" else "没登录，只放免费的",
                                             color = palette.ink3,
                                             fontSize = DesignTokens.TypeSize.micro,
                                         )
@@ -7858,27 +7864,9 @@ FolderSettingCard(
                                             }
                                         } else {
                                             Text(
-                                                text = "扫码登录",
-                                                color = palette.stone,
-                                                fontSize = DesignTokens.TypeSize.micro,
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier.clickable {
-                                                    neteasePasteMode = false
-                                                    neteaseLoginErr = null
-                                                    neteaseQrUrl = ""
-                                                    neteaseQrState = if (AdminApiHelper.isLive(app)) "正在向 NAS 获取网易云扫码链接…" else ""
-                                                    neteaseLoginOpen = true
-                                                    if (AdminApiHelper.isLive(app)) {
-                                                        scope.launch {
-                                                            AdminApiHelper.requestJson(app, "POST", "/api/sources/netease/qr")
-                                                                .onSuccess { res ->
-                                                                    neteaseQrUrl = res.optString("url")
-                                                                    neteaseQrState = "等待网易云 App 扫码确认（也可复制链接或改用 Cookie 登录）"
-                                                                }
-                                                                .onFailure { neteaseQrState = it.message ?: "获取扫码会话失败" }
-                                                        }
-                                                    }
-                                                },
+                                                text = if (extraUi.neteaseExpired) "重新登录" else "扫码登录",
+                                                color = palette.stone, fontSize = DesignTokens.TypeSize.micro,
+                                                modifier = Modifier.clickable { neteaseLoginOpen = true },
                                             )
                                         }
                                     }
@@ -7920,6 +7908,7 @@ FolderSettingCard(
                                     val statusLine = buildString {
                                         when {
                                             !src.enabled -> append("已关闭")
+                                            src.down -> append("连续失败，${java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(src.retryAt))} 后再试")
                                             src.lastAt != null -> append("上次 ${src.lastAt} · ${src.lastMs}ms")
                                             else -> append("启动后还没用过")
                                         }
@@ -7936,6 +7925,7 @@ FolderSettingCard(
                                     )
                                 }
                             }
+                            SourceRate(src.ok, src.failed)
                             TfSwitch(
                                 checked = src.enabled,
                                 onCheckedChange = { on ->
@@ -7967,113 +7957,12 @@ FolderSettingCard(
                         if (src.key == "netease") SettingRowError(extraUi.rowErrors["source:netease:prefer"])
                     }
                 }
-                if (neteaseLoginOpen) {
-                    LaunchedEffect(neteaseLoginOpen, neteasePasteMode, neteaseQrUrl) {
-                        if (!neteaseLoginOpen || neteasePasteMode || neteaseQrUrl.isBlank() || !AdminApiHelper.isLive(app)) return@LaunchedEffect
-                        while (neteaseLoginOpen && !neteasePasteMode) {
-                            delay(2000L)
-                            AdminApiHelper.requestJson(app, "GET", "/api/sources/netease/qr").onSuccess { res ->
-                                val st = res.optString("state")
-                                if (st == "done") {
-                                    val acc = res.optJSONObject("account")
-                                    neteaseLinked = acc?.optBoolean("linked", true) ?: true
-                                    neteaseUser = acc?.optString("name").orEmpty()
-                                        .ifBlank { acc?.optString("nickname").orEmpty() }
-                                        .ifBlank { "已登录" }
-                                    readNeteaseVip(acc)
-                                    neteaseLoginOpen = false
-                                } else if (st == "expired") {
-                                    neteaseQrState = "二维码已过期，请关闭后重试或粘贴 Cookie"
-                                }
-                            }
-                        }
-                    }
-                    SubPageGlassDialogSheet(
-                        title = "登录网易云音乐",
-                        subtitle = "登录凭据只留在这台机器的 data/private",
-                        onDismiss = {
-                            neteaseLoginOpen = false
-                            if (AdminApiHelper.isLive(app)) {
-                                scope.launch { AdminApiHelper.requestJson(app, "DELETE", "/api/sources/netease/qr") }
-                            }
-                        },
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
-                        ) {
-                            if (neteasePasteMode) {
-                                Text("1. 电脑浏览器打开 music.163.com 并登录", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
-                                Text("2. 按 F12，进“应用程序 → Cookie”", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
-                                Text("3. 复制 MUSIC_U 那一行的值，贴到这里", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
-                                SubPasswordField(
-                                    label = "MUSIC_U",
-                                    value = neteaseCookieDraft,
-                                    onValueChange = { neteaseCookieDraft = it; neteaseLoginErr = null },
-                                )
-                                SubActionPill(label = "登录", accent = true) {
-                                    val cookie = neteaseCookieDraft.trim()
-                                    if (cookie.isEmpty()) {
-                                        neteaseLoginErr = "请粘贴 MUSIC_U 凭据"
-                                    } else if (!AdminApiHelper.isLive(app)) {
-                                        neteaseLinked = true
-                                        neteaseUser = "已登录"
-                                        neteaseCookieDraft = ""
-                                        neteaseLoginOpen = false
-                                    } else {
-                                        neteaseLoginErr = "正在验证凭据…"
-                                        scope.launch {
-                                            AdminApiHelper.requestJson(app, "POST", "/api/sources/netease/account", JSONObject().put("cookie", cookie))
-                                                .onSuccess { acc ->
-                                                    neteaseLinked = acc.optBoolean("linked", true)
-                                                    neteaseUser = acc.optString("name").ifBlank { acc.optString("nickname") }.ifBlank { "已登录" }
-                                                    readNeteaseVip(acc)
-                                                    neteaseCookieDraft = ""
-                                                    neteaseLoginErr = null
-                                                    neteaseLoginOpen = false
-                                                }
-                                                .onFailure { err -> neteaseLoginErr = err.message ?: "凭据校验失败" }
-                                        }
-                                    }
-                                }
-                                if (!neteaseLoginErr.isNullOrBlank()) {
-                                    Text(neteaseLoginErr.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
-                                }
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(DesignTokens.Layout.gutterDp))
-                                        .background(palette.elevated.copy(alpha = 0.65f))
-                                        .padding(DesignTokens.Layout.gutterDp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                                        Text(
-                                            text = if (serverConfig.isSandboxMode) "连接服务器后将在此获取网易云扫码登录" else neteaseQrState.ifBlank { "用网易云音乐 App 扫一扫" },
-                                            color = palette.ink2,
-                                            fontSize = DesignTokens.TypeSize.caption,
-                                        )
-                                        if (neteaseQrUrl.isNotBlank()) {
-                                            SubActionPill("复制扫码登录链接") {
-                                                clipboard.setText(AnnotatedString(neteaseQrUrl))
-                                                neteaseQrState = "已复制登录链接，可直接发送并在网易云中打开确认"
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                SubActionPill(if (neteasePasteMode) "改用扫码" else "扫码登不上？粘贴凭据") {
-                                    neteasePasteMode = !neteasePasteMode
-                                }
-                                SubActionPill("关闭") { neteaseLoginOpen = false }
-                            }
-                        }
-                    }
+                if (neteaseLoginOpen) NeteaseLogin(app, { neteaseLoginOpen = false }) { account ->
+                    extraUi.neteaseExpired = account.optBoolean("expired")
+                    neteaseLinked = account.optBoolean("linked") && !extraUi.neteaseExpired
+                    neteaseUser = account.optString("name")
+                    readNeteaseVip(account)
+                    neteaseLoginOpen = false
                 }
                 SettingThinDivider()
                 Row(
@@ -8092,17 +7981,19 @@ FolderSettingCard(
                     SubActionPill("去改") { openCard("quality") }
                 }
                 SettingThinDivider()
-                SubToggleRow(
-                    title = "补全封面和歌词",
-                    subtitle = if (fillMetaOn) "到开着的平台上找同一首的封面和歌词，曲库都有封面了" else "关着：缺的封面显示占位图",
-                    checked = fillMetaOn,
-                    onCheckedChange = { on ->
-                        fillMetaOn = on
-                        if (AdminApiHelper.isLive(app)) {
-                            scope.launch { AdminApiHelper.requestJson(app, "PUT", "/api/library/fill", JSONObject().put("on", on)) }
+                extraUi.fill?.let { fill ->
+                    SubToggleRow("补全封面和歌词", fillHint(fill), fill.optBoolean("on"), enabled = !extraUi.fillSaving) { on ->
+                        extraUi.fillSaving = true
+                        extraUi.rowErrors.remove("fill")
+                        scope.launch {
+                            putSettings("/api/library/fill", JSONObject().put("on", on))
+                                .onSuccess { it.optJSONObject("fill")?.let { saved -> extraUi.fill = saved } }
+                                .onFailure { extraUi.rowErrors["fill"] = it.message ?: "保存失败" }
+                            extraUi.fillSaving = false
                         }
-                    },
-                )
+                    }
+                    SettingRowError(extraUi.rowErrors["fill"])
+                }
                 SettingThinDivider()
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -8111,7 +8002,7 @@ FolderSettingCard(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("听过的歌留一份", color = palette.ink, fontSize = DesignTokens.TypeSize.body, fontWeight = FontWeight.Medium)
                         Text(
-                            text = if (cacheSongsOn) "已存 $cachedSongsCount 首，$cachedSongsMb MB" else "关着：每次都从线上取",
+                            text = if (cacheSongsOn) "已存 $cachedSongsCount 首，$cachedSongsMb MB" + (if (extraUi.storageFallback) "；选的位置写不进去，暂放在另一处" else "") else "关着：每次都从线上取",
                             color = palette.ink3,
                             fontSize = DesignTokens.TypeSize.micro,
                         )

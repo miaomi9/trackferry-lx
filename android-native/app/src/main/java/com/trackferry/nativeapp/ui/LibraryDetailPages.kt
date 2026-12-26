@@ -102,6 +102,7 @@ import com.trackferry.nativeapp.model.NeteaseAccountPlaylist
 import com.trackferry.nativeapp.model.NeteasePlaylist
 import com.trackferry.nativeapp.model.OutputTarget
 import com.trackferry.nativeapp.model.Playlist
+import com.trackferry.nativeapp.model.PlaylistSource
 import com.trackferry.nativeapp.model.SyncedPlaylistEntry
 import com.trackferry.nativeapp.model.SyncedPlaylistSummary
 import com.trackferry.nativeapp.model.Track
@@ -242,15 +243,10 @@ private fun PwaKindChips(
     }
 }
 
-/**
- * 1:1 移植 `web/src/pages/Library.tsx` 的 `PlaylistsPage`（全部歌单页）+ `NeteaseShelf` + `FollowNetease`：
- * - 顶部：纯文字 `← 曲库` + 输出设备胶囊；
- * - 右上角加号新建歌单，更多按钮打开歌单工具；
- * - 多来源时显示 `.kind-chips`（`全部歌单` / `TrackFerry 本地`）；
- * - 仅 `lists.size > 12` 时显示 `找歌单` 过滤框；
- * - 2 列歌单网格；
- * - 下方完整移植 `NeteaseShelf`（网易云歌单 + 添加/收起展开 `FollowNetease` + 2 列网格点击直达 `NeteasePlaylistDetailScreen`）。
- */
+/** 用来源标识选中当前可写服务器。全部、只读或已停用的来源默认回到本地。 */
+internal fun createSourceFor(filter: String, sources: List<PlaylistSource>): String =
+    sources.firstOrNull { it.id == filter && it.canCreate }?.id ?: "local"
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlaylistsCatalogScreenV2(
@@ -263,7 +259,7 @@ internal fun PlaylistsCatalogScreenV2(
     onOpenNeteasePlaylist: (String) -> Unit,
     onPlayNeteasePlaylist: (NeteasePlaylist) -> Unit,
     onFollowNetease: suspend (String?, Boolean) -> Result<NeteasePlaylist>,
-    onOpenCreatePlaylist: () -> Unit,
+    onOpenCreatePlaylist: (String) -> Unit,
 ) {
     val app = LocalContext.current.applicationContext as? TrackFerryApp
     RefreshListCovers(app)
@@ -374,7 +370,7 @@ internal fun PlaylistsCatalogScreenV2(
                             .size(DesignTokens.Layout.sheetHandleWidthDp)
                             .clip(CircleShape)
                             .semantics { contentDescription = createPlaylistTitle(library.playlistSources) }
-                            .clickable(onClick = onOpenCreatePlaylist),
+                            .clickable { onOpenCreatePlaylist(createSourceFor(sourceFilter, library.playlistSources)) },
                         contentAlignment = Alignment.Center,
                     ) {
                         TfVectorIcon(
@@ -2187,9 +2183,10 @@ internal fun PlaylistDetailScreen(
                     } else app.networkRepository.removePlaylistEntry(session, listGuid, ref, track.id)
                 }.onSuccess { changed ->
                     if (!session.current()) return@launch
-                    remoteTracks = remoteTracks?.filterNot { it === track }
+                    if (changed) remoteTracks = remoteTracks?.filterNot { it === track }
                     removing = false
-                    notice = PlaybackNotice(if (changed) "已从「$name」里移除《${track.title}》" else "「$name」里已经没有这首了", false)
+                    notice = PlaybackNotice(if (changed) "已从「$name」里移除《${track.title}》"
+                        else "「$name」已有变化，《${track.title}》没有移除，正在重新读取", failed = !changed)
                     writeScope.launch { refreshPlaylist() }
                 }.onFailure {
                     if (session.current()) notice = PlaybackNotice(it.message ?: "移除失败", true)

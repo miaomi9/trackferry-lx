@@ -2,6 +2,7 @@ package com.trackferry.nativeapp.ui
 
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.animation.AnimatedVisibility
@@ -136,6 +137,8 @@ import java.util.Locale
  * 栈顶决定当前唯一渲染的 `GlassBottomSheet`，栈深度 > 1 时自动展示左上角返回按钮。
  */
 sealed interface SheetRoute {
+    /** 有写入还没回来，这时不让关。 */
+    val writing: Boolean get() = false
     data object Experience : SheetRoute
     data object PlaybackMembers : SheetRoute
     data object PlayerSettings : SheetRoute
@@ -162,8 +165,12 @@ sealed interface SheetRoute {
     ) : SheetRoute
     class AddToPlaylist(val track: Track) : SheetRoute {
         internal val write = PlaylistWriteState()
+        override val writing get() = write.busy.value
     }
-    class CreatePlaylist(val pendingTrack: Track? = null) : SheetRoute
+    class CreatePlaylist(val pendingTrack: Track? = null, val initial: String = "local") : SheetRoute {
+        internal val write = PlaylistWriteState()
+        override val writing get() = write.busy.value
+    }
     data class RecordDetail(val entry: PlayHistoryEntry) : SheetRoute
 }
 
@@ -395,6 +402,9 @@ internal fun QueueSheetContent(
     }
     val palette = LocalPalette.current
     var editingOrder by remember(resetKey) { mutableStateOf(false) }
+    var showKept by remember(resetKey) { mutableStateOf(false) }
+    val kept = app?.playbackController?.listening?.kept?.collectAsState()?.value.orEmpty()
+        .takeIf { playback.outputTargetId == "local" }.orEmpty()
 
     val currentTrack = playback.currentTrack
     // 「接下来」按 ListRules 排（各端同一份规则），一次显示 ListRules.PAGE 首，滑到底再加；调整顺序时只列当前之后的
@@ -424,49 +434,19 @@ internal fun QueueSheetContent(
 
         // 工具栏（1:1 复刻 app.css:1115-1119 .q-tools：7dp 微圆角浅底无边框按钮，不用垃圾药丸胶囊）
         val showReorder = showQueueReorderButton(playback.queue.size, playback.currentIndex, editingOrder)
-        if ((playback.queue.size > 1 || showReorder) && playback.outputTargetId == "local") {
+        if ((playback.queue.size > 1 || showReorder || kept.isNotEmpty() && currentTrack != null) && playback.outputTargetId == "local") {
             Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-            Row(
+            androidx.compose.foundation.layout.FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = DesignTokens.Layout.space3xlDp),
                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
+                verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
             ) {
-                if (showReorder) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .heightIn(min = DesignTokens.Layout.folderResumeHeightDp)
-                            .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
-                            .background(palette.ink.copy(alpha = if (editingOrder) 0.15f else 0.07f))
-                            .clickable { editingOrder = !editingOrder }
-                            .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
-                    ) {
-                        Text(
-                            text = if (editingOrder) "完成排序" else "调整顺序",
-                            color = palette.ink,
-                            fontSize = DesignTokens.TypeSize.caption,
-                        )
-                    }
+                if (showReorder) QueueTool(if (editingOrder) "完成排序" else "调整顺序", editingOrder) { editingOrder = !editingOrder }
+                if (playback.queue.size > 1) QueueTool("仅保留当前曲目") {
+                    editingOrder = false
+                    onKeepCurrentOnly()
                 }
-                if (playback.queue.size > 1) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .heightIn(min = DesignTokens.Layout.folderResumeHeightDp)
-                            .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
-                            .background(palette.ink.copy(alpha = 0.07f))
-                            .clickable {
-                                editingOrder = false
-                                onKeepCurrentOnly()
-                            }
-                            .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
-                    ) {
-                        Text(
-                            text = "仅保留当前曲目",
-                            color = palette.ink,
-                            fontSize = DesignTokens.TypeSize.caption,
-                        )
-                    }
-                }
+                if (kept.isNotEmpty() && currentTrack != null) QueueTool("原来的列表", showKept) { showKept = !showKept }
             }
             Spacer(Modifier.height(DesignTokens.Layout.spaceLgDp))
         }
@@ -477,6 +457,27 @@ internal fun QueueSheetContent(
                 .weight(1f, fill = false)
                 .heightIn(max = DesignTokens.Layout.controlPlayMaxWidthDp + DesignTokens.Layout.chipHeightDp),
         ) {
+            // 没有在放的时候直接列出来，同网页
+            if (kept.isNotEmpty() && (showKept || currentTrack == null)) {
+                item(key = "section-kept") { QueueHeading("原来的列表") }
+                keyedItems(kept, key = { "kept-${it.id}" }) { x ->
+                    val name = x.list.ifBlank { x.track.title }
+                    val back = { showKept = false; app?.playbackController?.putBack(x.id); Unit }
+                    QueueSongRow(
+                        artwork = x.track.artwork,
+                        coverUrl = x.track.coverUrl,
+                        title = name,
+                        note = (if (x.total > 1) "第 ${x.index + 1} 首，共 ${x.total} 首　" else "") + x.track.title,
+                        onPlay = back,
+                        playLabel = "放回$name",
+                    ) {
+                        Text(
+                            "放回", color = palette.stone, fontSize = DesignTokens.TypeSize.body,
+                            modifier = Modifier.clickable(onClick = back).padding(DesignTokens.Layout.space3xlDp).clearAndSetSemantics { },
+                        )
+                    }
+                }
+            }
             if (currentTrack != null) {
                 item(key = "current-${currentTrack.id}") {
                     QueueSongRow(
@@ -602,6 +603,7 @@ private fun QueueSongRow(
     busy: Boolean = false,
     prep: QueuePrep? = null,
     onPlay: (() -> Unit)? = null,
+    playLabel: String = "现在放$title",
     onRemove: (() -> Unit)? = null,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
@@ -620,7 +622,7 @@ private fun QueueSongRow(
                 .weight(1f)
                 .heightIn(min = DesignTokens.Layout.announceRowDp)
                 .clip(shape)
-                .then(if (onPlay != null) Modifier.clickable(enabled = enabled, onClickLabel = "现在放$title", role = Role.Button, onClick = onPlay) else Modifier)
+                .then(if (onPlay != null) Modifier.clickable(enabled = enabled, onClickLabel = playLabel, role = Role.Button, onClick = onPlay) else Modifier)
                 .padding(start = DesignTokens.Layout.spaceXlDp, top = DesignTokens.Layout.spaceSmDp, bottom = DesignTokens.Layout.spaceSmDp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -690,6 +692,23 @@ private fun QueueSongRow(
                 TfVectorIcon(icon = TfIcon.Close, tint = palette.ink2, size = DesignTokens.Layout.folderGlyphDp)
             }
         }
+    }
+}
+
+/** 播放列表顶上的小按钮（网页 `.q-tools button`）。 */
+@Composable
+private fun QueueTool(text: String, pressed: Boolean = false, onClick: () -> Unit) {
+    val palette = LocalPalette.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .heightIn(min = DesignTokens.Layout.folderResumeHeightDp)
+            .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
+            .background(palette.ink.copy(alpha = if (pressed) 0.15f else 0.07f))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
+    ) {
+        Text(text = text, color = palette.ink, fontSize = DesignTokens.TypeSize.caption)
     }
 }
 
@@ -2993,7 +3012,6 @@ private fun PlaylistSourceChips(chips: List<PlaylistSource>, selected: String, b
 internal fun NewPlaylistForm(
     sources: List<PlaylistSource>, initial: String = "local", adding: Boolean = false,
     write: PlaylistWriteState = remember { PlaylistWriteState() },
-    scope: kotlinx.coroutines.CoroutineScope = rememberCoroutineScope(),
     isOpen: () -> Boolean, onCancel: () -> Unit, onCreated: (Playlist) -> Unit,
 ) {
     val app = LocalContext.current.applicationContext as? TrackFerryApp
@@ -3036,13 +3054,18 @@ internal fun NewPlaylistForm(
                     app.haptics.lightTick()
                     busy = true
                     error = null
-                    scope.launch {
-                        val result = playbackResult {
-                            if (app.serverConfig.value.isSandboxMode) app.repository.createPlaylist(name.trim())
-                            else app.networkRepository.createPlaylistAt(session, name, destination.id)
+                    app.writeScope.launch {
+                        val result = try {
+                            playbackResult {
+                                if (app.serverConfig.value.isSandboxMode) app.repository.createPlaylist(name.trim())
+                                else app.networkRepository.createPlaylistAt(session, name, destination.id)
+                            }
+                        } finally { busy = false }
+                        if (!session.current()) return@launch
+                        result.onSuccess(onCreated).onFailure {
+                            val message = it.message ?: "新建歌单失败"
+                            if (isOpen()) error = message else app.playbackStore.setErrorMessage("「${name.trim()}」没有建成：$message")
                         }
-                        busy = false
-                        if (isOpen() && session.current()) result.onSuccess(onCreated).onFailure { error = it.message ?: "新建歌单失败" }
                     }
                 })
         }
@@ -4543,7 +4566,6 @@ internal fun AddToPlaylistSheetContent(
     onOpenCreatePlaylist: (() -> Unit)? = null,
     onCompleted: ((String) -> Unit)? = null,
     write: PlaylistWriteState = remember { PlaylistWriteState() },
-    scope: kotlinx.coroutines.CoroutineScope = rememberCoroutineScope(),
     isOpen: () -> Boolean = { true },
 ) {
     val palette = LocalPalette.current
@@ -4627,33 +4649,39 @@ internal fun AddToPlaylistSheetContent(
         loading = false
     }
 
-    fun submitWrite(name: String, ids: List<String>) {
-        if (busy || app == null || track == null || session == null || !isOpen()) return
+    // 刚建好的歌单要接着加歌，抽屉不在了也不能停在半路
+    fun submitWrite(name: String, ids: List<String>, created: Boolean = false) {
+        if (busy || app == null || track == null || session == null || !created && !isOpen()) return
         busy = true
         errorMsg = null
         val previous = write.report?.second
         val names = remotePlaylists.associate { it.guid to it.from.ifBlank { it.name } }
-        scope.launch {
-            try {
+        app.writeScope.launch {
+            val written = try {
                 playbackResult {
                     val result = app.networkRepository.addTracksToPlaylists(ids, batchTracks ?: listOf(track), session,
                         single = batchTracks == null, names = names)
                     previous?.withRetry(result) ?: result
-                }.onSuccess { results ->
-                    if (!isOpen() || !session.current()) return@launch
-                    if (results.incomplete) {
-                        makingNew = false
-                        write.report = name to results
-                    } else {
-                        onCompleted?.invoke(results.addSummary(name, track.title, batchTracks?.size)) ?: onPickPlaylist(ids.first())
-                    }
-                }.onFailure {
-                    if (isOpen() && session.current()) {
-                        makingNew = false
-                        errorMsg = it.message ?: "加入歌单失败"
-                    }
                 }
             } finally { busy = false }
+            written.onSuccess { results ->
+                val summary = if (results.incomplete) "" else results.addSummary(name, track.title, batchTracks?.size)
+                when {
+                    results.incomplete && isOpen() -> {
+                        makingNew = false
+                        write.report = name to results
+                    }
+                    results.incomplete -> app.playbackStore.setErrorMessage("加入「$name」没有全部完成。${results.problems}")
+                    !isOpen() -> app.playbackStore.showSuccess(summary)
+                    else -> onCompleted?.invoke(summary) ?: onPickPlaylist(ids.first())
+                }
+            }.onFailure {
+                val message = it.message ?: "加入歌单失败"
+                if (isOpen()) {
+                    makingNew = false
+                    errorMsg = message
+                } else app.playbackStore.setErrorMessage("加入「$name」没成功：$message")
+            }
         }
     }
 
@@ -4772,9 +4800,9 @@ internal fun AddToPlaylistSheetContent(
             // 读取失败时没有可确认的来源，不向猜测的目标写入。
             return@Column
         } else if (makingNew) {
-            NewPlaylistForm(locations, initial = selectedSource, adding = true, write = write, scope = scope,
+            NewPlaylistForm(locations, initial = selectedSource, adding = true, write = write,
                 isOpen = isOpen, onCancel = { makingNew = false; errorMsg = null },
-                onCreated = { created -> submitWrite(created.name, listOf(created.guid.ifBlank { created.id })) })
+                onCreated = { created -> submitWrite(created.name, listOf(created.guid.ifBlank { created.id }), created = true) })
         } else {
             LazyColumn(
                 modifier = Modifier

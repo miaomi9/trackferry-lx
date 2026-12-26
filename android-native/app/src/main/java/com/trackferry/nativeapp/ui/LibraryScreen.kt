@@ -209,8 +209,8 @@ fun LibraryScreen(
     val openMenu: (Track) -> Unit = { track ->
         actions?.openTrackMenu(track) ?: onPlayTrack(track)
     }
-    val openCreate: () -> Unit = {
-        actions?.openCreatePlaylist()
+    val openCreate: (String) -> Unit = { source ->
+        actions?.openCreatePlaylist(source)
     }
 
     BackHandler(enabled = LocalTabActive.current && route != LibraryRoute.Root) { back() }
@@ -281,7 +281,7 @@ fun LibraryScreen(
                 onOpenTracksCatalog = { open(LibraryRoute.TracksCatalog) },
                 onOpenFolders = { open(LibraryRoute.Folders()) },
                 onOpenMissing = { open(LibraryRoute.Missing) },
-                onOpenCreatePlaylist = openCreate,
+                onOpenCreatePlaylist = { openCreate("local") },
                 onPlayQueue = onPlayQueue,
                 onToggleFavorite = onToggleFavorite,
                 onOpenTrackMenu = openMenu,

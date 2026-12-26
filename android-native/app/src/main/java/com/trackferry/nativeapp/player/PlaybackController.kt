@@ -27,6 +27,7 @@ import com.trackferry.nativeapp.data.TrackFerryRepository
 import com.trackferry.nativeapp.model.OutputKind
 import com.trackferry.nativeapp.model.OutputTarget
 import com.trackferry.nativeapp.model.PlayMode
+import com.trackferry.nativeapp.model.PlaybackNotice
 import com.trackferry.nativeapp.model.QualityTier
 import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.widget.TrackFerryWidgetUpdater
@@ -971,7 +972,63 @@ class PlaybackController(
         error("这个版本暂时放不了，已回到原来的版本")
     }
 
+    /** 本机现在的列表和位置；看着音箱或电视时没有。 */
+    private fun localNow() = store.state.value.takeIf { it.outputTargetId == "local" && it.currentTrack != null }
+        ?.let { PlaybackStore.LocalSession(it.copy(positionMs = store.currentPositionMs()), activePlaylistId, 0L) }
+
+    /** 把换下来的留着，能放回。连同正在用的一共留 3 张，同服务端的播放会话。 */
+    private fun shelve(old: PlaybackStore.LocalSession?, room: Int = 2, next: List<Track>? = null, without: String? = null): String? {
+        val name = old?.playlist?.let { id ->
+            val library = repository.library.value
+            library.playlists.firstOrNull { it.id == id || it.guid == id }?.name ?: library.neteasePlaylists.firstOrNull { it.id == id }?.name
+        }.orEmpty()
+        return listening.shelve(old?.state, old?.playlist, name, room, next, without)
+    }
+
+    /** 放回留着的一张：停在原来的歌和进度，等人按播放；正在用的换下来留着。 */
+    internal fun putBack(id: String) {
+        scope.launch {
+            val request = playRequest
+            val account = listening.partition
+            val saved = try {
+                listening.openKept(id)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                store.setErrorMessage("没能放回：${failure.message ?: "这张列表读不出来了"}")
+                return@launch
+            }
+            // 存下来以后收藏、歌名可能改过，换成曲库里现在的
+            val queue = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                val now = repository.library.value.tracks.associateBy { it.id }
+                saved.queue.map { now[it.id] ?: it }
+            }
+            if (request != playRequest || account != listening.partition) return@launch // 读的时候又点了别的，或换了账号
+            if (store.state.value.outputTargetId != "local") selectOutputForControl("local")
+            val old = localNow()
+            cancelPendingRecovery()
+            playRequest++
+            driftJob?.cancel()
+            loadJob?.cancel()
+            activeTrackId = null
+            isUsingSandboxSynth = false
+            player?.run {
+                pause()
+                stop()
+                clearMediaItems()
+            }
+            store.setQueue(queue, saved.index, autoPlay = false, originalRanks = saved.originalRanks)
+            store.setPlayMode(saved.mode)
+            store.reconcileClock(saved.positionMs, isPlaying = false)
+            store.setBuffering(false)
+            restorePlaylist(saved.playlist)
+            listening.save() // 先存成正在用的，再从留着的里拿掉
+            shelve(old, next = queue, without = id)
+            pushWidgetState(force = true)
+        }
+    }
+
     fun playTrack(track: Track, startFromMs: Long = 0L) {
+        if (store.state.value.outputTargetId == "local") shelve(localNow(), next = listOf(track))
         playRequest++
         activePlaylistId = null
         driftJob?.cancel()
@@ -1010,6 +1067,7 @@ class PlaybackController(
 
     fun playQueue(tracks: List<Track>, startIndex: Int = 0, startFromMs: Long = 0L, playlistId: String? = null, ordered: Boolean = false, shuffled: Boolean = false) {
         if (tracks.isEmpty()) return
+        if (store.state.value.outputTargetId == "local") shelve(localNow(), next = tracks)
         if (listening.active) driftJob?.cancel()
         playRequest++
         activePlaylistId = playlistId?.takeIf { it.isNotBlank() }
@@ -1270,7 +1328,7 @@ class PlaybackController(
             if (stale()) return expired()
             if (request != playRequest) return cancelled()
             if (!started) return Result.failure(IllegalStateException("本机未能起播，保留原设备播放"))
-            store.dropLocalSession()
+            val replaced = shelve(store.dropLocalSession()?.takeIf { it.state.currentTrack != null })
             restorePlaylist(sourcePlaylist)
             activeTrackId = track.id
             store.setQueue(sourceTracks.toMutableList().apply { this[sourceIndex] = track }, sourceIndex)
@@ -1281,6 +1339,7 @@ class PlaybackController(
             store.setOutputTarget("local")
             if (newTrack && !listening.active) repository.recordPlayHistory(track, "本机")
             if (!pauseSource()) store.setErrorMessage("本机已接上，原设备未确认暂停")
+            else if (replaced != null) store.showSuccess("已接过来，原来的列表已保留", PlaybackNotice.Action("放回") { putBack(replaced) })
             pushWidgetState(force = true)
             return Result.success(target.name)
         }
@@ -1580,7 +1639,8 @@ class PlaybackController(
 
     /** 清掉这台设备的播放列表：在本机听就停下；正看着音箱或电视时只丢掉本机列表和存档队列，不动远端正放的歌。 */
     fun forgetLocalQueue() {
-        if (store.state.value.outputTargetId == "local" || isSandboxMode()) stopAndClear()
+        listening.forgetKept()
+        if (store.state.value.outputTargetId == "local" || isSandboxMode()) stopAndClear(keep = false)
         else {
             store.clearSavedLocalQueue()
             listening.forgetQueue()
@@ -1601,8 +1661,9 @@ class PlaybackController(
         }
     }
 
-    /** 停掉本机播放并清空队列；正在音箱或电视上放的不受影响。可在任意线程调用。 */
-    fun stopAndClear() {
+    /** 停掉本机播放并清空队列，原来的列表默认留着能放回；正在音箱或电视上放的不受影响。可在任意线程调用。 */
+    fun stopAndClear(keep: Boolean = true) {
+        if (keep) localNow()?.let { shelve(it, room = 3) }
         listening.sleep(0)
         handoffEpoch++
         driftJob?.cancel()

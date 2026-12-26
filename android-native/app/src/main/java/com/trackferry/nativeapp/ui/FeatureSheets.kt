@@ -803,6 +803,25 @@ internal fun LyricsPickerDialog(
     }
 }
 
+/** 写到系统刚建好的文件里。没写完就删掉它，不给用户留下打不开的备份。 */
+internal fun savePlaylistArchive(resolver: android.content.ContentResolver, uri: android.net.Uri, source: () -> java.io.InputStream) {
+    var opened = false
+    try {
+        source().use { input ->
+            (resolver.openOutputStream(uri, "wt") ?: error("打不开这个位置")).use { output ->
+                opened = true
+                input.copyTo(output)
+            }
+        }
+    } catch (failure: Exception) {
+        // 还没动笔时，用户可能选的是一份原有的文件，只有空文件才删
+        val ours = opened || runCatching { resolver.openFileDescriptor(uri, "r")?.use { it.statSize == 0L } }.getOrNull() == true
+        val gone = !ours || runCatching { android.provider.DocumentsContract.deleteDocument(resolver, uri) }.getOrDefault(false)
+        val reason = failure.message?.let { "：$it" }.orEmpty()
+        throw IllegalStateException("歌单备份没有保存成功$reason" + if (gone) "" else "。留下的文件不完整，请手动删除", failure)
+    }
+}
+
 @Composable
 internal fun PlaylistToolsDialog(app: TrackFerryApp?, canExport: Boolean, onImport: () -> Unit, onDismiss: () -> Unit) {
     val session = LocalListSession.current
@@ -817,22 +836,27 @@ internal fun PlaylistToolsDialog(app: TrackFerryApp?, canExport: Boolean, onImpo
         archive = null
         busy = false
     }
+    val shown = remember { booleanArrayOf(true) }
+    DisposableEffect(Unit) { onDispose { shown[0] = false } }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         val file = archive
-        if (uri == null || file == null || session?.current() != true) finish() else scope.launch {
+        if (uri == null || app == null) finish() else app.writeScope.launch {
             val result = playbackResult {
                 withContext(Dispatchers.IO) {
-                    session.checkCurrent()
-                    context.contentResolver.openOutputStream(uri, "wt")?.use { output ->
-                        file.inputStream().use { it.copyTo(output) }
-                    } ?: error("打不开这个位置")
+                    savePlaylistArchive(context.contentResolver, uri) {
+                        session?.checkCurrent()
+                        file?.inputStream() ?: error("备份已经失效，请重新导出")
+                    }
                 }
             }
             finish()
-            if (session.current()) result.onSuccess { onDismiss() }.onFailure { error = it.message ?: "保存歌单失败" }
+            result.onSuccess { if (shown[0]) onDismiss() }.onFailure {
+                val message = it.message ?: "保存歌单失败"
+                if (shown[0]) error = message else app.playbackStore.setErrorMessage(message)
+            }
         }
     }
-    UpdateDialog("歌单工具", onDismiss) {
+    UpdateDialog("歌单工具", onDismiss = { if (!busy) onDismiss() }) {
         PlaylistToolRow(TfIcon.AddToPlaylist, "导入歌单", "支持 M3U8、TrackFerry JSON、CSV 或粘贴文本", !busy, onImport)
         if (canExport && session != null && app != null) {
             PlaylistToolRow(TfIcon.Download, if (busy) "正在导出…" else "导出全部歌单（ZIP）", "打包所有自建歌单与收藏，自动脱敏备份", !busy) {

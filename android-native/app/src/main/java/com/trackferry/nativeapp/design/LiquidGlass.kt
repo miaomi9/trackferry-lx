@@ -437,15 +437,13 @@ fun GlassBottomSheet(
                         .pointerInput(Unit) {
                             detectVerticalDragGestures(
                                 onDragEnd = {
-                                    if (dragOffsetY.value > 140f) {
-                                        onDismiss()
-                                    } else {
-                                        dragScope.launch {
-                                            dragOffsetY.animateTo(
-                                                targetValue = 0f,
-                                                animationSpec = spring(dampingRatio = 0.76f, stiffness = 460f),
-                                            )
-                                        }
+                                    if (dragOffsetY.value > 140f) onDismiss()
+                                    // 写入中不让关时也要弹回原位，真关掉时下面的 visible 会直接归零
+                                    dragScope.launch {
+                                        dragOffsetY.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(dampingRatio = 0.76f, stiffness = 460f),
+                                        )
                                     }
                                 },
                                 onDragCancel = {

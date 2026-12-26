@@ -170,7 +170,7 @@ data class TrackFerryActions(
     val openEntryMenu: (Track, () -> Unit, String?, (() -> Unit)?) -> Unit = { _, _, _, _ -> },
     val searchFor: (String) -> Unit = {},
     val openThemeSheet: () -> Unit,
-    val openCreatePlaylist: () -> Unit,
+    val openCreatePlaylist: (String) -> Unit,
     val openHistorySheet: () -> Unit,
     val openAddToPlaylist: (Track) -> Unit,
     val openCommentsSheet: (at: String?) -> Unit,
@@ -286,8 +286,10 @@ fun TrackFerryRoot(
     var linkXiaomi by remember { mutableStateOf(false) }
     var hideVoiceHint by remember { mutableStateOf(app.preferences.loadHideVoiceHint()) }
     var moreVisits by remember { mutableIntStateOf(0) }
-    val listSession = remember(serverConfig.deviceToken, serverConfig.serverId, serverConfig.lanUrl, serverConfig.wanUrl,
-        serverConfig.isSandboxMode, currentMe.userId, currentMe.experienceMode, writingMode) { app.networkRepository.ListSession() }
+    // 和 ListSession 认的身份一致：地址变化、重新确认身份都不换会话
+    val listSession = remember(serverConfig.deviceToken, serverConfig.serverId, serverConfig.isSandboxMode, listen) {
+        app.networkRepository.ListSession()
+    }
     var libraryPage by remember { mutableStateOf<LibraryRoute>(LibraryRoute.Root) }
     val sheetStack = remember { mutableStateListOf<SheetRoute>() }
     val hasHistory = SheetRoute.History in sheetStack
@@ -324,6 +326,8 @@ fun TrackFerryRoot(
     val currentSheetRoute = sheetStack.lastOrNull()
     androidx.compose.runtime.DisposableEffect(listSession, activeTab, libraryPage) {
         onDispose {
+            // 切页时写入还没回来就留着抽屉，换了账号才一定收掉
+            if (listSession.current() && sheetStack.any { it.writing }) return@onDispose
             if (sheetStack.firstOrNull().let { it is SheetRoute.AddToPlaylist || it is SheetRoute.CreatePlaylist || it is SheetRoute.TrackMenu }) {
                 sheetStack.clear()
                 lastRenderedRoute = null
@@ -347,8 +351,11 @@ fun TrackFerryRoot(
         lastRenderedRoute = currentSheetRoute
     }
 
+    // 单首加歌和新建提交中不让关，同网页
+    fun sheetLocked() = writingMode || editingMembers || sheetStack.any { it.writing }
+
     fun openRootSheet(route: SheetRoute) {
-        if (writingMode || editingMembers || listen && (route == SheetRoute.Output || route == SheetRoute.SwitchOutput)) return
+        if (sheetLocked() || listen && (route == SheetRoute.Output || route == SheetRoute.SwitchOutput)) return
         stackTransitionDirection = 1
         sheetStack.clear()
         sheetStack.add(route)
@@ -380,7 +387,7 @@ fun TrackFerryRoot(
     }
 
     fun popSheet() {
-        if (writingMode || editingMembers) return
+        if (sheetLocked()) return
         if (sheetStack.size > 1) {
             stackTransitionDirection = -1
             sheetStack.removeAt(sheetStack.lastIndex)
@@ -390,7 +397,7 @@ fun TrackFerryRoot(
     }
 
     fun clearSheets() {
-        if (writingMode || editingMembers) return
+        if (sheetLocked()) return
         sheetStack.clear()
     }
 
@@ -461,12 +468,10 @@ fun TrackFerryRoot(
         EndTypingWithKeyboard(activeTab, sheetStack.isNotEmpty())
         var backAt by remember(activeTab, currentSheetRoute, isForeground) { mutableStateOf<Long?>(null) }
 
-        val entryScope = androidx.compose.runtime.key(listSession, activeTab, libraryPage) { rememberCoroutineScope() }
-        var acquiringEntry by remember(listSession, activeTab, libraryPage) { mutableStateOf(false) }
+        var acquiringEntry by remember { mutableStateOf(false) }
         val entryMenu = (currentSheetRoute as? SheetRoute.TrackMenu)?.takeIf { it.entryStart != null || it.searchOnline != null }
-        val favorite = androidx.compose.runtime.key(listSession, activeTab, libraryPage, entryMenu, currentTrack?.id.takeIf { activeTab == RootTab.Home }) {
-            rememberFavoriteAction(app, listSession)
-        }
+        val favorite = rememberFavoriteAction(app, listSession,
+            place = listOf(activeTab, libraryPage, entryMenu, currentTrack?.id.takeIf { activeTab == RootTab.Home }))
         val actions = remember(currentTrack?.id, app.repository, favorite) {
             TrackFerryActions(
                 toggleFavorite = favorite,
@@ -482,7 +487,7 @@ fun TrackFerryRoot(
                     activeTab = RootTab.Search
                 },
                 openThemeSheet = { openRootSheet(SheetRoute.Theme) },
-                openCreatePlaylist = { openRootSheet(SheetRoute.CreatePlaylist(pendingTrack = null)) },
+                openCreatePlaylist = { source -> openRootSheet(SheetRoute.CreatePlaylist(initial = source)) },
                 openHistorySheet = { openRootSheet(SheetRoute.History) },
                 openAddToPlaylist = { t -> openRootSheet(SheetRoute.AddToPlaylist(t)) },
                 openCommentsSheet = { at -> openRootSheet(SheetRoute.Comments(at)) },
@@ -780,8 +785,6 @@ fun TrackFerryRoot(
 
                         if (mountedTabs[RootTab.Library] == true) {
                             KeepAliveTabSlot(active = activeTab == RootTab.Library, constrainWidth = true) {
-                                androidx.compose.runtime.key(serverConfig.serverId, serverConfig.lanUrl, serverConfig.wanUrl,
-                                    serverConfig.deviceToken.hashCode(), currentMe.userId, serverConfig.isSandboxMode, writingMode) {
                                 LibraryScreen(
                                     library = library,
                                     currentTrackId = currentTrack?.id,
@@ -808,7 +811,6 @@ fun TrackFerryRoot(
                                     onReturnToTab = { activeTab = it },
                                     onConsumePendingRoute = { pendingLibraryRoute = null },
                                 )
-                                }
                             }
                         }
 
@@ -1230,7 +1232,7 @@ fun TrackFerryRoot(
                                     onAcquireEntry = { track ->
                                         if (!acquiringEntry && sheetStack.lastOrNull() === route) {
                                             acquiringEntry = true
-                                            entryScope.launch {
+                                            app.writeScope.launch {
                                                 try {
                                                     playbackResult {
                                                         val song = org.json.JSONObject().put("title", track.title).put("artist", track.artist).put("album", track.album)
@@ -1448,7 +1450,8 @@ fun TrackFerryRoot(
                                         },
                                         onCompleted = { targetName ->
                                             clearSheets()
-                                            if (app.playbackStore.state.value.notice?.failed != true) {
+                                            // 失败，或带着“放回”的提示，都不盖掉
+                                            if (app.playbackStore.state.value.notice.let { it == null || !it.failed && it.action == null }) {
                                                 app.playbackStore.showSuccess("已切换至 $targetName")
                                             }
                                         },
@@ -1485,16 +1488,21 @@ fun TrackFerryRoot(
 
                                 is SheetRoute.CreatePlaylist -> NewPlaylistForm(
                                     sources = library.playlistSources,
+                                    initial = route.initial,
                                     adding = route.pendingTrack != null,
+                                    write = route.write,
                                     isOpen = { sheetStack.lastOrNull() === route },
                                     onCancel = { app.haptics.lightTick(); popSheet() },
                                     onCreated = { created ->
-                                        clearSheets()
-                                        if (route.pendingTrack == null) {
+                                        val open = sheetStack.lastOrNull() === route
+                                        if (open) clearSheets()
+                                        if (route.pendingTrack == null && !open) {
+                                            app.playbackStore.showSuccess("歌单「${created.name}」已创建")
+                                        } else if (route.pendingTrack == null) {
                                             pendingLibraryRoute = LibraryRoute.PlaylistDetail(created.id)
                                         } else {
                                             // 仅沙盒从加歌页另开新建抽屉。联网时表单直接复用上层的写入结果。
-                                            entryScope.launch {
+                                            app.writeScope.launch {
                                                 playbackResult { app.sandboxRepository.addTrackToPlaylist(created.id, route.pendingTrack.id) }
                                                     .onFailure { app.playbackStore.setErrorMessage("歌单已创建，加歌失败。${it.message.orEmpty()}") }
                                             }

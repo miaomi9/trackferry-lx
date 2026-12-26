@@ -17,6 +17,8 @@ internal data class WriteTarget(
 
 internal data class WriteResults(val targets: List<WriteTarget>) {
     val incomplete get() = targets.any { it.status == "failed" || it.status == "skipped" }
+    /** 界面已经离开时，用一句话说清哪几处没成功。 */
+    val problems get() = targets.filter { it.status == "failed" || it.status == "skipped" }.joinToString("；") { "${it.name}：${it.detail}" }
     val failedIds get() = targets.filter { it.status == "failed" }.map { it.id }
 
     fun withRetry(retry: WriteResults): WriteResults {

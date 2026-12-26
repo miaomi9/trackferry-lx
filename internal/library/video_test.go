@@ -965,6 +965,9 @@ func TestDeployKeepsManualMVFolders(t *testing.T) {
 				}
 			}
 			save(append(custom, b)...)
+			if active := l.activeMVFolders(ctx); !slices.Equal(active, []string{deploy, b}) {
+				t.Fatalf("covered directory still scanned separately: %v", active)
+			}
 			setDeploy("")
 			scan(t, l, 0)
 			folders, _, err = l.MVFolders(ctx)

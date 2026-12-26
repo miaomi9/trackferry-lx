@@ -378,6 +378,10 @@ func TestFeiniuChangingTotal(t *testing.T) {
 				t.Fatalf("did not reach the middle song, reverse pages %d", f.descCalls)
 			}
 			f.beforePage = nil
+			if change == "shrink" {
+				// Four forward and two reverse results no longer overlap.
+				scan(t, l, 7) // g0 was still seen in the changing scan
+			}
 			scan(t, l, len(f.songs))
 			if _, ok := l.ByPath("fn:g0"); ok != (change == "grow") {
 				t.Fatal("stable scan did not reconcile the deleted song")
@@ -749,6 +753,28 @@ func TestFeiniuTailBackfillAndPartialRead(t *testing.T) {
 			if st.Removed != 1 || st.Skipped != 1 || f.descCalls == 0 {
 				t.Fatalf("pageErr=%v: removed=%d skipped=%d desc=%d", pageErr, st.Removed, st.Skipped, f.descCalls)
 			}
+		}
+	})
+
+	t.Run("equal additions and deletions between passes", func(t *testing.T) {
+		l, _ := newLib(t, nil)
+		songs := makeSongs(7)
+		f := &pagedFeiniuRemote{songs: songs[:6], enableDesc: true}
+		l.Servers = []Server{Feiniu{f}}
+		scan(t, l, 6)
+		middle, _ := l.ByPath("fn:g4")
+		f.maxSize, f.maxPage = 2, 2
+		f.beforePage = func(desc bool, page, size int) error {
+			if desc {
+				f.songs = songs[1:] // forward g0–g3, reverse g6 and g5, total still six
+			}
+			return nil
+		}
+		scan(t, l, 7)
+		scan(t, l, 7) // first absence of g0
+		scan(t, l, 6)
+		if current, ok := l.ByPath("fn:g4"); !ok || current.ID != middle.ID {
+			t.Fatal("middle song lost its original ID")
 		}
 	})
 

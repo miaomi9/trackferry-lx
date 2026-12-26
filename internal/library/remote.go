@@ -269,6 +269,19 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 		l.mu.Unlock()
 	}
 
+	// Remember which pass first saw each key. Repeats within the reverse
+	// pass alone don't prove it reached the forward pages.
+	passesMet := false
+	duplicate := func(keys map[string]bool, key string, desc bool) bool {
+		forward, found := keys[key]
+		if !found {
+			keys[key] = !desc
+		} else if desc && forward {
+			passesMet = true
+		}
+		return found
+	}
+
 	applyPage := func(songs []Row, desc bool) (pageNew int, maxAddedMS int64, err error) {
 		var changed []store.TrackRow
 		l.mu.Lock()
@@ -282,13 +295,12 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 			}
 			if why != "" {
 				if key := skippedKey(s); key != "" {
-					if seenSkipped[key] {
-						continue
-					}
 					if seenSkipped == nil {
 						seenSkipped = map[string]bool{}
 					}
-					seenSkipped[key] = true
+					if duplicate(seenSkipped, key, desc) {
+						continue
+					}
 				}
 				got++
 				pageNew++
@@ -303,7 +315,7 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 				}
 				continue
 			}
-			if seen[t.Path] {
+			if duplicate(seen, t.Path, desc) {
 				continue
 			}
 			got++
@@ -324,7 +336,6 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 			if t.Cover == "" && strings.HasPrefix(old.Cover, NetCover) {
 				t.Cover = old.Cover // found online; the server has none
 			}
-			seen[t.Path] = true
 			if old.ID == 0 || old != t {
 				changed = append(changed, t)
 				rep.Added++
@@ -484,12 +495,13 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server, p
 	}
 	l.mu.Unlock()
 	// A completed scan may have displaced a song at a page boundary. Wait for a
-	// second absence in that case. Reverse pages naturally overlap forward ones.
-	uncertain := totalChanged || got == 0 || (!hitLimit && got != raw) || (!unknown && got != total)
+	// second absence if the two passes never met, even with a stable total.
+	uncertain := totalChanged || got == 0 || (!unknown && got != total) ||
+		(!hitLimit && got != raw) || (hitLimit && !passesMet)
 	missing := make(map[int64]bool)
 	var gone []int64
 	for p, t := range known {
-		if seen[p] {
+		if _, ok := seen[p]; ok {
 			continue
 		}
 		if uncertain && !previous[t.ID] {

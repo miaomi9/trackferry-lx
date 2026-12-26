@@ -704,7 +704,7 @@ func (l *Library) activeMVFolders(ctx context.Context) []string {
 		active = append(active, deploy)
 	}
 	for _, dir := range dirs {
-		if dir == deploy || l.inLibrary(ctx, dir) {
+		if (deploy != "" && within(dir, deploy)) || l.inLibrary(ctx, dir) {
 			continue
 		}
 		active = append(active, dir)

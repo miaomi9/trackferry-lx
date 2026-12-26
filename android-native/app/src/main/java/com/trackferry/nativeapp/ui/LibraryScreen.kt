@@ -252,7 +252,7 @@ fun LibraryScreen(
                 currentTrackId = currentTrackId,
                 activeOutput = activeOutput,
                 onOpenOutputSheet = onOpenOutputSheet,
-                onOpenSearch = { onOpenSearch("") },
+                onOpenSearch = onOpenSearch,
                 onOpenAlbum = { route = LibraryRoute.AlbumDetail(it) },
                 onOpenArtist = { route = LibraryRoute.ArtistDetail(it) },
                 onOpenPlaylist = { route = LibraryRoute.PlaylistDetail(it) },
@@ -388,7 +388,7 @@ fun LibraryScreen(
                         onPlayTracks = { list, idx -> onPlayQueue(list, idx) },
                         onSyncNow = { actions?.syncNeteasePlaylist(ne.id) ?: Result.failure(IllegalStateException("未连接服务器")) },
                         onUnfollow = { actions?.unfollowNeteasePlaylist(ne.id) ?: Result.failure(IllegalStateException("未连接服务器")) },
-                        onOpenSearch = { onOpenSearch("") },
+                        onOpenSearch = onOpenSearch,
                     )
                 } else {
                     route = LibraryRoute.PlaylistsCatalog
@@ -415,7 +415,7 @@ fun LibraryScreen(
                     onPlayTracks = { list, idx -> onPlayQueue(list, idx) },
                     onSyncNow = { Result.success(Unit) },
                     onUnfollow = { Result.failure(UnsupportedOperationException()) },
-                    onOpenSearch = { onOpenSearch("") },
+                    onOpenSearch = onOpenSearch,
                     online = sh,
                     onlineBackLabel = r.parent?.name ?: "搜索",
                     onOpenOnlineShelf = { route = LibraryRoute.OnlineShelfDetail(it, parent = sh) },
@@ -423,53 +423,51 @@ fun LibraryScreen(
             }
 
             LibraryRoute.Favorites -> {
-                var favs by remember(mirrorRepository) {
-                    mutableStateOf(library.tracks.filter { it.isFavorite }.let { ClientApiService.FavoritePage(it, it.size) })
-                }
-                var favoriteSource by rememberSaveable { mutableStateOf("") }
-                var favoriteRequest by remember { mutableIntStateOf(0) }
-                var favoriteStatus by remember { mutableStateOf<String?>(null) }
-                LaunchedEffect(library.tracks, library.catalogRevision, mirrorRepository, favoriteRequest) {
-                    if (mirrorRepository == null) {
-                        if (favoriteSource.isNotEmpty()) favoriteSource = ""
-                        favs = library.tracks.filter { it.isFavorite }.let { ClientApiService.FavoritePage(it, it.size) }
-                        return@LaunchedEffect
-                    }
-                    val requestedSource = favoriteSource
-                    favoriteStatus = "正在读取收藏…"
-                    mirrorRepository.readFavorites(source = requestedSource).onSuccess {
-                        // 服务端总是回完整来源；旧服务端没带时留着刚才那排，筛选条不消失
-                        favs = if (it.sources.isEmpty() && favs.sources.isNotEmpty()) it.copy(sources = favs.sources) else it
-                        favoriteStatus = null
-                    }.onFailure {
-                        val local = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { mirrorRepository.favoriteTracks().orEmpty() }
-                        val keptSources = favs.sources
-                        favs = ClientApiService.FavoritePage(local, local.size, sources = keptSources)
-                        favoriteStatus = "收藏读取失败，仅显示本地曲库中的收藏"
-                        // 退回本机曲库时改回“全部收藏”，免得筛选还停在没读到的来源上
-                        if (requestedSource.isNotEmpty()) favoriteSource = ""
-                    }
+                var source by rememberSaveable { mutableStateOf("") }
+                var sources by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
+                val active = LocalTabActive.current
+                val session = LocalListSession.current
+                val state = remember(source, mirrorRepository, session) { FavoritePages(sources) }
+                val scope = androidx.compose.runtime.key(state, active) { rememberCoroutineScope() }
+                LaunchedEffect(state, active, library.tracks, library.catalogRevision, state.request) {
+                    if (!active) return@LaunchedEffect
+                    state.load(mirrorRepository, library, source)
+                    sources = state.page.sources
                 }
                 FavoritesDetailScreen(
-                    page = favs,
-                    source = favoriteSource,
-                    onSource = { id ->
-                        if (id != favoriteSource) {
-                            favs = ClientApiService.FavoritePage(emptyList(), 0, sources = favs.sources)
-                            favoriteStatus = "正在读取收藏…"
-                            favoriteSource = id
-                            favoriteRequest += 1
+                    page = state.page,
+                    source = source,
+                    onSource = { source = it },
+                    onOpenSearch = onOpenSearch,
+                    status = state.status,
+                    busy = state.loading,
+                    local = state.local,
+                    onMore = { state.more() },
+                    onRetry = { state.retry() },
+                    onPlay = { song ->
+                        if (!state.playing && active) scope.launch {
+                            state.playing = true
+                            try {
+                                playbackResult {
+                                    val (queue, start) = favoriteQueue(state.page, song) {
+                                        when {
+                                            mirrorRepository == null -> library.tracks.filter { it.isFavorite }
+                                            state.local -> mirrorRepository.favoriteTracks().orEmpty()
+                                            else -> mirrorRepository.readFavorites(source = source).getOrThrow().tracks
+                                        }
+                                    }
+                                    session?.checkCurrent()
+                                    onPlayQueue(queue, start)
+                                }.onFailure { application?.playbackStore?.setErrorMessage(it.message ?: "收藏读取失败") }
+                            } finally { state.playing = false }
                         }
                     },
-                    onOpenSearch = onOpenSearch,
-                    status = favoriteStatus,
                     fallbackArtwork = library.tracks.firstOrNull()?.artwork
                         ?: ArtworkPalette(Color(0xFF3E2628), Color(0xFF1F1619), Color(0xFFEC6A5C)),
                     currentTrackId = currentTrackId,
                     activeOutput = activeOutput,
                     onOpenOutputSheet = onOpenOutputSheet,
                     onBack = { route = LibraryRoute.Root },
-                    onPlayFromIndex = { list, idx -> onPlayQueue(list, idx) },
                     onToggleFavorite = onToggleFavorite,
                     onOpenTrackMenu = openMenu,
                 )
@@ -611,7 +609,7 @@ private fun LibraryHomeContent(
     currentTrackId: String?,
     activeOutput: OutputTarget,
     onOpenOutputSheet: () -> Unit,
-    onOpenSearch: () -> Unit,
+    onOpenSearch: (String) -> Unit,
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenPlaylist: (String) -> Unit,
@@ -656,31 +654,42 @@ private fun LibraryHomeContent(
     var favorites by remember(mirrorRepository) { mutableStateOf(library.tracks.filter { it.isFavorite }) }
     var favoriteTotal by remember(mirrorRepository) { mutableStateOf<Int?>(null) }
     val favoriteAction = LocalTrackFerryActions.current?.toggleFavorite
-    val favoriteScope = rememberCoroutineScope()
+    var preview by remember(mirrorRepository) { mutableStateOf<ClientApiService.FavoritePage?>(null) }
+    val actions = LocalTrackFerryActions.current
+    val active = LocalTabActive.current
+    val favoriteScope = androidx.compose.runtime.key(active) { rememberCoroutineScope() }
     LaunchedEffect(mirrorRepository, library.tracks, library.catalogRevision, isLive) {
         if (mirrorRepository == null) {
             favorites = library.tracks.filter { it.isFavorite }
             favoriteTotal = favorites.size
         } else {
             mirrorRepository.readFavorites(12).onSuccess {
+                preview = it
                 favorites = it.tracks
                 favoriteTotal = it.total
             }.onFailure {
+                preview = null
                 favorites = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { mirrorRepository.favoriteTracks(12).orEmpty() }
                 favoriteTotal = null
             }
         }
     }
-    fun playFavorites(index: Int) {
-        val selected = favorites.getOrNull(index) ?: return
+    fun playFavorites(index: Int? = null) {
+        val selected = index?.let(favorites::getOrNull)
+        if (selected?.sourceKey == "missing") {
+            onOpenSearch("${selected.title} ${selected.artist}".trim())
+            return
+        }
+        if (!active) return
         favoriteScope.launch {
-            val all = if (mirrorRepository == null || favoriteTotal == favorites.size) favorites
-                else mirrorRepository.readFavorites().getOrNull()?.tracks
-                    ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { mirrorRepository.favoriteTracks().orEmpty() }
-            val playable = all.filterNot { it.sourceKey == "missing" }
-            val start = playable.indexOfFirst { it.id == selected.id }
-            if (start >= 0) onPlayQueue(playable, start)
-            else app?.playbackStore?.setErrorMessage("这首歌暂时无法播放")
+            playbackResult {
+                val shown = preview ?: ClientApiService.FavoritePage(favorites, favoriteTotal ?: (favorites.size + 1))
+                val (queue, start) = favoriteQueue(shown, selected) {
+                    if (preview == null) mirrorRepository?.favoriteTracks().orEmpty()
+                    else checkNotNull(mirrorRepository).readFavorites().getOrThrow().tracks
+                }
+                onPlayQueue(queue, start)
+            }.onFailure { app?.playbackStore?.setErrorMessage(it.message ?: "收藏读取失败") }
         }
     }
     var drawRequest by remember { mutableStateOf(0) }
@@ -853,7 +862,7 @@ private fun LibraryHomeContent(
                         .fillMaxWidth()
                         .height(DesignTokens.Layout.searchBoxHeightDp)
                         .spec(id = "library.search", radius = DesignTokens.Layout.searchBoxRadiusDp)
-                        .clickable(onClick = onOpenSearch),
+                        .clickable { onOpenSearch("") },
                 ) {
                     Row(
                         modifier = Modifier
@@ -980,7 +989,7 @@ private fun LibraryHomeContent(
                                 .heightIn(min = DesignTokens.Layout.folderGlyphLargeDp)
                                 .clip(CircleShape)
                                 .background(palette.ink.copy(alpha = if (palette.isDark) 0.15f else 0.10f))
-                                .clickable { playFavorites(favorites.indexOfFirst { it.sourceKey != "missing" }) }
+                                .clickable { playFavorites() }
                                 .padding(horizontal = DesignTokens.Layout.space3xlDp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
@@ -1015,7 +1024,12 @@ private fun LibraryHomeContent(
                         Column(modifier = Modifier.fillMaxWidth()) {
                             pageTracks.forEachIndexed { localIdx, track ->
                                 val globalIdx = pageIndex * 4 + localIdx
-                                LibraryPagedTrackRow(
+                                val row = preview?.takeIf { page -> page.rows.any { !it.linked } }?.rows?.getOrNull(globalIdx)
+                                val start = { playFavorites(globalIdx) }
+                                if (row != null) FavoriteEntryRow(
+                                    row = row, isCurrent = track.id == currentTrackId, onClick = start,
+                                    onOpenMenu = { actions?.openEntryMenu?.invoke(track, start, null, null) ?: onOpenTrackMenu(track) },
+                                ) else LibraryPagedTrackRow(
                                     track = track,
                                     isPlayingCurrent = track.id == currentTrackId,
                                     showDivider = localIdx < pageTracks.lastIndex,

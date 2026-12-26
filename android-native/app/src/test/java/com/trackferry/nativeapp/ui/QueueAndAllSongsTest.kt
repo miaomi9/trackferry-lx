@@ -5,6 +5,7 @@ import com.trackferry.nativeapp.core.ListRules
 import com.trackferry.nativeapp.data.NetworkRepository
 import com.trackferry.nativeapp.model.ArtworkPalette
 import com.trackferry.nativeapp.model.LibrarySnapshot
+import com.trackferry.nativeapp.network.ClientApiService
 import com.trackferry.nativeapp.model.Track
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -20,6 +21,18 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class QueueAndAllSongsTest {
+    @Test fun favoritesAppendKeepsOffsetAndPlaybackUsesWholeSelection() = runBlocking {
+        val first = ClientApiService.parseFavoritePage("""{"tracks":[{"id":"1","title":"甲"}],"total":3}""")
+        val more = ClientApiService.parseFavoritePage("""{"tracks":[{"id":"1","title":"甲"},{"id":"2","title":"乙"}],"total":3}""", from = 1)
+        val loaded = first.append(more)
+        assertEquals(3, loaded.next)
+        assertEquals(2, loaded.tracks.size)
+        val (queue, index) = favoriteQueue(first, first.tracks.single()) { loaded.tracks.reversed() }
+        assertEquals(2, queue.size)
+        assertEquals(1, index)
+        assertEquals(0, favoriteQueue(loaded, null) { error("不应再次读取") }.second)
+    }
+
     @Test fun gridJumpUsesServerPageAndMirrorDiscardsStaleCursor() = runBlocking {
         val grid = catalogGrid(JSONObject("""{"page":3,"pages":3,"total":49,"items":[{"name":"Singer","tracks":42}]}"""), true, "")
         assertEquals(3, grid.page)

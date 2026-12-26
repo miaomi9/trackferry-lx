@@ -75,6 +75,7 @@ import com.trackferry.nativeapp.data.NetworkRepository
 import com.trackferry.nativeapp.network.AdminApiHelper
 import com.trackferry.nativeapp.network.ClientApiService
 import com.trackferry.nativeapp.network.ListAbout
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -896,7 +897,7 @@ internal fun NeteasePlaylistDetailScreen(
     onPlayTracks: (List<Track>, Int) -> Unit,
     onSyncNow: suspend () -> Result<Unit>,
     onUnfollow: suspend () -> Result<Unit>,
-    onOpenSearch: () -> Unit,
+    onOpenSearch: (String) -> Unit,
     online: OnlineShelf? = null,
     onlineBackLabel: String = "搜索",
     onOpenOnlineShelf: (OnlineShelf) -> Unit = {},
@@ -933,10 +934,19 @@ internal fun NeteasePlaylistDetailScreen(
     var about by remember(playlist.id) { mutableStateOf<ListAbout?>(null) }
     WaterBackdrop(shownCover?.takeIf { it.isNotBlank() }?.let { WaterPicture.Cover(it, playlist.artwork) })
 
-    LaunchedEffect(playlist.id, isLive, syncNonce) {
-        if (!isLive || app == null) return@LaunchedEffect
+    val session = LocalListSession.current
+    val active = LocalTabActive.current
+    var readError by remember(playlist.id, session) { mutableStateOf<String?>(null) }
+    var syncError by remember(playlist.id, playlist.syncError) { mutableStateOf(playlist.syncError) }
+    var reading by remember(playlist.id, session) { mutableStateOf(isLive && session != null) }
+    LaunchedEffect(playlist.id, isLive, syncNonce, session, active) {
+        if (!active || !isLive || app == null || session == null) return@LaunchedEffect
+        reading = true
+        readError = null
         val encId = URLEncoder.encode(playlist.id, "UTF-8").replace("+", "%20")
-        AdminApiHelper.requestJson(app, "GET", "/api/lists/$encId").onSuccess { root ->
+        playbackResult {
+            val root = session.request("GET", "/api/lists/$encId")
+            check(root.has("entries") || root.has("summary")) { "没有读到曲目" }
             about = ListAbout.from(root)
             canManage = root.optBoolean("can_manage", false)
             randomExcluded = root.optBoolean("random_excluded", false)
@@ -946,6 +956,7 @@ internal fun NeteasePlaylistDetailScreen(
                 sortByTitle = l.optBoolean("by_title", false)
             }
             val listObj = root.optJSONObject("list") ?: root
+            syncError = listObj.optString("sync_error").takeIf { it.isNotBlank() }
             if (online != null) {
                 listObj.optString("name").takeIf { it.isNotBlank() }?.let { shownName = it }
                 listObj.optString("from").takeIf { it.isNotBlank() }?.let { shownFrom = it }
@@ -960,7 +971,7 @@ internal fun NeteasePlaylistDetailScreen(
             val entriesArr = root.optJSONArray("entries")
             val baseUrl = app.activeBaseUrl()
             val qualityKey = app.playbackStore.state.value.qualityTier.key
-            val parsedEntries = buildList {
+            val parsedEntries = withContext(Dispatchers.Default) { buildList {
                 if (entriesArr != null) {
                     for (i in 0 until entriesArr.length()) {
                         val e = entriesArr.optJSONObject(i) ?: continue
@@ -1043,7 +1054,7 @@ internal fun NeteasePlaylistDetailScreen(
                         )
                     }
                 }
-            }
+            } }
             if (parsedEntries.isNotEmpty() || entriesArr != null) {
                 remoteEntries = parsedEntries
             }
@@ -1063,7 +1074,8 @@ internal fun NeteasePlaylistDetailScreen(
                     missing = parsedEntries.count { it.state == "missing" },
                 )
             }
-        }
+        }.onFailure { readError = it.message ?: "读取失败" }
+        reading = false
     }
 
     fun syncNeteaseListening(ordered: Boolean = orderedOnce, rememberProg: Boolean = rememberProgress, byTitle: Boolean = sortByTitle) {
@@ -1124,6 +1136,13 @@ internal fun NeteasePlaylistDetailScreen(
                 }
             }
 
+            readError?.let { message -> item(key = "ne_error") {
+                ListMessage(message, failed = true) { PwaButton("重试", small = true, onClick = { syncNonce++ }) }
+            } }
+            if (remoteEntries == null && playlist.entries.isEmpty() && (reading || readError != null)) {
+                if (reading) item { LoadingState("正在加载…") }
+                return@LazyColumn
+            }
             item(key = "ne_head") {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -1214,7 +1233,10 @@ internal fun NeteasePlaylistDetailScreen(
                                                 statusNotice = "刷新好了"
                                                 syncNonce += 1
                                             }
-                                            .onFailure { statusNotice = it.message ?: "刷新失败" }
+                                            .onFailure {
+                                                statusNotice = it.message ?: "刷新失败"
+                                                syncNonce++
+                                            }
                                     } finally {
                                         syncing = false
                                     }
@@ -1328,20 +1350,13 @@ internal fun NeteasePlaylistDetailScreen(
                 )
             }
 
+            syncError?.takeIf { it.isNotBlank() }?.let { error -> item(key = "ne_sync_error") {
+                ListMessage("上次刷新没成，先用着之前同步的", error)
+            } }
             val deadCount = effectiveEntries.count { it.why != null }
             if (deadCount > 0) {
                 item(key = "ne_dead") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(DesignTokens.Layout.sheetHandleHeightDp + DesignTokens.Layout.dockCapsulePaddingDp / 2))
-                            .background(palette.ink.copy(alpha = if (palette.isDark) 0.08f else 0.06f))
-                            .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.playerCoverRadiusDp),
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                    ) {
-                        Text(text = "有 $deadCount 首刚试过放不了，放的时候会自动跳过", color = palette.inkBright, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.Medium)
-                        Text(text = "多是会员歌，或者平台下架了，别家也找不到。半天后会再试；点那一首可以去搜别的版本，补进曲库也能放。", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
-                    }
+                    SkippedSongs(deadCount)
                 }
             }
 
@@ -1366,7 +1381,7 @@ internal fun NeteasePlaylistDetailScreen(
                             app?.playbackController?.playQueue(playableTracks, trackIdx, playlistId = playlist.id, ordered = orderedOnce)
                                 ?: onPlayTracks(playableTracks, trackIdx)
                         } else {
-                            onOpenSearch()
+                            onOpenSearch("${entry.title} ${entry.artist}".trim())
                         }
                     },
                 )
@@ -1412,7 +1427,7 @@ internal fun NeteasePlaylistDetailScreen(
                                         entry = entry,
                                         isCurrent = false,
                                         showDivider = idx < missingEntries.lastIndex,
-                                        onClick = onOpenSearch,
+                                        onClick = { onOpenSearch("${entry.title} ${entry.artist}".trim()) },
                                     )
                                 }
                             }
@@ -1466,6 +1481,28 @@ internal fun NeteasePlaylistDetailScreen(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SkippedSongs(count: Int) = ListMessage(
+    "有 $count 首刚试过放不了，放的时候会自动跳过",
+    "多是会员歌，或者平台下架了，别家也找不到。半天后会再试；点那一首可以去搜别的版本，补进曲库也能放。",
+)
+
+@Composable
+private fun ListMessage(title: String, detail: String? = null, failed: Boolean = false, action: @Composable () -> Unit = {}) {
+    val palette = LocalPalette.current
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(DesignTokens.Layout.sheetHandleHeightDp + DesignTokens.Layout.dockCapsulePaddingDp / 2))
+            .background(palette.ink.copy(alpha = if (palette.isDark) 0.08f else 0.06f))
+            .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.playerCoverRadiusDp),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+    ) {
+        Text(title, color = if (failed) palette.bad else palette.inkBright, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.Medium)
+        if (detail != null) Text(detail, color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
+        action()
+    }
+}
+
 @Composable
 private fun SumLineRow(summary: SyncedPlaylistSummary) {
     val palette = LocalPalette.current
@@ -2649,18 +2686,32 @@ internal fun FavoritesDetailScreen(
     activeOutput: OutputTarget,
     onOpenOutputSheet: () -> Unit,
     onBack: () -> Unit,
-    onPlayFromIndex: (List<Track>, Int) -> Unit,
+    busy: Boolean,
+    local: Boolean,
+    onMore: () -> Unit,
+    onRetry: () -> Unit,
+    onPlay: (Track?) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onOpenTrackMenu: (Track) -> Unit,
 ) {
-    val favoriteAction = LocalTrackFerryActions.current?.toggleFavorite
+    val actions = LocalTrackFerryActions.current
+    val favoriteAction = actions?.toggleFavorite
     val palette = LocalPalette.current
     val tracks = page.tracks
     val sources = remember(page.sources) { listOf("" to "全部收藏") + page.sources }
-    val playable = remember(tracks) { tracks.filterNot { it.sourceKey == "missing" } }
+    val list = rememberLazyListState()
+    val active = LocalTabActive.current
+    if (active && !busy && (status == null || local) && page.next < page.total) LaunchedEffect(page.next, source) {
+        androidx.compose.runtime.snapshotFlow {
+            val layout = list.layoutInfo
+            (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >= layout.totalItemsCount - 10 && layout.totalItemsCount > 0
+        }.first { it }
+        onMore()
+    }
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
 
     LazyColumn(
+        state = list,
         flingBehavior = rememberIosFlingBehavior(),
         contentPadding = PaddingValues(
             start = DesignTokens.Layout.gutterDp,
@@ -2705,17 +2756,17 @@ internal fun FavoritesDetailScreen(
                         lineHeight = DesignTokens.TypeSize.listHeadingLineHeight,
                         fontWeight = FontWeight(520),
                     )
-                    Text(
+                    if ((!local || page.total == page.next) && (!busy || tracks.isNotEmpty())) Text(
                         text = "${grouped(page.total)} 首",
                         color = palette.ink2,
                         fontSize = DesignTokens.TypeSize.body,
                     )
-                    if (playable.isNotEmpty()) {
+                    if (page.total > 0) {
                         PwaButton(
                             text = "播放收藏",
                             kind = PwaBtnKind.Default,
                             icon = TfIcon.Play,
-                            onClick = { onPlayFromIndex(playable, 0) },
+                            onClick = { onPlay(null) },
                         )
                     }
                     if (tracks.isNotEmpty()) {
@@ -2746,7 +2797,7 @@ internal fun FavoritesDetailScreen(
                 PwaKindChips(
                     options = sources.map { it.second },
                     selected = sources[at].second,
-                    onSelect = { name -> sources.firstOrNull { it.second == name }?.let { onSource(it.first) } },
+                    onSelect = { name -> sources.firstOrNull { it.second == name }?.let { list.requestScrollToItem(0); onSource(it.first) } },
                 )
             }
         }
@@ -2754,10 +2805,8 @@ internal fun FavoritesDetailScreen(
             Text("${page.unavailable.joinToString("、")}的收藏暂时读不到", color = palette.ink2, fontSize = DesignTokens.TypeSize.body,
                 modifier = Modifier.padding(bottom = DesignTokens.Layout.spaceXlDp))
         }
-        if (status != null) {
-            item(key = "fav_status") { Text(status, color = palette.ink2, fontSize = DesignTokens.TypeSize.body, modifier = Modifier.padding(bottom = DesignTokens.Layout.spaceXlDp)) }
-        }
-        if (tracks.isEmpty() && status == null) {
+        if (tracks.isEmpty() && busy) item { LoadingState("正在读取收藏…") }
+        if (tracks.isEmpty() && !busy && status == null) {
             item(key = "fav_empty") {
                 Text(
                     text = "还没有收藏。",
@@ -2767,21 +2816,17 @@ internal fun FavoritesDetailScreen(
                 )
             }
         } else {
-            keyedItemsIndexed(
-                items = tracks,
-                key = { index, track -> "fav_${track.id}_$index" },
-                contentType = { _, _ -> "detail_track" },
-            ) { idx, track ->
-                val play = {
-                    if (track.sourceKey != "missing") onPlayFromIndex(playable, tracks.take(idx).count { it.sourceKey != "missing" })
-                }
+            items(tracks.size, key = { "fav_${tracks[it].id}_$it" }) { idx ->
+                val track = tracks[idx]
+                val play = { onPlay(track) }
+                val menu = { actions?.openEntryMenu?.invoke(track, play, null, null) ?: onOpenTrackMenu(track) }
                 if (page.mixed) FavoriteEntryRow(
                     row = page.rows[idx],
                     isCurrent = track.id == currentTrackId,
                     onClick = {
                         if (page.rows[idx].state == "missing") onOpenSearch("${track.title} ${track.artist}".trim()) else play()
                     },
-                    onOpenMenu = { onOpenTrackMenu(track) },
+                    onOpenMenu = menu,
                 ) else DetailTrackRow(
                     track = track,
                     indexNumber = null,
@@ -2790,16 +2835,22 @@ internal fun FavoritesDetailScreen(
                     showDivider = idx < tracks.lastIndex,
                     onClick = play,
                     onToggleFavorite = { favoriteAction?.invoke(track) ?: onToggleFavorite(track.id) },
-                    onOpenMenu = { onOpenTrackMenu(track) },
+                    onOpenMenu = menu,
                 )
             }
         }
+        if (status != null) item(key = "fav_status") {
+            Column {
+                Text(status, color = palette.bad, fontSize = DesignTokens.TypeSize.body)
+                PwaButton(text = "重试", enabled = !busy, onClick = onRetry)
+            }
+        } else if (busy && tracks.isNotEmpty()) item { PlaybackSpinner() }
     }
 }
 
 /** 收藏里带来源的一行：歌手 · 收藏在哪，右边是曲库、平台或放不了。取消收藏在右边的菜单里，同网页。 */
 @Composable
-private fun FavoriteEntryRow(
+internal fun FavoriteEntryRow(
     row: ClientApiService.FavoriteRow,
     isCurrent: Boolean,
     onClick: () -> Unit,

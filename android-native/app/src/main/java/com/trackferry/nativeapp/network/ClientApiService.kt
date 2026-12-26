@@ -775,6 +775,7 @@ class ClientApiService(
         val byName: Boolean,
         val why: String,
         val linked: Boolean,
+        val ref: String = "",
     )
 
     /** [rows] 和 [tracks] 一一对应；旧服务端没有这些信息时是空的。[sources] 是（标识，名字）。 */
@@ -785,9 +786,10 @@ class ClientApiService(
         val sources: List<Pair<String, String>> = emptyList(),
         val unavailable: List<String> = emptyList(),
         val about: ListAbout? = null,
+        val next: Int = tracks.size,
     ) {
         /** 有几个来源，或有不在曲库里的歌时，每行写明来源和状态（规则同网页收藏页）。 */
-        val mixed: Boolean get() = rows.isNotEmpty() && (sources.size > 1 || rows.any { !it.linked })
+        val mixed: Boolean = rows.isNotEmpty() && (sources.size > 1 || rows.any { !it.linked })
     }
 
     suspend fun getFavorites(
@@ -1883,11 +1885,13 @@ class ClientApiService(
                     byName = e.optBoolean("by_name"),
                     why = e.optString("why"),
                     linked = e.optJSONObject("track") != null,
+                    ref = e.optString("ref"),
                 )
             }
             return FavoritePage(
                 tracks = tracks,
                 total = root.optInt("total", from + tracks.size),
+                next = from + tracks.size,
                 rows = rows,
                 sources = named("sources"),
                 unavailable = named("unavailable").map { it.second },

@@ -3537,6 +3537,10 @@ private class SettingsExtraUiState {
     var voiceFormatError by mutableStateOf("")
     var nonMusicWords by mutableStateOf<Int?>(null)
     var acquireStatus by mutableStateOf<JSONObject?>(null)
+    var hookData by mutableStateOf<JSONObject?>(null)
+    var hookReadError by mutableStateOf<String?>(null)
+    val textDrafts = mutableStateMapOf<String, String>()
+    val jsonDrafts = mutableStateMapOf<String, String>()
     var hooksFailing by mutableStateOf(emptySet<String>())
     var push by mutableStateOf<SettingReport?>(null)
     var members by mutableStateOf<Int?>(null)
@@ -3618,6 +3622,7 @@ internal fun buildHookSavePayload(
     keyword: String,
     on: Boolean,
     events: List<String>,
+    templates: Map<String, String>? = null,
 ): JSONObject {
     val isSignedProvider = provider == "dingtalk" || provider == "feishu"
     val trimmedSecret = if (isSignedProvider) signingSecret.trim() else ""
@@ -3634,6 +3639,7 @@ internal fun buildHookSavePayload(
         .put("keyword", if (isSignedProvider) keyword else "")
         .put("on", on)
         .put("events", JSONArray(events))
+        .apply { if (templates != null) put("templates", JSONObject(templates)) }
 }
 
 internal fun resolveFolderOwnTracks(libObj: JSONObject?, orderSize: Int): Int {
@@ -3909,7 +3915,6 @@ fun SettingsSubPage(
     var updateEarly by remember { mutableStateOf(false) }
     var editingHookId by remember { mutableStateOf<String?>(null) }
     var confirmDeleteHookId by remember { mutableStateOf<String?>(null) }
-    var hookPreviewText by remember { mutableStateOf<String?>(null) }
     var hookSecretBanner by remember(libraryScope) { mutableStateOf<String?>(null) }
     var expandedLogSeq by remember { mutableStateOf<Int?>(null) }
     var updateProxyOpen by remember { mutableStateOf(false) }
@@ -5168,6 +5173,50 @@ fun SettingsSubPage(
         }
     }
 
+    suspend fun readHooks() {
+                AdminApiHelper.requestJson(app, "GET", "/api/hooks").onSuccess { obj ->
+                    val arr = obj.optJSONArray("hooks") ?: return@onSuccess
+                    extraUi.hookData = obj
+                    extraUi.hookReadError = null
+                    extraUi.hooksFailing = failingHooks(obj)
+                    hookTargets.clear()
+                    for (i in 0 until arr.length()) {
+                        val h = arr.optJSONObject(i) ?: continue
+                        val evArr = h.optJSONArray("events")
+                        val evs = buildList {
+                            if (evArr != null) {
+                                for (j in 0 until evArr.length()) evArr.optString(j).takeIf { it.isNotBlank() }?.let(::add)
+                            }
+                        }
+                        val tplObj = h.optJSONObject("templates")
+                        val tplMap = buildMap<String, String> {
+                            if (tplObj != null) {
+                                val keys = tplObj.keys()
+                                while (keys.hasNext()) {
+                                    val k = keys.next()
+                                    put(k, tplObj.optString(k))
+                                }
+                            }
+                        }
+                        hookTargets.add(
+                            HookTargetItem(
+                                id = h.optString("id"),
+                                provider = h.optString("provider", "generic"),
+                                name = h.optString("name").ifBlank { h.optString("provider", "推送目标") },
+                                target = h.optString("target").ifBlank { h.optString("url") },
+                                enabled = h.optBoolean("on", true),
+                                events = evs,
+                                keyword = h.optString("keyword", ""),
+                                chatId = h.optString("chat_id", ""),
+                                threadId = h.optInt("thread_id", 0),
+                                hasSigningSecret = h.optBoolean("has_signing_secret", false),
+                                templates = tplMap,
+                            ),
+                        )
+                    }
+                }.onFailure { extraUi.hookReadError = it.message ?: "读取推送设置失败" }
+    }
+
     suspend fun readMembers() {
         if (!canSettings) return
         AdminApiHelper.requestJson(app, "GET", "/api/users").onSuccess { obj ->
@@ -5444,45 +5493,7 @@ fun SettingsSubPage(
                 }
             }
             launch {
-                AdminApiHelper.requestJson(app, "GET", "/api/hooks").onSuccess { obj ->
-                    val arr = obj.optJSONArray("hooks") ?: return@onSuccess
-                    extraUi.hooksFailing = failingHooks(obj)
-                    hookTargets.clear()
-                    for (i in 0 until arr.length()) {
-                        val h = arr.optJSONObject(i) ?: continue
-                        val evArr = h.optJSONArray("events")
-                        val evs = buildList {
-                            if (evArr != null) {
-                                for (j in 0 until evArr.length()) evArr.optString(j).takeIf { it.isNotBlank() }?.let(::add)
-                            }
-                        }
-                        val tplObj = h.optJSONObject("templates")
-                        val tplMap = buildMap<String, String> {
-                            if (tplObj != null) {
-                                val keys = tplObj.keys()
-                                while (keys.hasNext()) {
-                                    val k = keys.next()
-                                    put(k, tplObj.optString(k))
-                                }
-                            }
-                        }
-                        hookTargets.add(
-                            HookTargetItem(
-                                id = h.optString("id"),
-                                provider = h.optString("provider", "generic"),
-                                name = h.optString("name").ifBlank { h.optString("provider", "推送目标") },
-                                target = h.optString("target").ifBlank { h.optString("url") },
-                                enabled = h.optBoolean("on", true),
-                                events = evs,
-                                keyword = h.optString("keyword", ""),
-                                chatId = h.optString("chat_id", ""),
-                                threadId = h.optInt("thread_id", 0),
-                                hasSigningSecret = h.optBoolean("has_signing_secret", false),
-                                templates = tplMap,
-                            ),
-                        )
-                    }
-                }
+                readHooks()
             }
             launch {
                 AdminApiHelper.requestJson(app, "GET", "/api/logs?limit=250").onSuccess { parseServerLogs(it) }
@@ -8790,7 +8801,7 @@ FolderSettingCard(
             )
             val eventWords = mapOf(
                 "song.started" to "音箱开始播放",
-                "song.played" to "本机开始播放",
+                "song.played" to "发出播放请求",
                 "song.finished" to "音箱播放完毕",
                 "song.failed" to "音箱播放失败",
                 "song.missing" to "歌曲未找到",
@@ -8813,10 +8824,260 @@ FolderSettingCard(
                 expanded = isExpanded("hooks"),
                 onToggle = { toggleCard("hooks") },
             ) {
+                fun newHook(provider: String) {
+                    hookDraftName = ""; hookDraftUrl = ""; hookDraftToken = ""; hookDraftChat = ""; hookDraftThread = ""
+                    hookDraftSigning = ""; hookDraftKeyword = ""; hookFormError = null
+                    extraUi.textDrafts.clear(); extraUi.jsonDrafts.clear()
+                    hookDraftEvents.clear(); hookDraftEvents.addAll(listOf("song.failed", "song.missing", "list.sync_failed"))
+                    addingHookProvider = provider
+                }
+                @Composable fun HookForm() {
+                val providerHelp = mapOf(
+                    "dingtalk" to "复制已有自定义群机器人的 Webhook。机器人开启加签或关键词时，填写下面对应的值。",
+                    "feishu" to "在群设置 → 群机器人 → 添加机器人 → 自定义机器人中复制 Webhook。开启签名或关键词时，填写下面对应的值。",
+                    "wecom" to "在企业微信群设置的「消息推送」或「群机器人」中复制 Webhook。",
+                    "telegram" to "用 BotFather 创建机器人，并将它加入接收消息的群组或频道。私聊需要先向机器人发送一条消息。",
+                    "slack" to "在 Slack 应用的 Incoming Webhooks 中添加目标频道，再复制该频道的 Webhook。",
+                    "discord" to "在频道设置 → 整合 → Webhook 中创建 Webhook，再复制地址。",
+                    "generic" to "给 Home Assistant、n8n 或自己的服务发送带 TrackFerry 签名的 JSON。",
+                )
+                if (addingHookProvider != null) {
+                    val pKey = addingHookProvider!!
+                    val pName = providerNames[pKey] ?: pKey
+                    val editingHook = editingHookId?.let { id -> hookTargets.firstOrNull { it.id == id } }
+                    val keepsHookProvider = editingHook != null && editingHook.provider == pKey
+                    val hasSavedSigningSecret = keepsHookProvider && editingHook.hasSigningSecret
+                    Text("推送平台", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
+                    Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
+                    ) {
+                        providerNames.forEach { (key, label) ->
+                            HookPresetChip(
+                                provider = key,
+                                label = label,
+                                selected = key == pKey,
+                                onClick = {
+                                    if (addingHookProvider != key) {
+                                        hookDraftUrl = ""; hookDraftToken = ""; hookDraftSigning = ""
+                                        hookDraftKeyword = editingHook?.takeIf { it.provider == key }?.keyword.orEmpty()
+                                    }
+                                    addingHookProvider = key
+                                    extraUi.hookDraftClearSigning = false
+                                },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+                    Text(
+                        text = providerHelp[pKey].orEmpty(),
+                        color = palette.ink3,
+                        fontSize = DesignTokens.TypeSize.caption,
+                        lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
+                    )
+                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+                    if (pKey == "telegram") {
+                        SubPasswordField(label = if (keepsHookProvider) "Bot Token（留空保留已保存 Token）" else "Bot Token（必填）", value = hookDraftToken, onValueChange = { hookDraftToken = it; hookFormError = null })
+                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                        SubAddressField(label = "聊天 ID（必填）", value = hookDraftChat, onValueChange = { hookDraftChat = it; hookFormError = null })
+                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                        SubAddressField(label = "话题 ID（选填，数字）", value = hookDraftThread, onValueChange = { hookDraftThread = it.filter(Char::isDigit).take(12) })
+                    } else {
+                        SubPasswordField(label = if (keepsHookProvider) "Webhook 地址（留空保留已保存地址）" else "Webhook 地址", value = hookDraftUrl, onValueChange = { hookDraftUrl = it; hookFormError = null })
+                        if (pKey == "dingtalk" || pKey == "feishu") {
+                            Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                            SubPasswordField(
+                                label = if (hasSavedSigningSecret) "签名密钥（留空保留已保存密钥）" else "签名密钥（可选）",
+                                value = hookDraftSigning,
+                                enabled = !extraUi.hookDraftClearSigning,
+                                onValueChange = {
+                                    hookDraftSigning = it
+                                    if (it.isNotBlank()) extraUi.hookDraftClearSigning = false
+                                },
+                            )
+                            if (hasSavedSigningSecret && hookDraftSigning.isBlank()) {
+                                Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "清除已保存签名密钥",
+                                        color = palette.ink2,
+                                        fontSize = DesignTokens.TypeSize.caption,
+                                    )
+                                    TfSwitch(
+                                        checked = extraUi.hookDraftClearSigning,
+                                        onCheckedChange = { extraUi.hookDraftClearSigning = it },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                            SubAddressField(label = "安全关键词（可选）", value = hookDraftKeyword, onValueChange = { hookDraftKeyword = it.take(40) })
+                        }
+                    }
+                    hookFormError?.let { err ->
+                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                        Text(err, color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
+                    }
+                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                    SubAddressField(label = "显示名称（选填）", value = hookDraftName, onValueChange = { hookDraftName = it.take(40) })
+                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
+                    Text("事件订阅（已选 ${hookDraftEvents.size} 项）", color = palette.inkBright, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                    ) {
+                        eventWords.forEach { (evKey, evLabel) ->
+                            val picked = evKey in hookDraftEvents
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
+                                    .background(if (picked) palette.stone else palette.elevated2)
+                                    .clickable {
+                                        if (picked) hookDraftEvents.remove(evKey) else hookDraftEvents.add(evKey)
+                                    }
+                                    .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.trackCoverRadiusDp),
+                            ) {
+                                Text(evLabel, color = if (picked) palette.inkOnStone else palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
+                    val templates = if (pKey == "generic") extraUi.jsonDrafts else extraUi.textDrafts
+                    HookMessages(app, extraUi.hookData, hookDraftEvents.toList(), eventWords, templates, hookDraftKeyword, pKey == "generic", extraUi.savingHookId == null)
+                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
+                        SubActionPill(if (editingHookId != null) "保存修改" else "保存目标", enabled = extraUi.savingHookId == null, accent = true, modifier = Modifier.weight(1f)) {
+                            val saveId = editingHookId
+                            val isEdit = saveId != null
+                            val target = if (pKey == "telegram") hookDraftChat.trim() else hookDraftUrl.trim()
+                            if (pKey == "telegram" && ((!keepsHookProvider && hookDraftToken.isBlank()) || hookDraftChat.isBlank())) {
+                                hookFormError = "Telegram 需要填写 Bot Token 和聊天 ID"
+                                return@SubActionPill
+                            }
+                            if (!keepsHookProvider && pKey != "telegram" && target.isBlank()) {
+                                hookFormError = "请填写 Webhook 地址"
+                                return@SubActionPill
+                            }
+                            if (hookDraftEvents.isEmpty()) {
+                                hookFormError = "请至少勾选一个事件"
+                                return@SubActionPill
+                            }
+                            val saveOn = if (isEdit) extraUi.hookDraftOn else true
+                            val clearSigning = hasSavedSigningSecret && extraUi.hookDraftClearSigning && hookDraftSigning.isBlank()
+                            if (!AdminApiHelper.isLive(app)) {
+                                if (isEdit) {
+                                    val i = hookTargets.indexOfFirst { it.id == editingHookId }
+                                    if (i >= 0) {
+                                        val old = hookTargets[i]
+                                        val nextHasSecret = when {
+                                            pKey != "dingtalk" && pKey != "feishu" -> false
+                                            clearSigning -> false
+                                            hookDraftSigning.isNotBlank() -> true
+                                            else -> keepsHookProvider && old.hasSigningSecret
+                                        }
+                                        hookTargets[i] = old.copy(
+                                            provider = pKey,
+                                            name = hookDraftName.trim().ifBlank { pName },
+                                            target = target.ifBlank { old.target },
+                                            enabled = saveOn,
+                                            events = hookDraftEvents.toList(),
+                                            keyword = hookDraftKeyword.trim(),
+                                            chatId = hookDraftChat.trim(),
+                                            threadId = hookDraftThread.toIntOrNull() ?: 0,
+                                            hasSigningSecret = nextHasSecret,
+                                        )
+                                    }
+                                } else {
+                                    hookTargets.add(
+                                        HookTargetItem(
+                                            id = "hk_${System.currentTimeMillis()}",
+                                            provider = pKey,
+                                            name = hookDraftName.trim().ifBlank { pName },
+                                            target = target,
+                                            enabled = true,
+                                            events = hookDraftEvents.toList(),
+                                            hasSigningSecret = (pKey == "dingtalk" || pKey == "feishu") && hookDraftSigning.isNotBlank(),
+                                        ),
+                                    )
+                                }
+                                hookDraftUrl = ""; hookDraftToken = ""; hookDraftChat = ""; hookDraftThread = ""
+                                hookDraftSigning = ""; extraUi.hookDraftClearSigning = false; extraUi.hookDraftOn = true; hookDraftKeyword = ""; hookDraftName = ""; hookFormError = null
+                                editingHookId = null; addingHookProvider = null
+                            } else {
+                                extraUi.savingHookId = saveId ?: "new"
+                                val submittedTemplates = templates.toMap()
+                                scope.launch {
+                                    val body = buildHookSavePayload(
+                                        provider = pKey,
+                                        name = hookDraftName.trim().ifBlank { pName },
+                                        url = hookDraftUrl.trim(),
+                                        botToken = hookDraftToken.trim(),
+                                        chatId = hookDraftChat.trim(),
+                                        threadId = hookDraftThread.toIntOrNull() ?: 0,
+                                        signingSecret = hookDraftSigning,
+                                        clearSigningSecret = clearSigning,
+                                        keyword = hookDraftKeyword.trim(),
+                                        on = saveOn,
+                                        events = hookDraftEvents.toList(),
+                                        templates = submittedTemplates,
+                                    )
+                                    val reqMethod = if (isEdit) "PUT" else "POST"
+                                    val reqPath = if (isEdit) "/api/hooks/$saveId" else "/api/hooks"
+                                    AdminApiHelper.requestJson(app, reqMethod, reqPath, body)
+                                        .onSuccess { res ->
+                                            val fallbackHasSecret = when {
+                                                pKey != "dingtalk" && pKey != "feishu" -> false
+                                                clearSigning -> false
+                                                hookDraftSigning.isNotBlank() -> true
+                                                else -> hasSavedSigningSecret
+                                            }
+                                            val updated = HookTargetItem(
+                                                id = res.optString("id").ifBlank { saveId ?: "hk_${System.currentTimeMillis()}" },
+                                                provider = pKey,
+                                                name = res.optString("name").ifBlank { hookDraftName.trim().ifBlank { pName } },
+                                                target = res.optString("target").ifBlank { target },
+                                                enabled = res.optBoolean("on", saveOn),
+                                                events = hookDraftEvents.toList(),
+                                                keyword = res.optString("keyword", hookDraftKeyword.trim()),
+                                                chatId = res.optString("chat_id", hookDraftChat.trim()),
+                                                threadId = res.optInt("thread_id", hookDraftThread.toIntOrNull() ?: 0),
+                                                hasSigningSecret = res.optBoolean("has_signing_secret", fallbackHasSecret),
+                                                templates = submittedTemplates,
+                                            )
+                                            val i = hookTargets.indexOfFirst { it.id == updated.id }
+                                            if (i >= 0) hookTargets[i] = updated else hookTargets.add(updated)
+                                            readHooks()
+                                            hookDraftUrl = ""; hookDraftToken = ""; hookDraftChat = ""; hookDraftThread = ""
+                                            hookDraftSigning = ""; extraUi.hookDraftClearSigning = false; extraUi.hookDraftOn = true; hookDraftKeyword = ""; hookDraftName = ""; hookFormError = null
+                                            editingHookId = null; addingHookProvider = null
+                                        }
+                                        .onFailure { err -> hookFormError = err.message ?: "保存推送目标失败" }
+                                    extraUi.savingHookId = null
+                                }
+                            }
+                        }
+                        SubActionPill("取消", modifier = Modifier.weight(1f), enabled = extraUi.savingHookId == null) {
+                            editingHookId = null
+                            extraUi.hookDraftClearSigning = false
+                            extraUi.hookDraftOn = true
+                            extraUi.textDrafts.clear(); extraUi.jsonDrafts.clear()
+                            addingHookProvider = null
+                        }
+                    }
+                }
+                }
+                extraUi.hookReadError?.let { Text(it, color = palette.bad); PwaButton("重试读取", onClick = { scope.launch { readHooks() } }) }
                 if (hookTargets.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
                         hookTargets.forEach { hook ->
-                            Column(
+                            if (editingHookId == hook.id) HookForm() else Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
@@ -8886,14 +9147,23 @@ FolderSettingCard(
                                     fontSize = DesignTokens.TypeSize.caption,
                                 )
                                 Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                                    SubActionPill(if (hook.provider == "generic") "发送测试事件" else "发测试消息") {
+                                HookActivity(hook, extraUi.hookData, eventWords)
+                                var sending by remember(hook.id) { mutableStateOf(false) }
+                                var testEvent by remember(hook.id) { mutableStateOf("") }
+                                if (hook.provider == "generic") {
+                                    val events = listOf("") + hook.events
+                                    SettingPickIndexButton(events.map { if (it.isBlank()) "通用连接测试" else eventWords[it] ?: it },
+                                        events.indexOf(testEvent).coerceAtLeast(0), { testEvent = events[it] }, enabled = !sending)
+                                }
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
+                                    SubActionPill(if (sending) "正在发送…" else if (hook.provider == "generic") "发送测试事件" else "发测试消息", enabled = !sending) {
                                         if (!AdminApiHelper.isLive(app)) {
                                             hookTargets.updateHook(hook.id) { it.copy(statusText = "测试通过（演示）", statusOk = true) }
                                         } else {
                                             hookTargets.updateHook(hook.id) { it.copy(statusText = "正在发送测试…", statusOk = null) }
                                             scope.launch {
-                                                val ev = hook.events.firstOrNull().orEmpty()
+                                                sending = true
+                                                val ev = testEvent
                                                 val path = if (ev.isNotBlank()) "/api/hooks/${hook.id}/try?event=$ev" else "/api/hooks/${hook.id}/try"
                                                 AdminApiHelper.requestJson(app, "POST", path)
                                                     .onSuccess { res ->
@@ -8904,10 +9174,12 @@ FolderSettingCard(
                                                     .onFailure { err ->
                                                         hookTargets.updateHook(hook.id) { it.copy(statusText = err.message ?: "测试失败", statusOk = false) }
                                                     }
+                                                sending = false
+                                                readHooks()
                                             }
                                         }
                                     }
-                                    SubActionPill("编辑") {
+                                    SubActionPill("编辑", enabled = extraUi.savingHookId == null) {
                                         editingHookId = hook.id
                                         addingHookProvider = hook.provider
                                         hookDraftName = hook.name
@@ -8921,7 +9193,9 @@ FolderSettingCard(
                                         hookDraftKeyword = hook.keyword
                                         hookDraftEvents.clear()
                                         hookDraftEvents.addAll(hook.events)
-                                        hookPreviewText = null
+                                        extraUi.textDrafts.clear()
+                                        extraUi.jsonDrafts.clear()
+                                        (if (hook.provider == "generic") extraUi.jsonDrafts else extraUi.textDrafts).putAll(hook.templates)
                                         hookFormError = null
                                     }
                                     if (hook.provider == "generic") {
@@ -8993,257 +9267,8 @@ FolderSettingCard(
                     Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
                 }
 
-                val providerHelp = mapOf(
-                    "dingtalk" to "复制已有自定义群机器人的 Webhook。机器人开启加签或关键词时，填写下面对应的值。",
-                    "feishu" to "在群设置 → 群机器人 → 添加机器人 → 自定义机器人中复制 Webhook。开启签名或关键词时，填写下面对应的值。",
-                    "wecom" to "在企业微信群设置的「消息推送」或「群机器人」中复制 Webhook。",
-                    "telegram" to "用 BotFather 创建机器人，并将它加入接收消息的群组或频道。私聊需要先向机器人发送一条消息。",
-                    "slack" to "在 Slack 应用的 Incoming Webhooks 中添加目标频道，再复制该频道的 Webhook。",
-                    "discord" to "在频道设置 → 整合 → Webhook 中创建 Webhook，再复制地址。",
-                    "generic" to "给 Home Assistant、n8n 或自己的服务发送带 TrackFerry 签名的 JSON。",
-                )
-                if (addingHookProvider != null) {
-                    val pKey = addingHookProvider!!
-                    val pName = providerNames[pKey] ?: pKey
-                    val editingHook = editingHookId?.let { id -> hookTargets.firstOrNull { it.id == id } }
-                    val keepsHookProvider = editingHook != null && editingHook.provider == pKey
-                    val hasSavedSigningSecret = keepsHookProvider && editingHook.hasSigningSecret
-                    Text("推送平台", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
-                    Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
-                    ) {
-                        providerNames.forEach { (key, label) ->
-                            HookPresetChip(
-                                provider = key,
-                                label = label,
-                                selected = key == pKey,
-                                onClick = {
-                                    addingHookProvider = key
-                                    extraUi.hookDraftClearSigning = false
-                                },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-                    Text(
-                        text = providerHelp[pKey].orEmpty(),
-                        color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.caption,
-                        lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
-                    )
-                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-                    if (pKey == "telegram") {
-                        SubPasswordField(label = "Bot Token（必填）", value = hookDraftToken, onValueChange = { hookDraftToken = it; hookFormError = null })
-                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                        SubAddressField(label = "聊天 ID（必填）", value = hookDraftChat, onValueChange = { hookDraftChat = it; hookFormError = null })
-                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                        SubAddressField(label = "话题 ID（选填，数字）", value = hookDraftThread, onValueChange = { hookDraftThread = it.filter(Char::isDigit).take(12) })
-                    } else {
-                        SubAddressField(label = "Webhook 地址", value = hookDraftUrl, onValueChange = { hookDraftUrl = it; hookFormError = null })
-                        if (pKey == "dingtalk" || pKey == "feishu") {
-                            Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                            SubPasswordField(
-                                label = if (hasSavedSigningSecret) "签名密钥（留空保留已保存密钥）" else "签名密钥（可选）",
-                                value = hookDraftSigning,
-                                enabled = !extraUi.hookDraftClearSigning,
-                                onValueChange = {
-                                    hookDraftSigning = it
-                                    if (it.isNotBlank()) extraUi.hookDraftClearSigning = false
-                                },
-                            )
-                            if (hasSavedSigningSecret && hookDraftSigning.isBlank()) {
-                                Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = "清除已保存签名密钥",
-                                        color = palette.ink2,
-                                        fontSize = DesignTokens.TypeSize.caption,
-                                    )
-                                    TfSwitch(
-                                        checked = extraUi.hookDraftClearSigning,
-                                        onCheckedChange = { extraUi.hookDraftClearSigning = it },
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                            SubAddressField(label = "安全关键词（可选）", value = hookDraftKeyword, onValueChange = { hookDraftKeyword = it.take(40) })
-                        }
-                    }
-                    hookFormError?.let { err ->
-                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                        Text(err, color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
-                    }
-                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                    SubAddressField(label = "显示名称（选填）", value = hookDraftName, onValueChange = { hookDraftName = it.take(40) })
-                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
-                    Text("事件订阅（已选 ${hookDraftEvents.size} 项）", color = palette.inkBright, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                    ) {
-                        eventWords.forEach { (evKey, evLabel) ->
-                            val picked = evKey in hookDraftEvents
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                                    .background(if (picked) palette.stone else palette.elevated2)
-                                    .clickable {
-                                        if (picked) hookDraftEvents.remove(evKey) else hookDraftEvents.add(evKey)
-                                    }
-                                    .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.trackCoverRadiusDp),
-                            ) {
-                                Text(evLabel, color = if (picked) palette.inkOnStone else palette.ink2, fontSize = DesignTokens.TypeSize.caption)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                        SubActionPill("预览消息") {
-                            val ev = hookDraftEvents.firstOrNull() ?: "song.started"
-                            if (!AdminApiHelper.isLive(app)) {
-                                hookPreviewText = "【预览】正在播放《树洞》- 林间信号"
-                            } else {
-                                scope.launch {
-                                    val req = JSONObject()
-                                        .put("event", ev)
-                                        .put("keyword", hookDraftKeyword.trim())
-                                    AdminApiHelper.requestJson(app, "POST", "/api/hooks/preview", req)
-                                        .onSuccess { res -> hookPreviewText = res.optString("text").ifBlank { "预览成功" } }
-                                        .onFailure { err -> hookPreviewText = err.message ?: "预览失败" }
-                                }
-                            }
-                        }
-                    }
-                    if (!hookPreviewText.isNullOrBlank()) {
-                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                        Text(hookPreviewText.orEmpty(), color = palette.ink2, fontSize = DesignTokens.TypeSize.micro)
-                    }
-                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                        SubActionPill(if (editingHookId != null) "保存修改" else "保存目标", enabled = extraUi.savingHookId == null, accent = true, modifier = Modifier.weight(1f)) {
-                            val saveId = editingHookId
-                            val isEdit = saveId != null
-                            val target = if (pKey == "telegram") hookDraftChat.trim() else hookDraftUrl.trim()
-                            if (!isEdit && pKey == "telegram" && (hookDraftToken.isBlank() || hookDraftChat.isBlank())) {
-                                hookFormError = "Telegram 需要填写 Bot Token 和聊天 ID"
-                                return@SubActionPill
-                            }
-                            if (!isEdit && pKey != "telegram" && target.isBlank()) {
-                                hookFormError = "请填写 Webhook 地址"
-                                return@SubActionPill
-                            }
-                            if (hookDraftEvents.isEmpty()) {
-                                hookFormError = "请至少勾选一个事件"
-                                return@SubActionPill
-                            }
-                            val saveOn = if (isEdit) extraUi.hookDraftOn else true
-                            val clearSigning = hasSavedSigningSecret && extraUi.hookDraftClearSigning && hookDraftSigning.isBlank()
-                            if (!AdminApiHelper.isLive(app)) {
-                                if (isEdit) {
-                                    val i = hookTargets.indexOfFirst { it.id == editingHookId }
-                                    if (i >= 0) {
-                                        val old = hookTargets[i]
-                                        val nextHasSecret = when {
-                                            pKey != "dingtalk" && pKey != "feishu" -> false
-                                            clearSigning -> false
-                                            hookDraftSigning.isNotBlank() -> true
-                                            else -> keepsHookProvider && old.hasSigningSecret
-                                        }
-                                        hookTargets[i] = old.copy(
-                                            provider = pKey,
-                                            name = hookDraftName.trim().ifBlank { pName },
-                                            target = target.ifBlank { old.target },
-                                            enabled = saveOn,
-                                            events = hookDraftEvents.toList(),
-                                            keyword = hookDraftKeyword.trim(),
-                                            chatId = hookDraftChat.trim(),
-                                            threadId = hookDraftThread.toIntOrNull() ?: 0,
-                                            hasSigningSecret = nextHasSecret,
-                                        )
-                                    }
-                                } else {
-                                    hookTargets.add(
-                                        HookTargetItem(
-                                            id = "hk_${System.currentTimeMillis()}",
-                                            provider = pKey,
-                                            name = hookDraftName.trim().ifBlank { pName },
-                                            target = target,
-                                            enabled = true,
-                                            events = hookDraftEvents.toList(),
-                                            hasSigningSecret = (pKey == "dingtalk" || pKey == "feishu") && hookDraftSigning.isNotBlank(),
-                                        ),
-                                    )
-                                }
-                                hookDraftUrl = ""; hookDraftToken = ""; hookDraftChat = ""; hookDraftThread = ""
-                                hookDraftSigning = ""; extraUi.hookDraftClearSigning = false; extraUi.hookDraftOn = true; hookDraftKeyword = ""; hookDraftName = ""; hookFormError = null
-                                hookPreviewText = null; editingHookId = null; addingHookProvider = null
-                            } else {
-                                extraUi.savingHookId = saveId
-                                scope.launch {
-                                    val body = buildHookSavePayload(
-                                        provider = pKey,
-                                        name = hookDraftName.trim().ifBlank { pName },
-                                        url = hookDraftUrl.trim(),
-                                        botToken = hookDraftToken.trim(),
-                                        chatId = hookDraftChat.trim(),
-                                        threadId = hookDraftThread.toIntOrNull() ?: 0,
-                                        signingSecret = hookDraftSigning,
-                                        clearSigningSecret = clearSigning,
-                                        keyword = hookDraftKeyword.trim(),
-                                        on = saveOn,
-                                        events = hookDraftEvents.toList(),
-                                    )
-                                    val reqMethod = if (isEdit) "PUT" else "POST"
-                                    val reqPath = if (isEdit) "/api/hooks/$saveId" else "/api/hooks"
-                                    AdminApiHelper.requestJson(app, reqMethod, reqPath, body)
-                                        .onSuccess { res ->
-                                            val fallbackHasSecret = when {
-                                                pKey != "dingtalk" && pKey != "feishu" -> false
-                                                clearSigning -> false
-                                                hookDraftSigning.isNotBlank() -> true
-                                                else -> hasSavedSigningSecret
-                                            }
-                                            val updated = HookTargetItem(
-                                                id = res.optString("id").ifBlank { saveId ?: "hk_${System.currentTimeMillis()}" },
-                                                provider = pKey,
-                                                name = res.optString("name").ifBlank { hookDraftName.trim().ifBlank { pName } },
-                                                target = res.optString("target").ifBlank { target },
-                                                enabled = res.optBoolean("on", saveOn),
-                                                events = hookDraftEvents.toList(),
-                                                keyword = res.optString("keyword", hookDraftKeyword.trim()),
-                                                chatId = res.optString("chat_id", hookDraftChat.trim()),
-                                                threadId = res.optInt("thread_id", hookDraftThread.toIntOrNull() ?: 0),
-                                                hasSigningSecret = res.optBoolean("has_signing_secret", fallbackHasSecret),
-                                            )
-                                            val i = hookTargets.indexOfFirst { it.id == updated.id }
-                                            if (i >= 0) hookTargets[i] = updated else hookTargets.add(updated)
-                                            hookDraftUrl = ""; hookDraftToken = ""; hookDraftChat = ""; hookDraftThread = ""
-                                            hookDraftSigning = ""; extraUi.hookDraftClearSigning = false; extraUi.hookDraftOn = true; hookDraftKeyword = ""; hookDraftName = ""; hookFormError = null
-                                            hookPreviewText = null; editingHookId = null; addingHookProvider = null
-                                        }
-                                        .onFailure { err -> hookFormError = err.message ?: "保存推送目标失败" }
-                                    extraUi.savingHookId = null
-                                }
-                            }
-                        }
-                        SubActionPill("取消", modifier = Modifier.weight(1f)) {
-                            editingHookId = null
-                            extraUi.hookDraftClearSigning = false
-                            extraUi.hookDraftOn = true
-                            hookPreviewText = null
-                            addingHookProvider = null
-                        }
-                    }
-                } else if (hookTargets.isEmpty()) {
+                if (addingHookProvider != null && editingHookId == null) HookForm()
+                else if (hookTargets.isEmpty()) {
                     Text("选择推送目标", color = palette.ink2, fontSize = DesignTokens.TypeSize.dockLabelLineHeight)
                     Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
                     @OptIn(ExperimentalLayoutApi::class)
@@ -9260,7 +9285,7 @@ FolderSettingCard(
                                     editingHookId = null
                                     extraUi.hookDraftOn = true
                                     extraUi.hookDraftClearSigning = false
-                                    addingHookProvider = key
+                                    newHook(key)
                                 },
                             )
                         }
@@ -9270,7 +9295,7 @@ FolderSettingCard(
                         editingHookId = null
                         extraUi.hookDraftOn = true
                         extraUi.hookDraftClearSigning = false
-                        addingHookProvider = "generic"
+                        newHook("generic")
                     }
                 }
 

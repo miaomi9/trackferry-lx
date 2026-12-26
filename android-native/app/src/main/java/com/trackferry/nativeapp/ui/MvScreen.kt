@@ -2538,28 +2538,28 @@ private fun MvSkyReflection(
                 val midStart = (1f - midFrac).coerceIn(0f, 1f)
                 val softAt = (1f - softFrac).coerceIn(midStart, 1f)
                 val solidAt = (1f - overlapFrac).coerceIn(softAt, 1f)
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0.00f to Color.Transparent,
+                        midStart to Color.Black.copy(alpha = deep),
+                        softAt to Color.Black.copy(alpha = deep),
+                        solidAt to Color.Black,
+                        1.00f to Color.Black,
+                    ),
+                    blendMode = BlendMode.DstIn,
+                )
+                if (featherSides && size.width > 1f) {
+                    val edgeFrac = maxOf(0.22f, sideFeatherDp.toPx() / size.width).coerceAtMost(0.35f)
                     drawRect(
-                        brush = Brush.verticalGradient(
+                        brush = Brush.horizontalGradient(
                             0.00f to Color.Transparent,
-                            midStart to Color.Black.copy(alpha = deep),
-                            softAt to Color.Black.copy(alpha = deep),
-                            solidAt to Color.Black,
-                            1.00f to Color.Black,
+                            edgeFrac to Color.Black,
+                            1f - edgeFrac to Color.Black,
+                            1.00f to Color.Transparent,
                         ),
                         blendMode = BlendMode.DstIn,
                     )
-                    if (featherSides && size.width > 1f) {
-                        val edgeFrac = maxOf(0.22f, sideFeatherDp.toPx() / size.width).coerceAtMost(0.35f)
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                0.00f to Color.Transparent,
-                                edgeFrac to Color.Black,
-                                1f - edgeFrac to Color.Black,
-                                1.00f to Color.Transparent,
-                            ),
-                            blendMode = BlendMode.DstIn,
-                        )
-                    }
+                }
             },
     ) {
         Box(

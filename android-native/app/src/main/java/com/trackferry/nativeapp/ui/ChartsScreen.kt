@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -51,8 +52,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.trackferry.nativeapp.network.AdminApiHelper
 import com.trackferry.nativeapp.network.ClientApiService
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -121,8 +120,8 @@ private data class ChartPlatformSpec(
 @Composable
 internal fun rememberShuffling(app: TrackFerryApp?): Boolean {
     val store = app?.playbackStore ?: return false
-    val shuffling = remember(store) { store.state.map { it.playMode == PlayMode.Shuffle }.distinctUntilChanged() }
-    return shuffling.collectAsState(store.state.value.playMode == PlayMode.Shuffle).value
+    val playback = store.state.collectAsState()
+    return remember(playback) { derivedStateOf { playback.value.playMode == PlayMode.Shuffle } }.value
 }
 
 @Composable

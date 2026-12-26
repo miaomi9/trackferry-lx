@@ -1761,7 +1761,18 @@ private fun partnerHue(id: Int): Color {
     return hslColor(partnerHueDeg(id), 0.70f, 0.72f)
 }
 
-private const val PARTNERS_PAGE_SIZE = 8
+private const val PARTNERS_PAGE_SIZE = 12
+
+internal fun partnerPages(page: Int, total: Int): List<Int?> = buildList {
+    if (total <= 7) { addAll(1..total); return@buildList }
+    val start = maxOf(2, page - 1)
+    val end = minOf(total - 1, page + 1)
+    add(1)
+    if (start > 2) add(null)
+    addAll(start..end)
+    if (end < total - 1) add(null)
+    add(total)
+}
 
 /**
  * 完整「同路人」全屏页（1:1 复刻 web/src/pages/Partners.tsx）。
@@ -2513,11 +2524,14 @@ fun PartnersFullScreen(
                             fontWeight = FontWeight.Medium,
                         )
                     }
-                    Text(
-                        text = "$safePage / $totalPages · 共 ${wall.size} 位",
-                        color = palette.ink2,
-                        fontSize = DesignTokens.TypeSize.caption,
-                    )
+                    androidx.compose.foundation.layout.FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.Center) {
+                        partnerPages(safePage, totalPages).forEach { number ->
+                            Text(number?.toString() ?: "…", color = if (number == safePage) palette.stone else palette.ink2,
+                                fontSize = DesignTokens.TypeSize.caption, modifier = Modifier
+                                    .clickable(enabled = number != null && number != safePage) { number?.let(goPage) }
+                                    .padding(horizontal = DesignTokens.Layout.spaceMdDp, vertical = DesignTokens.Layout.spaceLgDp))
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .height(DesignTokens.Layout.sheetHandleWidthDp)

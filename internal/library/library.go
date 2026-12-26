@@ -784,6 +784,9 @@ func (l *Library) scan(ctx context.Context) (err error) {
 			}
 			if err != nil {
 				part.Error = err.Error()
+				if part.Added > 0 || part.Removed > 0 {
+					l.loaded = false // other servers may succeed without reloading these changes
+				}
 			}
 		}
 		l.mu.Unlock()
@@ -803,7 +806,7 @@ func (l *Library) scan(ctx context.Context) (err error) {
 		if failed != nil && len(rep.Parts) > 0 && every(rep.Parts, func(p *Report) bool { return p.Error != "" }) {
 			return failed
 		}
-		return nil // each sync loaded what changed; a switch loaded at the start (see Restart)
+		return nil
 	}
 	l.mu.RLock()
 	known := make(map[string]store.TrackRow)

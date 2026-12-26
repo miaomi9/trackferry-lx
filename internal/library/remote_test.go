@@ -113,6 +113,38 @@ func TestUnchangedSyncWritesNothingAndCutShortSyncHeals(t *testing.T) {
 	}
 }
 
+func TestFailedLoadWithUnchangedSecondServer(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	l, _ := newLib(t, nil)
+	f := &fakeRemote{linked: true, songs: makeSongs(1), total: 1}
+	l.Servers = []Server{Feiniu{f}, &fakeServer{linked: true, titles: []string{"另一首"}}}
+	if err := l.Linked(ctx, KindNavidrome); err != nil {
+		t.Fatal(err)
+	}
+	scan(t, l, 2)
+
+	// A bad folder mapping lets the new song reach SQLite but prevents Load.
+	const key = "library.folder_roots"
+	roots, err := l.st.Setting(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.st.SetSetting(ctx, key, "{"); err != nil {
+		t.Fatal(err)
+	}
+	f.songs, f.total = makeSongs(2), 3
+	scan(t, l, 2)
+	if parts := l.Status().Last.Parts; parts[0].Error == "" || parts[1].Error != "" {
+		t.Fatalf("expected only the first server to fail: %+v", parts)
+	}
+	if err := l.st.SetSetting(ctx, key, roots); err != nil {
+		t.Fatal(err)
+	}
+	f.total = 2
+	scan(t, l, 3) // neither server needs to write anything now
+}
+
 // A 飞牛 song left out says why; one without a title comes in under its file's name.
 func TestRemoteSaysWhyASongIsLeftOut(t *testing.T) {
 	t.Parallel()

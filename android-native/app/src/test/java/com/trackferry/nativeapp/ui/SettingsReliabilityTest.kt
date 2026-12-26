@@ -459,13 +459,13 @@ class SettingsReliabilityTest {
         writes.confirm(0)
         val sent = mutableListOf<Int>()
         val firstAnswer = kotlinx.coroutines.CompletableDeferred<Result<Unit>>()
-        writes.offer(1, 0)
+        writes.offer(1)
         val round = async(kotlinx.coroutines.Dispatchers.Unconfined) {
             writes.drain { sent += it; if (it == 1) firstAnswer.await() else Result.success(Unit) }
         }
-        writes.offer(2, 1)
+        writes.offer(2)
         assertNull("已有一轮在发，不能并行再发", writes.drain { Result.failure<Unit>(IllegalStateException("不该发送")) })
-        writes.offer(3, 2)
+        writes.offer(3)
         assertEquals("前一份没回来时不发下一份", listOf(1), sent)
         firstAnswer.complete(Result.failure(Exception("旧的失败")))
         val done = round.await()!!
@@ -478,45 +478,72 @@ class SettingsReliabilityTest {
     fun settingWriteFailureFallsBackToLastConfirmedValue() = kotlinx.coroutines.runBlocking {
         val writes = SettingWrites<Int>()
         writes.confirm(0)
-        writes.offer(1, 0)
+        writes.offer(1)
         val done = writes.drain {
             if (it == 1) {
-                writes.offer(2, 1)
+                writes.offer(2)
                 Result.success(Unit)
             } else Result.failure<Unit>(Exception("没存上"))
         }!!
         assertEquals("没存上", done.error?.message)
-        assertEquals("前一项已经存上，只退回到它", 1, done.rollback)
-
-        // 从没确认过时，退回这一轮改动之前的样子
-        val fresh = SettingWrites<Int>()
-        fresh.offer(5, 4)
-        fresh.offer(6, 5)
-        assertEquals(4, fresh.drain { Result.failure<Unit>(Exception()) }!!.rollback)
+        assertEquals("前一项已经存上，只退回到它", 1, done.confirmed)
     }
 
     @Test
     fun lateSettingReadCannotOverwriteAWrite() = kotlinx.coroutines.runBlocking {
         val writes = SettingWrites<Int>()
-        val quiet = writes.readTicket()
-        assertTrue(writes.canApplyRead(quiet))
-        writes.offer(1, 0)
-        assertFalse("读取开始后有过写入", writes.canApplyRead(quiet))
-        var during: Long? = 0
-        writes.drain { during = writes.readTicket(); Result.success(Unit) }
-        assertFalse("写到一半开始的读取可能是旧值", writes.canApplyRead(during))
-        assertFalse(writes.canApplyRead(quiet))
-        assertTrue("写完再读可以套用", writes.canApplyRead(writes.readTicket()))
+        writes.confirm(0)
+        writes.load({ writes.offer(1); Result.success(9) }) { error("读取开始后有过写入，不该套用") }
+        writes.drain {
+            writes.load({ Result.success(9) }) { error("写到一半开始的读取可能是旧值，不该套用") }
+            Result.success(Unit)
+        }
+        assertEquals(1, writes.confirmed)
+        writes.load({ Result.success(7) }) { it }
+        assertEquals("写完再读可以套用", 7, writes.confirmed)
+    }
+
+    @Test
+    fun settingsCannotBeSubmittedBeforeTheFirstRead() = kotlinx.coroutines.runBlocking {
+        val writes = SettingWrites<Int>()
+        assertFalse(writes.offer(1))
+        assertNull("没读到时什么都不发", writes.drain { Result.failure<Unit>(IllegalStateException("不该发送")) })
+
+        writes.load({ Result.failure<Int>(Exception("连不上")) }) { it }
+        assertEquals("连不上", writes.readError)
+        assertFalse(writes.offer(1))
+
+        writes.load({ Result.success(5) }) { it }
+        assertNull(writes.readError)
+        assertTrue(writes.offer(6))
+        assertNull(writes.drain { Result.success(Unit) }!!.error)
+
+        writes.load({ Result.failure<Int>(Exception("又断了")) }) { it }
+        assertNull("读到过以后，再读失败不收回控件", writes.readError)
+        assertEquals(6, writes.confirmed)
+    }
+
+    @Test
+    fun unreadSettingOffersRetryOnlyAfterFailure() {
+        var error by mutableStateOf<String?>(null)
+        var retries = 0
+        rule.setContent { TrackFerryTheme(ThemePreset.Mist) { SettingUnread(error) { retries++ } } }
+        assertEquals(0, rule.onAllNodesWithText("重试").fetchSemanticsNodes().size)
+        rule.runOnIdle { error = "连不上" }
+        rule.onNodeWithText("连不上").assertExists()
+        rule.onNodeWithText("重试").performClick()
+        rule.runOnIdle { assertEquals(1, retries) }
     }
 
     @Test
     fun cancelledSettingWriteCanStartAgain() = kotlinx.coroutines.runBlocking {
         val writes = SettingWrites<Int>()
-        writes.offer(1, 0)
+        writes.confirm(0)
+        writes.offer(1)
         val job = launch(kotlinx.coroutines.Dispatchers.Unconfined) { writes.drain { kotlinx.coroutines.awaitCancellation(); Result.success(Unit) } }
         job.cancel()
         job.join()
-        writes.offer(2, 1)
+        writes.offer(2)
         assertNull(writes.drain { Result.success(Unit) }!!.error)
         assertEquals(2, writes.confirmed)
     }

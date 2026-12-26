@@ -3469,6 +3469,13 @@ private class SettingsExtraUiState {
     var embyNoticeIsError by mutableStateOf(false)
     var listenError by mutableStateOf<String?>(null)
     val listeningWrites = SettingWrites<ListeningPrefsValues>()
+    var commentsError by mutableStateOf<String?>(null)
+    val commentsWrites = SettingWrites<CommentsPrefsValues>()
+    /** 转存设置和来源顺序也是整份提交，读到过才能改。 */
+    var acquireKnown by mutableStateOf(false)
+    var acquireReadError by mutableStateOf<String?>(null)
+    var orderKnown by mutableStateOf(false)
+    var orderReadError by mutableStateOf<String?>(null)
     var playingError by mutableStateOf<String?>(null)
     val playingWrites = SettingWrites<PlayingPrefsValues>()
     var deviceNameMsgIsError by mutableStateOf(false)
@@ -4185,8 +4192,8 @@ fun SettingsSubPage(
     var acquireSavedMb by remember { mutableIntStateOf(0) }
 
     // 歌曲热评（Comments.tsx）
-    var commentsOn by remember { mutableStateOf(true) }
-    var commentsCovers by remember { mutableStateOf(true) }
+    var commentsOn by remember(libraryScope) { mutableStateOf(true) }
+    var commentsCovers by remember(libraryScope) { mutableStateOf(true) }
 
     // ── 分组 5：设备与安全 状态（主题状态绑定 TrackFerryApp 全局持久化，不再局部假 remember）──
     var transcodeMb by remember { mutableIntStateOf(24) }
@@ -4327,32 +4334,26 @@ fun SettingsSubPage(
         if (app?.serverConfig?.value?.let(::settingsScopeOf) != libraryScope) Result.failure(IllegalStateException("服务器已切换"))
         else AdminApiHelper.requestJson(app, "PUT", path, body)
 
-    suspend fun readListening() {
-        val ticket = extraUi.listeningWrites.readTicket()
-        AdminApiHelper.requestJson(app, "GET", "/api/listening").onSuccess { obj ->
-            if (!extraUi.listeningWrites.canApplyRead(ticket)) return@onSuccess
-            listenOn = obj.optBoolean("listen", listenOn)
-            obj.optLong("interval_ms", 0L).takeIf { it > 0L }?.let { listenIntervalSec = formatSecLabel(it) }
-            listenIdleOn = obj.optBoolean("idle", listenIdleOn)
-            obj.optInt("quiet_min", 0).takeIf { it > 0 }?.let { listenQuietMin = it }
-            obj.optLong("idle_ms", 0L).takeIf { it > 0L }?.let { listenIdleSec = formatSecLabel(it) }
-            listenTogether = obj.optBoolean("together", listenTogether)
-            listenSleepOn = obj.optBoolean("sleep", listenSleepOn)
-            obj.optString("sleep_from").takeIf { it.length == 5 }?.let { listenSleepFrom = it }
-            obj.optString("sleep_to").takeIf { it.length == 5 }?.let { listenSleepTo = it }
-            extraUi.listeningWrites.confirm(currentListening())
-        }
+    suspend fun readListening() = extraUi.listeningWrites.load({ AdminApiHelper.requestJson(app, "GET", "/api/listening") }) { obj ->
+        listenOn = obj.optBoolean("listen", listenOn)
+        obj.optLong("interval_ms", 0L).takeIf { it > 0L }?.let { listenIntervalSec = formatSecLabel(it) }
+        listenIdleOn = obj.optBoolean("idle", listenIdleOn)
+        obj.optInt("quiet_min", 0).takeIf { it > 0 }?.let { listenQuietMin = it }
+        obj.optLong("idle_ms", 0L).takeIf { it > 0L }?.let { listenIdleSec = formatSecLabel(it) }
+        listenTogether = obj.optBoolean("together", listenTogether)
+        listenSleepOn = obj.optBoolean("sleep", listenSleepOn)
+        obj.optString("sleep_from").takeIf { it.length == 5 }?.let { listenSleepFrom = it }
+        obj.optString("sleep_to").takeIf { it.length == 5 }?.let { listenSleepTo = it }
+        currentListening()
     }
 
-    fun saveListening(next: ListeningPrefsValues, previous: ListeningPrefsValues = currentListening()) {
+    fun saveListening(next: ListeningPrefsValues) {
+        val writes = extraUi.listeningWrites
+        val live = AdminApiHelper.isLive(app)
+        if (live && !writes.offer(next)) return
         applyListening(next)
         extraUi.listenError = null
-        val writes = extraUi.listeningWrites
-        if (!AdminApiHelper.isLive(app)) {
-            writes.confirm(next)
-            return
-        }
-        writes.offer(next, previous)
+        if (!live) return
         scope.launch {
             // 离开页面也要把最后一次选择发完
             val done = withContext(NonCancellable) {
@@ -4374,11 +4375,9 @@ fun SettingsSubPage(
                 }
             } ?: return@launch
             extraUi.listenError = done.error?.let { err ->
-                done.rollback?.let(::applyListening)
+                applyListening(done.confirmed)
                 err.message?.takeIf { it.isNotBlank() } ?: "听歌识别设置没有保存，请重试"
             }
-            // 首次读取已经作废、又没存上：重新读一次，别停在默认值
-            if (done.error != null && writes.confirmed == null) readListening()
         }
     }
 
@@ -4390,28 +4389,21 @@ fun SettingsSubPage(
         playingHours = v.hoursLabel
     }
 
-    suspend fun readPlaying() {
-        val ticket = extraUi.playingWrites.readTicket()
-        AdminApiHelper.requestJson(app, "GET", "/api/playing").onSuccess { obj ->
-            if (!extraUi.playingWrites.canApplyRead(ticket)) return@onSuccess
-            playingSingleRandom = obj.optBoolean("single", playingSingleRandom)
-            obj.optString("pool").takeIf { it.isNotBlank() }?.let { playingPool = it }
-            val h = obj.optInt("hours", -1)
-            if (h >= 0) playingHours = if (h == 0) "不限" else "$h 小时"
-            extraUi.playingWrites.confirm(currentPlaying())
-        }
+    suspend fun readPlaying() = extraUi.playingWrites.load({ AdminApiHelper.requestJson(app, "GET", "/api/playing") }) { obj ->
+        playingSingleRandom = obj.optBoolean("single", playingSingleRandom)
+        obj.optString("pool").takeIf { it.isNotBlank() }?.let { playingPool = it }
+        val h = obj.optInt("hours", -1)
+        if (h >= 0) playingHours = if (h == 0) "不限" else "$h 小时"
+        currentPlaying()
     }
 
     fun savePlaying(next: PlayingPrefsValues) {
-        val previous = currentPlaying()
+        val writes = extraUi.playingWrites
+        val live = AdminApiHelper.isLive(app)
+        if (live && !writes.offer(next)) return
         applyPlaying(next)
         extraUi.playingError = null
-        val writes = extraUi.playingWrites
-        if (!AdminApiHelper.isLive(app)) {
-            writes.confirm(next)
-            return
-        }
-        writes.offer(next, previous)
+        if (!live) return
         scope.launch {
             val done = withContext(NonCancellable) {
                 writes.drain { v ->
@@ -4420,10 +4412,39 @@ fun SettingsSubPage(
                 }
             } ?: return@launch
             extraUi.playingError = done.error?.let { err ->
-                done.rollback?.let(::applyPlaying)
+                applyPlaying(done.confirmed)
                 err.message?.takeIf { it.isNotBlank() } ?: "连续播放设置没有保存，请重试"
             }
-            if (done.error != null && writes.confirmed == null) readPlaying()
+        }
+    }
+
+    fun applyComments(v: CommentsPrefsValues) {
+        commentsOn = v.on
+        commentsCovers = v.covers
+    }
+
+    suspend fun readComments() = extraUi.commentsWrites.load({ AdminApiHelper.requestJson(app, "GET", "/api/comments/settings") }) { obj ->
+        CommentsPrefsValues(obj.optBoolean("on", commentsOn), obj.optBoolean("covers", commentsCovers)).also(::applyComments)
+    }
+
+    fun saveComments(next: CommentsPrefsValues) {
+        val writes = extraUi.commentsWrites
+        val live = AdminApiHelper.isLive(app)
+        if (live && !writes.offer(next)) return
+        applyComments(next)
+        extraUi.commentsError = null
+        if (!live) return
+        scope.launch {
+            val done = withContext(NonCancellable) {
+                writes.drain { v ->
+                    putSettings("/api/comments/settings", JSONObject().put("on", v.on).put("covers", v.covers))
+                        .onSuccess { app?.networkRepository?.clearCommentsCache() }
+                }
+            } ?: return@launch
+            extraUi.commentsError = done.error?.let { err ->
+                applyComments(done.confirmed)
+                err.message?.takeIf { it.isNotBlank() } ?: "歌曲热评设置没有保存，请重试"
+            }
         }
     }
 
@@ -4441,6 +4462,8 @@ fun SettingsSubPage(
     fun applyAcquireOverview(obj: JSONObject, tasksOnly: Boolean = false) {
         if (!tasksOnly) {
             obj.optJSONObject("settings")?.let { st ->
+                extraUi.acquireKnown = true
+                extraUi.acquireReadError = null
                 st.optString("place").takeIf { it.isNotBlank() }?.let { acquirePlace = it }
                 acquireAutoFav = st.optBoolean("auto_favorite", acquireAutoFav)
                 acquireAutoPlaylist = st.optBoolean("auto_playlist", acquireAutoPlaylist)
@@ -4503,6 +4526,12 @@ fun SettingsSubPage(
             acquireTasks.clear()
             acquireTasks.addAll(parsed)
         }
+    }
+
+    suspend fun readAcquire() {
+        extraUi.acquireReadError = null
+        AdminApiHelper.requestJson(app, "GET", "/api/acquire").onSuccess(::applyAcquireOverview)
+            .onFailure { if (!extraUi.acquireKnown) extraUi.acquireReadError = it.message?.ifBlank { null } ?: "读取转存设置失败" }
     }
 
     fun refreshAcquireOverview(onDone: ((String?) -> Unit)? = null) {
@@ -4603,6 +4632,7 @@ fun SettingsSubPage(
             if (onSuccessNote != null) acquireScanNote = onSuccessNote
             return
         }
+        if (!extraUi.acquireKnown) return
         val subdirToSend = if (includeSubdir) acquireSubdir.trim() else acquireSubdirSaved
         scope.launch {
             val body = JSONObject()
@@ -4976,6 +5006,8 @@ fun SettingsSubPage(
             folderScanInterval = lbl
         }
         useObj?.let { use ->
+            extraUi.orderKnown = true
+            extraUi.orderReadError = null
             feiniuServing = use.optBoolean("feiniu", feiniuServing)
             folderServing = use.optBoolean("folder", folderServing)
             val srvsArr = use.optJSONArray("servers")
@@ -5117,6 +5149,7 @@ fun SettingsSubPage(
         if (!AdminApiHelper.isLive(app)) return
         val res = AdminApiHelper.requestJson(app, "GET", "/api/library")
         res.onSuccess { if (scanOnly) applyFolderScan(it) else applyLibraryJson(it) }
+            .onFailure { if (!scanOnly && !extraUi.orderKnown) extraUi.orderReadError = it.message?.ifBlank { null } ?: "读取来源顺序失败" }
         val lib = res.getOrNull()?.optJSONObject("library")
         if (extraUi.folderScanning || lib?.opt("running") is Boolean) {
             val progress = folderScanProgress(lib)
@@ -5144,7 +5177,7 @@ fun SettingsSubPage(
     }
 
     // 非沙盒模式同步真实 NAS 设置状态：成员只拉取允许的个人/通用接口，管理员接口仅在 canSettings 时请求
-    LaunchedEffect(app, serverConfig.isSandboxMode, serverConfig.lanUrl, serverConfig.wanUrl, libraryScope, canSettings) {
+    LaunchedEffect(app, serverConfig.isSandboxMode, serverConfig.lanUrl, serverConfig.wanUrl, libraryScope, canSettings, liveMode) {
         if (!AdminApiHelper.isLive(app)) return@LaunchedEffect
         coroutineScope {
             // ── 成员与管理员共用接口 ──
@@ -5330,12 +5363,7 @@ fun SettingsSubPage(
                     extraUi.push = pushReport(it.optBoolean("enabled"), it.optBoolean("has_token"))
                 }
             }
-            launch {
-                AdminApiHelper.requestJson(app, "GET", "/api/comments/settings").onSuccess { obj ->
-                    commentsOn = obj.optBoolean("on", commentsOn)
-                    commentsCovers = obj.optBoolean("covers", commentsCovers)
-                }
-            }
+            launch { readComments() }
             launch { readHome() }
             launch { readListening() }
             launch { readPlaying() }
@@ -5380,9 +5408,7 @@ fun SettingsSubPage(
                     }
                 }
             }
-            launch {
-                AdminApiHelper.requestJson(app, "GET", "/api/acquire").onSuccess(::applyAcquireOverview)
-            }
+            launch { readAcquire() }
             launch {
                 AdminApiHelper.requestJson(app, "GET", "/api/storage").onSuccess { obj ->
                     if (obj.has("used_bytes")) extraUi.storageUsed = obj.optLong("used_bytes")
@@ -6376,6 +6402,13 @@ FolderSettingCard(
                     expanded = isExpanded("order"),
                     onToggle = { toggleCard("order") },
                 ) {
+                    if (liveMode && !extraUi.orderKnown) {
+                        SettingUnread(extraUi.orderReadError) {
+                            extraUi.orderReadError = null
+                            scope.launch { refreshLibraryCardState() }
+                        }
+                        return@SettingAccordionCard
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         effectiveOrder.forEachIndexed { idx, key ->
                             Row(
@@ -7412,14 +7445,17 @@ FolderSettingCard(
             }
 
             item(key = "deck_speaker_voice") {
-                val listenLight = if (listenOn) null else SettingLight.Warn
+                // 没读到时不写状态，也不给控件，同网页
+                val listenUnread = liveMode && extraUi.listeningWrites.confirmed == null
+                val listenLight = if (listenOn || listenUnread) null else SettingLight.Warn
+                val listenState = if (listenUnread) null else if (listenOn) "开" else "关"
                 val wordCount = extraUi.nonMusicWords
                 val wordsReport = if (wordCount == null) SettingReport()
                     else SettingReport(if (wordCount > 0) "已添 $wordCount 个" else "仅内置词", if (wordCount > 0) SettingLight.Ok else SettingLight.Off)
                 val hasVoiceFormat = extraUi.voiceFormat != null || extraUi.voiceFormatError.isNotEmpty()
                 val voice = deckReport(
                     listOf(
-                        SettingReport(if (listenOn) "开" else "关", listenLight),
+                        SettingReport(listenState, listenLight),
                         SettingReport(),
                         SettingReport(voiceFormatState(extraUi.voiceFormat)),
                         wordsReport,
@@ -7445,11 +7481,15 @@ FolderSettingCard(
                         size = DesignTokens.Layout.chipRadiusDp,
                     )
                 },
-                light = if (!listenOn) SettingLight.Warn else null,
-                stateLabel = if (listenOn) "开" else "关",
+                light = listenLight,
+                stateLabel = listenState,
                 expanded = isExpanded("listen"),
                 onToggle = { toggleCard("listen") },
             ) {
+                if (listenUnread) {
+                    SettingUnread(extraUi.listeningWrites.readError) { scope.launch { readListening() } }
+                    return@SettingAccordionCard
+                }
                 SubToggleRow(
                     title = "听音箱说的话",
                     subtitle = "关掉后语音点歌不再响应，从网页、电视推歌照常",
@@ -7550,7 +7590,7 @@ FolderSettingCard(
                                             listenSleepError = "开始与结束时间不能相同"
                                         } else {
                                             listenSleepError = null
-                                            saveListening(next, prev)
+                                            saveListening(next)
                                         }
                                     },
                                 )
@@ -7570,7 +7610,7 @@ FolderSettingCard(
                                             listenSleepError = "开始与结束时间不能相同"
                                         } else {
                                             listenSleepError = null
-                                            saveListening(next, prev)
+                                            saveListening(next)
                                         }
                                     },
                                 )
@@ -7603,6 +7643,10 @@ FolderSettingCard(
                 expanded = isExpanded("playing"),
                 onToggle = { toggleCard("playing") },
             ) {
+                if (liveMode && extraUi.playingWrites.confirmed == null) {
+                    SettingUnread(extraUi.playingWrites.readError) { scope.launch { readPlaying() } }
+                    return@SettingAccordionCard
+                }
                 SettingChoiceRow(
                     title = "单曲播完",
                     subtitle = "手动排入队列的歌曲先播；标记了排除的歌单曲目不会被自动抽中。",
@@ -8423,7 +8467,8 @@ FolderSettingCard(
 
             item(key = "deck_find_extra") {
                 val acquireNow = extraUi.acquireStatus?.let { acquireReport(it, acquireActiveCount) } ?: SettingReport(light = SettingLight.Off)
-                val comments = SettingReport(
+                val commentsUnread = liveMode && extraUi.commentsWrites.confirmed == null
+                val comments = if (commentsUnread) SettingReport() else SettingReport(
                     if (commentsOn) (if (commentsCovers) "开 · 含翻唱" else "开 · 仅原版") else "关",
                     if (commentsOn) SettingLight.Ok else SettingLight.Off,
                 )
@@ -8449,7 +8494,8 @@ FolderSettingCard(
                 acquireSubdir.trim(),
                 activeLayout.sample.replace(".flac", if (acquireQuality == "high") ".mp3" else ".flac"),
             ).filter { it.isNotBlank() }.joinToString("/")
-            val acquireReady = acquireStatusReady ?: subsonicServers.any { it.enabled }
+            val acquireUnread = liveMode && !extraUi.acquireKnown
+            val acquireReady = !acquireUnread && (acquireStatusReady ?: subsonicServers.any { it.enabled })
             val effectiveDir = acquireEffectiveDir.ifBlank {
                 when (acquirePlace) {
                     "music" -> "/music"
@@ -8466,6 +8512,10 @@ FolderSettingCard(
                 expanded = isExpanded("acquire"),
                 onToggle = { toggleCard("acquire") },
             ) {
+                if (acquireUnread) {
+                    SettingUnread(extraUi.acquireReadError) { scope.launch { readAcquire() } }
+                    return@SettingAccordionCard
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
                     if (acquireReady) {
                         SubActionPill("扫描曲库") {
@@ -8682,6 +8732,7 @@ FolderSettingCard(
 
                         },
                         SettingDeckTabSpec("comments", "歌曲热评", comments.light) {
+            Column {
             SettingSwitchedCard(
                 title = "歌曲热评",
                 says = "播放页在歌词旁边轮播网易云的热评",
@@ -8690,39 +8741,19 @@ FolderSettingCard(
                 stateLabel = comments.state,
                 checked = commentsOn,
                 onCheckedChange = { on ->
-                    commentsOn = on
                     if (!on) expandedMap["comments"] = false
-                    if (AdminApiHelper.isLive(app)) {
-                        scope.launch {
-                            AdminApiHelper.requestJson(
-                                app,
-                                "PUT",
-                                "/api/comments/settings",
-                                JSONObject().put("on", on).put("covers", commentsCovers),
-                            ).onSuccess { app?.networkRepository?.clearCommentsCache() }
-                        }
-                    }
+                    saveComments(CommentsPrefsValues(on, commentsCovers))
                 },
-                expanded = commentsOn && isExpanded("comments"),
+                showSwitch = !commentsUnread,
+                expanded = !commentsUnread && commentsOn && isExpanded("comments"),
                 onToggleExpand = { if (commentsOn) toggleCard("comments") },
+                canExpand = !commentsUnread && commentsOn,
             ) {
                 SubToggleRow(
                     title = "原版找不到时，用翻唱版的热评",
                     subtitle = "原版没版权时，找同名、评论最多的翻唱版，并注明是谁唱的",
                     checked = commentsCovers,
-                    onCheckedChange = {
-                        commentsCovers = it
-                        if (AdminApiHelper.isLive(app)) {
-                            scope.launch {
-                                AdminApiHelper.requestJson(
-                                    app,
-                                    "PUT",
-                                    "/api/comments/settings",
-                                    JSONObject().put("on", commentsOn).put("covers", it),
-                                ).onSuccess { app?.networkRepository?.clearCommentsCache() }
-                            }
-                        }
-                    },
+                    onCheckedChange = { saveComments(CommentsPrefsValues(commentsOn, it)) },
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -8731,6 +8762,9 @@ FolderSettingCard(
                     fontSize = 11.5.sp,
                     lineHeight = 16.sp,
                 )
+            }
+            if (commentsUnread) SettingUnread(extraUi.commentsWrites.readError) { scope.launch { readComments() } }
+            else SettingRowError(extraUi.commentsError)
             }
 
                         },
@@ -11603,6 +11637,17 @@ private fun SettingRowError(text: String?) {
         fontSize = DesignTokens.TypeSize.micro,
         modifier = Modifier.padding(top = DesignTokens.Layout.dockCapsulePaddingDp),
     )
+}
+
+/** 还没读到服务器上的设置：正在读时留空，同网页；读不到时说明原因并给「重试」。 */
+@Composable
+internal fun SettingUnread(error: String?, onRetry: () -> Unit) {
+    if (error.isNullOrBlank()) return
+    Column {
+        SettingRowError(error)
+        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+        SubActionPill("重试", onClick = onRetry)
+    }
 }
 
 @Composable

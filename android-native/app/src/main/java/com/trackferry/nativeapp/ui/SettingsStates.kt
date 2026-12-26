@@ -1,5 +1,8 @@
 package com.trackferry.nativeapp.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.trackferry.nativeapp.core.agoText
 import com.trackferry.nativeapp.core.grouped
 import com.trackferry.nativeapp.core.sourceTracks
@@ -259,27 +262,44 @@ internal class LatestWriteGate {
 }
 
 /**
- * 整份提交的一组设置：一次只发一份，等待时只留最新的一份。每次成功都记下已确认值，
+ * 整份提交的一组设置。没读到服务器的真实值之前不接受改动，免得把默认值整份交上去。
+ * 一次只发一份，等待时只留最新的一份。每次成功都记下已确认值，
  * 只有最后发出的那份失败才让界面退回去。
  */
 internal class SettingWrites<T : Any> {
-    /** 连续改动全部发完后的结果。[rollback] 是失败时该退回的值。 */
-    class Settled<T>(val error: Throwable?, val rollback: T?)
+    /** 连续改动全部发完后的结果。失败时界面退回 [confirmed]。 */
+    class Settled<T>(val error: Throwable?, val confirmed: T)
 
-    var confirmed: T? = null
+    /** 服务器上的样子；空就是还没读到。 */
+    var confirmed: T? by mutableStateOf(null)
+        private set
+    /** 一次都没读到时的原因。 */
+    var readError: String? by mutableStateOf(null)
         private set
     private var pending: T? = null
-    private var fallback: T? = null
     private var sending = false
     private var version = 0L
 
-    fun confirm(value: T) { confirmed = value }
+    fun confirm(value: T) {
+        confirmed = value
+        readError = null
+    }
 
-    /** 点下去就登记，这之前开始的读取从此作废。[previous] 是改动前的样子。 */
-    fun offer(value: T, previous: T) {
+    /** 读一次。期间有过写入，或开始时正在写，读到的可能是旧值，就不套用。 */
+    suspend fun <R> load(fetch: suspend () -> Result<R>, apply: (R) -> T) {
+        readError = null
+        val seen = version
+        val quiet = !sending && pending == null
+        fetch().onSuccess { if (quiet && seen == version) confirm(apply(it)) }
+            .onFailure { if (confirmed == null) readError = it.message?.ifBlank { null } ?: "读取设置失败" }
+    }
+
+    /** 点下去就登记，这之前开始的读取从此作废。还没读到时返回 false，不能改。 */
+    fun offer(value: T): Boolean {
+        if (confirmed == null) return false
         version++
-        if (!sending && pending == null) fallback = previous
         pending = value
+        return true
     }
 
     /** 逐份发出去。已经有一轮在发时返回空，由那一轮带上最新值。 */
@@ -297,15 +317,11 @@ internal class SettingWrites<T : Any> {
             sending = false
             pending = null
         }
-        return Settled(error, confirmed ?: fallback)
+        return confirmed?.let { Settled(error, it) }
     }
-
-    /** 读取前领一张票；正在写时读到的可能是旧值，领不到。 */
-    fun readTicket(): Long? = if (sending || pending != null) null else version
-
-    /** 读取期间没有写入才能套用。 */
-    fun canApplyRead(ticket: Long?): Boolean = ticket != null && ticket == version
 }
+
+internal data class CommentsPrefsValues(val on: Boolean, val covers: Boolean)
 
 internal data class ListeningPrefsValues(
     val on: Boolean,

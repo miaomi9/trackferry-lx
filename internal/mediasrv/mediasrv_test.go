@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"trackferry/internal/stream"
+	"trackferry/internal/subsonic"
 )
 
 const secret = "s3cret-pass"
@@ -58,6 +59,16 @@ func fakeNavidrome(t *testing.T, starred *[]string) *httptest.Server {
 			http.NotFound(w, r)
 		}
 	}))
+}
+
+func TestSkippedSongsWithoutIDKeepPath(t *testing.T) {
+	t.Parallel()
+	const path = "专辑/歌曲.flac"
+	nd := new(Navidrome).row(subsonic.Song{Title: "歌曲", Path: path, Suffix: "flac"})
+	jf := new(Jellyfin).row(item{Name: "歌曲", Path: path})
+	if nd.Skip == "" || nd.FilePath != path || jf.Skip == "" || jf.FilePath != path {
+		t.Fatalf("missing path for deduplication: %+v %+v", nd, jf)
+	}
 }
 
 func TestNavidrome(t *testing.T) {

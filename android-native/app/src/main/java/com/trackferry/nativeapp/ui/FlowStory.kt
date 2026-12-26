@@ -119,6 +119,9 @@ internal data class FlowRecord(
     val runDetail: String = "",
     /** 小爱自己也放了音频。 */
     val answeredAudio: Boolean = false,
+    val trackId: Long = 0,
+    val onlineKey: String = "",
+    val album: String = "",
 ) {
     val totalMs: Int get() = (heardMs + lookupMs + takeoverMs + soundMs + tailMs).coerceAtLeast(1)
     val runAtMs: Int get() = heardMs + lookupMs + leadMs
@@ -471,6 +474,9 @@ private fun flowRecord(
         sinceHeardMs = run?.optLong("upstream_ms", 0L)?.takeIf { it > 0L }?.let { (runStarted - it).coerceIn(0L, 600_000L).toInt() } ?: 0,
         runDetail = run?.text("detail").orEmpty(),
         answeredAudio = answeredAudio,
+        trackId = route?.optLong("track_id") ?: 0,
+        onlineKey = route?.text("online").orEmpty().takeIf { !route?.text("source").isNullOrBlank() }.orEmpty(),
+        album = route?.text("album").orEmpty(),
     )
     if (base.pending) return base
     // 留够时间让最后一段线走完。

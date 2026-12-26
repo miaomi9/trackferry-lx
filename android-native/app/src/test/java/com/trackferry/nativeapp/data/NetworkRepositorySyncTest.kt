@@ -192,6 +192,18 @@ class NetworkRepositorySyncTest {
     }
 
     @Test
+    fun playlistManagersDistinguishMissingPermissionDataFromNoRestrictions() {
+        val old = org.json.JSONObject("{}")
+        assertEquals(null, com.trackferry.nativeapp.ui.playlistManagerIds(old))
+        val details = org.json.JSONObject("""{"managers":[],"users":[{"id":1,"role":"admin"},
+            {"id":2,"role":"member","disabled":true},{"id":3,"role":"member","username":"sample"}]}""")
+        assertEquals(emptySet<Long>(), com.trackferry.nativeapp.ui.playlistManagerIds(details))
+        assertEquals(listOf(3L), com.trackferry.nativeapp.ui.playlistMembers(details).map { it.first })
+        details.getJSONArray("managers").put(org.json.JSONObject().put("id", 3))
+        assertEquals(setOf(3L), com.trackferry.nativeapp.ui.playlistManagerIds(details))
+    }
+
+    @Test
     fun playlistCreationAndBackupStayWithTheOriginalServer() = runBlocking {
         val base = "http://127.0.0.1:${server.address.port}"
         var config = ServerConfig(lanUrl = base, deviceToken = validToken, serverId = serverId)

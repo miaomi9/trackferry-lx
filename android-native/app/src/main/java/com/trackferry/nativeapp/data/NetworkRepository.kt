@@ -1046,16 +1046,17 @@ class NetworkRepository(
     override suspend fun renamePlaylist(playlistId: String, name: String) {
         val trimmed = name.trim()
         require(trimmed.isNotEmpty()) { "请输入歌单名" }
-        confirmedWrite("PATCH", "/api/lists/${encodePathSegment(playlistId)}", JSONObject().put("name", trimmed)).getOrThrow()
-        updatePlaylist(playlistId) { it.copy(name = trimmed, updatedLabel = "刚刚重命名") }
+        val response = ListSession().request("PATCH", "/api/lists/${encodePathSegment(playlistId)}", JSONObject().put("name", trimmed))
+        val saved = response.optString("name").ifBlank { trimmed }
+        updatePlaylist(playlistId) { it.copy(name = saved, updatedLabel = "刚刚重命名") }
     }
 
     override suspend fun deletePlaylist(playlistId: String) {
-        confirmedWrite("DELETE", "/api/lists/${encodePathSegment(playlistId)}", null).getOrThrow()
+        ListSession().request("DELETE", "/api/lists/${encodePathSegment(playlistId)}")
         playlistTracksCache.remove(playlistId)
         playlistEntryRefMap.keys.removeAll { it.startsWith("$playlistId|") }
         _library.update { snap ->
-            snap.copy(playlists = snap.playlists.filterNot { it.id == playlistId })
+            snap.copy(playlists = snap.playlists.filterNot { it.id == playlistId || it.guid == playlistId })
         }
         persistMirrorAsync()
     }

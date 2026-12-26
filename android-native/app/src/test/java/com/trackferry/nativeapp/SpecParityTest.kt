@@ -135,6 +135,35 @@ class SpecParityTest {
     }
 
     @Test
+    fun renameKeepsErrorInSheetAndBlocksDuplicateSubmission() = checkPlaylistFailure(com.trackferry.nativeapp.ui.PlaylistEdit.Rename)
+
+    @Test
+    fun deleteKeepsErrorInSheetAndBlocksDuplicateSubmission() = checkPlaylistFailure(com.trackferry.nativeapp.ui.PlaylistEdit.Delete)
+
+    private fun checkPlaylistFailure(mode: com.trackferry.nativeapp.ui.PlaylistEdit) {
+        val playlist = SandboxRepository().library.value.playlists.first()
+        val reply = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var submissions = 0
+        var closed = false
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                com.trackferry.nativeapp.ui.PlaylistEditDialog(mode, playlist, emptySet(), onClose = { closed = true }) { _, _ ->
+                    submissions++
+                    reply.await()
+                    error("模拟服务器拒绝")
+                }
+            }
+        }
+        rule.onNodeWithText(mode.confirm).performClick()
+        rule.onNodeWithText("正在处理").assertIsNotEnabled()
+        rule.onNodeWithText("取消").assertIsNotEnabled()
+        rule.runOnIdle { reply.complete(Unit) }
+        rule.onNodeWithText("模拟服务器拒绝").assertIsDisplayed()
+        rule.onNodeWithText(mode.confirm).assertIsEnabled()
+        rule.runOnIdle { assertTrue(!closed && submissions == 1) }
+    }
+
+    @Test
     fun playlistNameKeepsItsValueAcrossDestinationLimits() {
         val sources = listOf(com.trackferry.nativeapp.model.PlaylistSource.Local,
             com.trackferry.nativeapp.model.PlaylistSource("feiniu", "乙", true),

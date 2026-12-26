@@ -44,8 +44,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import com.trackferry.nativeapp.model.ClientMeInfo
@@ -2134,8 +2132,10 @@ internal fun PlaylistDetailScreen(
     var detailPermission by remember(session, playlist.id) { mutableStateOf<Boolean?>(null) }
     val canManage = canManagePlaylist(detailPermission ?: playlist.canManage, listen, playlist.readOnly)
     val refs = remember(session, playlist.id) { java.util.IdentityHashMap<Track, String>() }
-    var editingMode by remember { mutableStateOf<String?>(null) }
-    var draftName by remember { mutableStateOf(playlist.name) }
+    val me = app?.currentMe?.collectAsState()?.value
+    var managerIds by remember(session, playlist.id) { mutableStateOf<Set<Long>?>(null) }
+    var managerLabel by remember(session, playlist.id, playlist.managersLabel) { mutableStateOf(playlist.managersLabel) }
+    val allowManagers = me?.isAdmin == true && !me.isLocalPlayer && managerIds != null
     var sortByTitle by remember(playlist.id) { mutableStateOf(false) }
     var randomExcluded by remember(playlist.id) { mutableStateOf(false) }
     var orderedOnce by remember(playlist.id) { mutableStateOf(false) }
@@ -2152,6 +2152,7 @@ internal fun PlaylistDetailScreen(
     val actions = LocalTrackFerryActions.current
     val isLive = AdminApiHelper.rememberIsLive(app)
     val tabActive = LocalTabActive.current
+    var editingMode by remember(listGuid, tabActive, session) { mutableStateOf<PlaylistEdit?>(null) }
     val writeScope = androidx.compose.runtime.key(listGuid, tabActive, session) { rememberCoroutineScope() }
     var removing by remember(listGuid, tabActive, session) { mutableStateOf(false) }
     var notice by remember(listGuid, tabActive, session) { mutableStateOf<PlaybackNotice?>(null) }
@@ -2164,6 +2165,8 @@ internal fun PlaylistDetailScreen(
             val listName = root.optJSONObject("list")?.optString("name").orEmpty().ifBlank { root.optString("name") }
             listName.takeIf { it.isNotBlank() }?.let { displayName = it }
             detailPermission = root.opt("can_manage") as? Boolean
+            managerIds = playlistManagerIds(root)
+            if (managerIds != null) managerLabel = ClientApiService.managersLabelOf(root)
             randomExcluded = root.optBoolean("random_excluded", false)
             root.optJSONObject("listening")?.let { l ->
                 orderedOnce = l.optBoolean("ordered", false)
@@ -2219,8 +2222,9 @@ internal fun PlaylistDetailScreen(
                 }.onSuccess { changed ->
                     if (!session.current()) return@launch
                     remoteTracks = remoteTracks?.filterNot { it === track }
+                    removing = false
                     notice = PlaybackNotice(if (changed) "已从「$name」里移除《${track.title}》" else "「$name」里已经没有这首了", false)
-                    refreshPlaylist()
+                    writeScope.launch { refreshPlaylist() }
                 }.onFailure {
                     if (session.current()) notice = PlaybackNotice(it.message ?: "移除失败", true)
                 }
@@ -2387,9 +2391,9 @@ internal fun PlaylistDetailScreen(
                     }
                     if (about != null) {
                         ListAboutBlock(about)
-                    } else if (playlist.managersLabel.isNotBlank()) {
+                    } else if (managerLabel.isNotBlank()) {
                         Text(
-                            text = "由 ${playlist.managersLabel} 管理",
+                            text = "由 $managerLabel 管理",
                             color = palette.ink3,
                             fontSize = DesignTokens.TypeSize.caption,
                         )
@@ -2412,18 +2416,19 @@ internal fun PlaylistDetailScreen(
                                     text = "重命名",
                                     kind = PwaBtnKind.Quiet,
                                     small = true,
-                                    onClick = {
-                                        draftName = displayName
-                                        editingMode = "rename"
-                                    },
+                                    onClick = { editingMode = PlaylistEdit.Rename },
                                 )
                             }
                             PwaButton(
                                 text = "删除歌单",
                                 kind = PwaBtnKind.Quiet,
                                 small = true,
-                                onClick = { editingMode = "delete" },
+                                onClick = { editingMode = PlaylistEdit.Delete },
                             )
+                        }
+                        if (allowManagers) {
+                            PwaButton("管理者", kind = PwaBtnKind.Quiet, small = true,
+                                onClick = { editingMode = PlaylistEdit.Managers })
                         }
                     }
                     if (exportOpen) {
@@ -2553,76 +2558,25 @@ internal fun PlaylistDetailScreen(
         }
 
         notice?.let { shown ->
-            BottomNotice(shown, onDismiss = { if (notice === shown) notice = null },
+            BottomNotice(shown, pending = removing, onDismiss = { if (notice === shown) notice = null },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomClearance))
         }
-        if (editingMode != null) {
-            val isDelete = editingMode == "delete"
-            Dialog(
-                onDismissRequest = { editingMode = null },
-                properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-            ) {
-                GlassBottomSheet(
-                    visible = true,
-                    title = if (isDelete) "删除歌单" else "重命名歌单",
-                    onDismiss = { editingMode = null },
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp)) {
-                        if (isDelete) {
-                            Text(
-                                text = if (playlist.isLocal) {
-                                    "删除「$displayName」？里面的歌曲会留在曲库和收藏中。"
-                                } else {
-                                    "在${playlist.fromLabel.ifBlank { "曲库服务器" }}上删除「$displayName」？那边的 App 里也会一起消失，里面的歌曲会留在曲库和收藏中。"
-                                },
-                                color = palette.ink2,
-                                fontSize = DesignTokens.TypeSize.body,
-                            )
-                        } else {
-                            Text(
-                                text = "歌单名称",
-                                color = palette.ink2,
-                                fontSize = DesignTokens.TypeSize.caption,
-                            )
-                            OutlinedTextField(
-                                value = draftName,
-                                onValueChange = { if (it.length <= 40) draftName = it },
-                                singleLine = true,
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = palette.stone,
-                                    unfocusedBorderColor = palette.line,
-                                    focusedTextColor = palette.inkBright,
-                                    unfocusedTextColor = palette.inkBright,
-                                    cursorColor = palette.stone,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+        editingMode?.takeIf { if (it == PlaylistEdit.Managers) allowManagers else canManage }?.let { mode ->
+            androidx.compose.runtime.key(session, listGuid, mode) {
+                PlaylistEditDialog(mode, playlist.copy(name = displayName), managerIds.orEmpty(), onClose = { editingMode = null }) { name, picked ->
+                    when (mode) {
+                        PlaylistEdit.Delete -> onDeletePlaylist()
+                        PlaylistEdit.Rename -> {
+                            onRenamePlaylist(name)
+                            displayName = app?.networkRepository?.library?.value?.playlists?.find { it.id == playlist.id }?.name ?: name
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            PwaButton(text = "取消", kind = PwaBtnKind.Quiet, small = true, onClick = { editingMode = null })
-                            Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-                            val canSubmit = isDelete || draftName.trim().isNotEmpty()
-                            PwaButton(
-                                text = if (isDelete) "确认删除" else "保存名称",
-                                kind = if (isDelete) PwaBtnKind.Danger else PwaBtnKind.Primary,
-                                small = true,
-                                enabled = canSubmit,
-                                onClick = {
-                                    scope.launch {
-                                        val next = draftName.trim()
-                                        runCatching {
-                                            if (isDelete) onDeletePlaylist() else onRenamePlaylist(next)
-                                        }.onSuccess {
-                                            editingMode = null
-                                            if (!isDelete) displayName = next
-                                        }.onFailure { app?.playbackStore?.setErrorMessage(it.message ?: "歌单修改失败") }
-                                    }
-                                },
-                            )
+                        PlaylistEdit.Managers -> {
+                            check(session != null && app != null && app.currentMe.value.let { it.isAdmin && !it.isLocalPlayer }) { "账号已变化，请重新打开" }
+                            val id = URLEncoder.encode(listGuid, "UTF-8").replace("+", "%20")
+                            val response = session.request("PUT", "/api/lists/$id/managers", JSONObject().put("user_ids", org.json.JSONArray(picked)))
+                            managerIds = playlistManagerIds(response) ?: error("服务器未确认歌单管理者")
+                            managerLabel = ClientApiService.managersLabelOf(response)
+                            writeScope.launch { refreshPlaylist(); if (session.current()) app.networkRepository.refreshPlaylists() }
                         }
                     }
                 }

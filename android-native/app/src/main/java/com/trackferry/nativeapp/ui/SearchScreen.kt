@@ -38,6 +38,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -115,29 +116,42 @@ fun SearchScreen(
 ) {
     val palette = LocalPalette.current
     val app = LocalContext.current.applicationContext as? TrackFerryApp
-    val actions = LocalTrackFerryActions.current
     val listen = LocalListening.current
     val owner = if (listen) app?.playbackController?.listening?.partition.orEmpty() else ""
     val recent = if (listen) app?.playbackController?.listening?.recent?.collectAsState()?.value.orEmpty() else emptyList()
-    val searchScope = rememberCoroutineScope()
-    var query by remember { mutableStateOf("") }
-    var scopeTab by remember { mutableIntStateOf(0) } // 0 = 曲库, 1 = 在线音源
-    var filterTab by remember { mutableIntStateOf(0) } // 0 全部, 1 歌曲, 2 歌手, 3 专辑
+    var query by rememberSaveable { mutableStateOf("") }
+    var asked by rememberSaveable { mutableStateOf("") }
+    var scopeTab by rememberSaveable { mutableIntStateOf(0) }
+    var filterTab by rememberSaveable { mutableIntStateOf(0) }
+    val session = LocalListSession.current
+    val active = LocalTabActive.current
     var onlineSubmitNonce by remember { mutableIntStateOf(0) }
+    val searchScope = androidx.compose.runtime.key(session, query, active, scopeTab, onlineSubmitNonce) { rememberCoroutineScope() }
+    var sending by remember(searchScope) { mutableStateOf("") }
+    val feedback = rememberEntryPlayback("search:$scopeTab:$query", app?.playbackStore?.state)
+    val busy = sending.isNotEmpty() || feedback.waiting != null
+    var localReady by remember(query.trim()) { mutableStateOf(false) }
+    var localError by remember(query.trim()) { mutableStateOf<String?>(null) }
+    var down by remember(query.trim()) { mutableStateOf("") }
+    var artistError by remember(query.trim()) { mutableStateOf<String?>(null) }
+    var albumError by remember(query.trim()) { mutableStateOf<String?>(null) }
+    var fetchingArtists by remember(query.trim()) { mutableStateOf(false) }
+    var fetchingAlbums by remember(query.trim()) { mutableStateOf(false) }
+    var answered by remember(query.trim()) { mutableStateOf(false) }
     var localSearchNear by remember { mutableStateOf(false) }
     var onlineExtraTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var onlinePage by remember { mutableIntStateOf(1) }
     var onlineHasMore by remember { mutableStateOf(false) }
-    var onlinePaging by remember { mutableStateOf(false) }
+    var onlinePaging by remember(searchScope) { mutableStateOf(false) }
     var onlineArtistsTotal by remember { mutableIntStateOf(0) }
     var onlineArtistsPage by remember { mutableIntStateOf(1) }
     var onlineArtistsMore by remember { mutableStateOf(false) }
-    var onlineArtistsPaging by remember { mutableStateOf(false) }
+    var onlineArtistsPaging by remember(searchScope) { mutableStateOf(false) }
     var onlineExtraArtists by remember { mutableStateOf<List<Artist>>(emptyList()) }
     var onlineAlbumsTotal by remember { mutableIntStateOf(0) }
     var onlineAlbumsPage by remember { mutableIntStateOf(1) }
     var onlineAlbumsMore by remember { mutableStateOf(false) }
-    var onlineAlbumsPaging by remember { mutableStateOf(false) }
+    var onlineAlbumsPaging by remember(searchScope) { mutableStateOf(false) }
     var onlineExtraAlbums by remember { mutableStateOf<List<Album>>(emptyList()) }
     var onlineSearching by remember { mutableStateOf(false) }
     val sourceCatalog by SourceCatalog.state.collectAsState()
@@ -157,6 +171,7 @@ fun SearchScreen(
     LaunchedEffect(initialQuery) {
         if (initialQuery.isNotBlank()) {
             query = initialQuery
+            asked = initialQuery.trim()
             scopeTab = 1
             onlineSubmitNonce++
             onConsumeInitialQuery()
@@ -196,7 +211,7 @@ fun SearchScreen(
         }
         value = indexed
         if (isLive && app != null) {
-            delay(140L)
+            delay(160L)
             val baseUrl = app.activeBaseUrl()
             val qualityKey = app.playbackStore.state.value.qualityTier.key
             val qEnc = URLEncoder.encode(trimmed, "UTF-8")
@@ -261,23 +276,23 @@ fun SearchScreen(
                     }
                 }
                 value = Triple(
-                    (indexed.first + tracks).distinctBy(Track::id).take(200),
+                    tracks.distinctBy(Track::id).take(200),
                     artists.ifEmpty { indexed.second },
                     albums.ifEmpty { indexed.third },
                 )
-            }
+            } else localError = remote.exceptionOrNull()?.message
         }
+        localReady = true
     }
 
     // 2. 在线搜索：先并行发起请求并在歌曲回来后立刻展示，不阻塞等待歌手/专辑；监听音源开关修订号自动重搜
     val onlineSearchState by produceState(
         initialValue = Triple(emptyList<Track>(), emptyList<Artist>(), emptyList<Album>()),
         key1 = trimmed,
-        key2 = scopeTab,
+        key2 = asked to session,
         key3 = Triple(onlineSubmitNonce, isLive, sourceCatalog.revision),
     ) {
-        if (trimmed.isEmpty() || scopeTab != 1) {
-            if (trimmed.isEmpty()) {
+        if (trimmed.isEmpty() || trimmed != asked) {
                 onlineExtraTracks = emptyList()
                 onlinePage = 1
                 onlineHasMore = false
@@ -292,7 +307,6 @@ fun SearchScreen(
                 onlineSearching = false
                 onlineSearchError = null
                 value = Triple(emptyList(), emptyList(), emptyList())
-            }
             return@produceState
         }
         onlineExtraTracks = emptyList()
@@ -307,10 +321,15 @@ fun SearchScreen(
         onlineAlbumsPage = 1
         onlineAlbumsMore = false
         onlineSearchError = null
+        artistError = null
+        albumError = null
+        down = ""
+        answered = false
         onlineSearching = true
+        fetchingArtists = true
+        fetchingAlbums = true
         value = Triple(emptyList(), emptyList(), emptyList())
         try {
-            delay(180L)
             if (isLive && app != null) {
                 val baseUrl = app.activeBaseUrl()
                 val token = app.serverConfig.value.deviceToken
@@ -331,9 +350,7 @@ fun SearchScreen(
                         onlinePage = root.optInt("page", 1).coerceAtLeast(1)
                         onlineHasMore = root.optBoolean("more", false)
                         val parsed = ClientApiService.parseSearchJson(root.toString(), baseUrl = baseUrl, qualityKey = qualityKey)
-                        if (parsed.isEmpty()) {
-                            songError = summarizeOnlineSourceFailure(root.optJSONArray("sources"))
-                        }
+                            down = unansweredSources(root.optJSONArray("sources"))
                         parsed
                     } else {
                         val primaryErr = onlineJsonRes.exceptionOrNull()?.message
@@ -350,10 +367,11 @@ fun SearchScreen(
 
                     // 歌曲一回来立刻更新列表并结束主搜索态，无需等歌手和专辑
                     onlineSearchError = songError
+                    answered = songError == null
                     value = Triple(oTracks, emptyList(), emptyList())
                     onlineSearching = false
 
-                    val oArtists = artistsDeferred.await().getOrNull()?.let { obj ->
+                    val oArtists = artistsDeferred.await().onFailure { artistError = it.message }.getOrNull()?.let { obj ->
                         onlineArtistsTotal = obj.optInt("total", 0)
                         onlineArtistsPage = obj.optInt("page", 1).coerceAtLeast(1)
                         onlineArtistsMore = obj.optBoolean("more", false)
@@ -386,8 +404,8 @@ fun SearchScreen(
                         if (onlineArtistsTotal <= 0) onlineArtistsTotal = list.size
                     }
                     value = value.copy(second = oArtists)
-
-                    val oAlbums = albumsDeferred.await().getOrNull()?.let { obj ->
+                    fetchingArtists = false
+                    val oAlbums = albumsDeferred.await().onFailure { albumError = it.message }.getOrNull()?.let { obj ->
                         onlineAlbumsTotal = obj.optInt("total", 0)
                         onlineAlbumsPage = obj.optInt("page", 1).coerceAtLeast(1)
                         onlineAlbumsMore = obj.optBoolean("more", false)
@@ -458,15 +476,19 @@ fun SearchScreen(
                 }
                 Triple(oTracks, oArtists, oAlbums)
             }
+            answered = true
         } finally {
             onlineSearching = false
+            fetchingArtists = false
+            fetchingAlbums = false
         }
     }
 
-    val localTracks = localSearchState.first
-    val localArtists = localSearchState.second
-    val localAlbums = localSearchState.third
-    val onlineTracks = remember(onlineSearchState.first, onlineExtraTracks) {
+    val localTracks = if (localReady) localSearchState.first else emptyList()
+    val localArtists = if (localReady) localSearchState.second else emptyList()
+    val localAlbums = if (localReady) localSearchState.third else emptyList()
+    val onlineTracks = remember(onlineSearchState.first, onlineExtraTracks, trimmed, asked) {
+        if (asked != trimmed) return@remember emptyList()
         if (onlineExtraTracks.isEmpty()) onlineSearchState.first
         else {
             val seen = HashSet<String>(onlineSearchState.first.size + onlineExtraTracks.size)
@@ -486,8 +508,8 @@ fun SearchScreen(
     }
 
     val activeTracks = if (scopeTab == 0) localTracks else onlineTracks
-    val activeArtists = if (scopeTab == 0) localArtists else onlineArtists
-    val activeAlbums = if (scopeTab == 0) localAlbums else onlineAlbums
+    val activeArtists = if (scopeTab == 0) localArtists else if (asked == trimmed) onlineArtists else emptyList()
+    val activeAlbums = if (scopeTab == 0) localAlbums else if (asked == trimmed) onlineAlbums else emptyList()
 
     val recordHistory: (String) -> Unit = { word ->
         val w = word.trim()
@@ -505,8 +527,50 @@ fun SearchScreen(
         if (recentSent.size > 12) recentSent.removeAt(recentSent.lastIndex)
         app?.preferences?.saveRecentSentTracks(recentSent.toList())
     }
+    fun ask(word: String = trimmed) {
+        if (word.isBlank()) return
+        asked = word.trim()
+        recordHistory(word)
+        onlineSubmitNonce++
+    }
+    fun playHit(track: Track, all: List<Track>) {
+        if (busy) return
+        val (queue, at) = searchQueue(trimmed, track, all)
+        feedback.play(track.id, track.id) {
+            if (queue.size > 1 && app != null) {
+                app.haptics.lightTick()
+                app.playbackController.playQueue(queue, at)
+            } else onPlayTrack(track)
+            recordSent(track)
+            recordHistory(trimmed)
+        }
+    }
+    fun sendGroup(id: String, songs: () -> List<Track>) {
+        if (busy) return
+        sending = id
+        searchScope.launch {
+            try {
+                playbackResult {
+                    val tracks = withContext(Dispatchers.IO) {
+                        if (scopeTab == 1 && isLive && session != null && app != null) {
+                            val detail = session.request("GET", "/api/lists/" + URLEncoder.encode(id, "UTF-8").replace("+", "%20"))
+                            ClientApiService.parsePlaylistEntriesJson(detail.toString(), app.activeBaseUrl(),
+                                qualityKey = app.playbackStore.state.value.qualityTier.key).map { it.first }
+                        } else songs()
+                    }.filterNot { it.sourceKey == "missing" || it.dead.isNotBlank() || it.restricted }
+                    check(tracks.isNotEmpty()) { "没有可以播放的歌曲" }
+                    feedback.play(id, tracks.first().id) {
+                        app?.haptics?.mediumClick()
+                        app?.playbackController?.playQueue(tracks, 0) ?: onPlayTrack(tracks.first())
+                    }
+                    recordHistory(trimmed)
+                }.onFailure { app?.playbackStore?.setErrorMessage(it.message ?: "播放失败") }
+            } finally { sending = "" }
+        }
+    }
     val loadMoreOnlineSongs: () -> Unit = {
         if (isLive && app != null && trimmed.isNotEmpty() && onlineHasMore && !onlinePaging) {
+            onlineSearchError = null
             onlinePaging = true
             val nextPage = onlinePage + 1
             val currentQ = trimmed
@@ -524,7 +588,7 @@ fun SearchScreen(
                             onlinePage = root.optInt("page", nextPage)
                             onlineHasMore = root.optBoolean("more", false) && fresh.isNotEmpty()
                         }
-                    }
+                    }.onFailure { onlineSearchError = it.message }
                 onlinePaging = false
             }
         }
@@ -532,6 +596,7 @@ fun SearchScreen(
 
     val loadMoreOnlineArtists: () -> Unit = {
         if (isLive && app != null && trimmed.isNotEmpty() && onlineArtistsMore && !onlineArtistsPaging) {
+            artistError = null
             onlineArtistsPaging = true
             val nextPage = onlineArtistsPage + 1
             val currentQ = trimmed
@@ -569,13 +634,14 @@ fun SearchScreen(
                             onlineArtistsPage = obj.optInt("page", nextPage)
                             onlineArtistsMore = obj.optBoolean("more", false) && fresh.isNotEmpty()
                         }
-                    }
+                    }.onFailure { artistError = it.message }
                 onlineArtistsPaging = false
             }
         }
     }
     val loadMoreOnlineAlbums: () -> Unit = {
         if (isLive && app != null && trimmed.isNotEmpty() && onlineAlbumsMore && !onlineAlbumsPaging) {
+            albumError = null
             onlineAlbumsPaging = true
             val nextPage = onlineAlbumsPage + 1
             val currentQ = trimmed
@@ -622,7 +688,7 @@ fun SearchScreen(
                             onlineAlbumsPage = obj.optInt("page", nextPage)
                             onlineAlbumsMore = obj.optBoolean("more", false) && fresh.isNotEmpty()
                         }
-                    }
+                    }.onFailure { albumError = it.message }
                 onlineAlbumsPaging = false
             }
         }
@@ -708,7 +774,7 @@ fun SearchScreen(
                         }
                         BasicTextField(
                             value = query,
-                            onValueChange = { query = it },
+                                    onValueChange = { query = it.take(100) },
                             singleLine = true,
                             textStyle = inputStyle,
                             cursorBrush = SolidColor(palette.stone),
@@ -716,8 +782,8 @@ fun SearchScreen(
                             keyboardActions = KeyboardActions(
                                 onSearch = {
                                     keyboard?.hide()
-                                    recordHistory(query)
-                                    onlineSubmitNonce++
+                                            ask()
+                                            if (localReady && localTracks.isEmpty()) scopeTab = 1
                                 }
                             ),
                             modifier = Modifier.fillMaxWidth(),
@@ -730,7 +796,6 @@ fun SearchScreen(
                                 .clip(CircleShape)
                                 .clickable {
                                     query = ""
-                                    filterTab = 0
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -795,7 +860,7 @@ fun SearchScreen(
                                                 .heightIn(min = DesignTokens.Layout.nowBarCoverSizeDp)
                                                 .clip(CircleShape)
                                                 .background(palette.ink.copy(alpha = 0.13f))
-                                                .clickable { keyboard?.hide(); query = item }
+                                            .clickable { keyboard?.hide(); query = item; ask(item) }
                                                 .padding(horizontal = DesignTokens.Layout.gutterDp),
                                             contentAlignment = Alignment.Center,
                                         ) {
@@ -820,64 +885,9 @@ fun SearchScreen(
                                     recentSent.clear()
                                     app?.preferences?.saveRecentSentTracks(emptyList())
                                 }
-                                recentSent.forEachIndexed { idx, sentTrack ->
-                                    val isPlaying = sentTrack.id == currentTrackId
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = DesignTokens.Layout.trackRowMinHeightDp)
-                                            .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
-                                            .clickable {
-                                                recordSent(sentTrack)
-                                                onPlayTrack(sentTrack)
-                                            }
-                                            .padding(vertical = DesignTokens.Layout.trackCoverRadiusDp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        CoverArtwork(
-                                            artwork = sentTrack.artwork,
-                                            size = DesignTokens.Layout.hitCoverDp,
-                                            cornerRadius = DesignTokens.Layout.trackCoverRadiusDp,
-                                            coverUrl = sentTrack.coverUrl,
-                                        )
-                                        Spacer(Modifier.width(DesignTokens.Layout.space2xlDp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = sentTrack.title,
-                                                color = if (isPlaying) palette.stone else palette.inkBright,
-                                                fontSize = DesignTokens.TypeSize.bodyLarge,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = sentTrack.artist.ifBlank { "没有歌手信息" },
-                                                color = palette.ink3,
-                                                fontSize = DesignTokens.TypeSize.caption,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(DesignTokens.Layout.sheetHandleWidthDp)
-                                                .clip(CircleShape)
-                                                .clickable {
-                                                    actions?.openSearchMenu(sentTrack, sentTrack.sourceKey != "library") ?: onEnqueueNext(sentTrack)
-                                                },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink2, size = DesignTokens.Layout.controlSecondaryIconDp)
-                                        }
-                                    }
-                                    if (idx < recentSent.lastIndex) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(DesignTokens.Glass.borderWidth)
-                                                .background(palette.lineSoft),
-                                        )
-                                    }
+                                recentSent.forEachIndexed { idx, track ->
+                                    SearchHit(track, track.sourceKey != "library", track.id == currentTrackId, idx < recentSent.lastIndex,
+                                        feedback.waiting == track.id, busy, onEnqueueNext) { playHit(track, emptyList()) }
                                 }
                             }
                         }
@@ -919,7 +929,7 @@ fun SearchScreen(
                                                         .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
                                                         .clickable {
                                                             query = artist.name
-                                                            recordHistory(artist.name)
+                                                        ask(artist.name)
                                                         },
                                                 ) {
                                                     Box(
@@ -1025,8 +1035,8 @@ fun SearchScreen(
                                 ),
                         )
                         Row(modifier = Modifier.fillMaxSize()) {
-                            val localCountLabel = "${localTracks.size}${if (localTracks.size >= 200) "+" else ""}"
-                            val onlineCountLabel = "${onlineTracks.size}${if (onlineHasMore) "+" else ""}"
+                            val localCountLabel = if (localReady) "${localTracks.size}${if (localTracks.size >= 200) "+" else ""}" else ""
+                            val onlineCountLabel = if (answered) "${onlineTracks.size}${if (onlineHasMore) "+" else ""}" else ""
                             listOf(
                                 "曲库" to localCountLabel,
                                 "在线音源" to onlineCountLabel,
@@ -1039,7 +1049,7 @@ fun SearchScreen(
                                         .clip(RoundedCornerShape(19.dp))
                                         .clickable {
                                             scopeTab = idx
-                                            filterTab = 0
+                                            if (idx == 1 && !answered && !onlineSearching) ask()
                                         },
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.Center,
@@ -1051,7 +1061,7 @@ fun SearchScreen(
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                     )
                                     Spacer(Modifier.width(6.dp))
-                                    Text(
+                                    if (idx == 1 && onlineSearching) PlaybackSpinner() else Text(
                                         text = countText,
                                         color = if (selected) palette.ink2 else palette.ink3,
                                         fontSize = DesignTokens.TypeSize.caption,
@@ -1082,7 +1092,12 @@ fun SearchScreen(
                 ) {
                     filterSpecs.forEach { (idx, label, countText) ->
                         val selected = filterTab == idx
-                        val disabled = !selected && countText == "0"
+                        val known = if (scopeTab == 0) localReady else answered && when (idx) {
+                            2 -> !fetchingArtists && artistError == null
+                            3 -> !fetchingAlbums && albumError == null
+                            else -> true
+                        }
+                        val disabled = !selected && known && countText == "0"
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(16.dp))
@@ -1112,7 +1127,7 @@ fun SearchScreen(
                                 fontSize = DesignTokens.TypeSize.caption,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             )
-                            if (countText != null) {
+                            if (known && countText != null) {
                                 Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = countText,
@@ -1130,65 +1145,6 @@ fun SearchScreen(
                 val showAlbums = (filterTab == 0 || filterTab == 3) && activeAlbums.isNotEmpty()
                 val showSongs = (filterTab == 0 || filterTab == 1) && activeTracks.isNotEmpty()
 
-                if (!showArtists && !showAlbums && !showSongs) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(horizontal = DesignTokens.Layout.gutterDp),
-                        ) {
-                            when {
-                                scopeTab == 1 && onlineSearching -> {
-                                    LoadingState(title = "正在搜索在线音源…")
-                                }
-                                scopeTab == 1 && onlineSearchError != null -> {
-                                    Text(
-                                        text = "在线搜索失败：$onlineSearchError",
-                                        color = palette.ink2,
-                                        fontSize = DesignTokens.TypeSize.body,
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
-                                    PwaButton(
-                                        text = "重试",
-                                        kind = PwaBtnKind.Quiet,
-                                        onClick = { onlineSubmitNonce++ },
-                                    )
-                                }
-                                else -> {
-                                    Text(
-                                        text = if (scopeTab == 0) "曲库里没有「$trimmed」" else "在线音源也没有找到「$trimmed」",
-                                        color = palette.ink3,
-                                        fontSize = DesignTokens.TypeSize.body,
-                                    )
-                                    if (scopeTab == 0) {
-                                        Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(DesignTokens.Layout.gutterDp))
-                                                .background(palette.stone)
-                                                .clickable { scopeTab = 1 }
-                                                .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.trackCoverRadiusDp),
-                                        ) {
-                                            Text(
-                                                text = "在线找",
-                                                color = palette.inkOnStone,
-                                                fontSize = DesignTokens.TypeSize.caption,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
                     val resultListState = rememberLazyListState()
                     LaunchedEffect(scopeTab, filterTab, trimmed) {
                         resultListState.scrollToItem(0)
@@ -1204,7 +1160,11 @@ fun SearchScreen(
                         contentPadding = PaddingValues(bottom = bottomClearance),
                         modifier = Modifier.weight(1f),
                     ) {
-                        // 歌手结果行（1:1 复刻 Search.tsx:64-67：歌手 [来源图标+来源名] [N 首] [M 张专辑]，0 首绝不显示）
+                        if (scopeTab == 1 && !answered && !onlineSearching) item {
+                            PwaButton(if (onlineSearchError != null) "再搜一次" else "在线搜“$trimmed”", onClick = { ask(); keyboard?.hide() })
+                        }
+                        val message = if (scopeTab == 0) localError else onlineSearchError
+                        if (message != null) item { Text(message, color = palette.bad) }
                         if (showArtists) {
                             val list = if (filterTab == 0) activeArtists.take(3) else activeArtists
                             keyedItemsIndexed(list, key = { idx, it -> "art_${scopeTab}_${it.id}_$idx" }) { idx, artist ->
@@ -1237,23 +1197,14 @@ fun SearchScreen(
                                             query = artist.name
                                         }
                                     },
-                                    onPlay = {
-                                        recordHistory(trimmed)
-                                        val fromOnline = scopeTab == 1
-                                        searchScope.launch {
-                                            val songs = if (!fromOnline && app != null && !app.switchingRepository.isSandboxMode()) {
-                                                withContext(Dispatchers.IO) { app.networkRepository.tracksForArtist(artist.name, artist.id) }
-                                            } else {
-                                                val candidates = if (fromOnline) onlineTracks else library.tracks
-                                                com.trackferry.nativeapp.data.NetworkRepository.filterTracksForArtist(candidates, artist.name, artist.id)
-                                            }
-                                            if (songs.isNotEmpty()) {
-                                                app?.haptics?.mediumClick()
-                                                if (app != null) app.playbackController.playQueue(songs, 0)
-                                                else onPlayTrack(songs.first())
-                                            }
-                                        }
-                                    },
+                                    waiting = sending == "artist:${artist.sourceKey}:${artist.id}" || feedback.waiting == "artist:${artist.sourceKey}:${artist.id}",
+                                    busy = busy,
+                                    onPlay = { sendGroup("artist:${artist.sourceKey}:${artist.id}") {
+                                        if (scopeTab == 0 && app != null && !app.switchingRepository.isSandboxMode())
+                                            app.networkRepository.tracksForArtist(artist.name, artist.id)
+                                        else com.trackferry.nativeapp.data.NetworkRepository.filterTracksForArtist(
+                                            if (scopeTab == 1) onlineTracks else library.tracks, artist.name, artist.id)
+                                    } },
                                 )
                             }
                             if (filterTab == 2 && scopeTab == 1 && onlineArtistsMore) {
@@ -1309,33 +1260,13 @@ fun SearchScreen(
                                             query = album.title
                                         }
                                     },
-                                    onPlay = {
-                                        recordHistory(trimmed)
-                                        val fromOnline = scopeTab == 1
-                                        searchScope.launch {
-                                            val songs = when {
-                                                fromOnline -> onlineTracks.filter { it.album == album.title }
-                                                app != null -> withContext(Dispatchers.IO) {
-                                                    val indexed = if (app.switchingRepository.isSandboxMode()) null else {
-                                                        app.networkRepository.tracksForAlbum(album.id)?.ifEmpty {
-                                                            app.networkRepository.tracksForAlbum(album.title).orEmpty()
-                                                        }
-                                                    }
-                                                    indexed?.takeIf { it.isNotEmpty() }
-                                                        ?: album.trackIds.mapNotNull(app.repository::getTrack)
-                                                }
-                                                else -> {
-                                                    val byId = library.tracks.associateBy { it.id }
-                                                    album.trackIds.mapNotNull(byId::get)
-                                                }
-                                            }
-                                            if (songs.isNotEmpty()) {
-                                                app?.haptics?.mediumClick()
-                                                if (app != null) app.playbackController.playQueue(songs, 0)
-                                                else onPlayTrack(songs.first())
-                                            }
-                                        }
-                                    },
+                                    waiting = sending == "album:${album.sourceKey}:${album.id}" || feedback.waiting == "album:${album.sourceKey}:${album.id}",
+                                    busy = busy,
+                                    onPlay = { sendGroup("album:${album.sourceKey}:${album.id}") {
+                                        if (scopeTab == 1) onlineTracks.filter { it.album == album.title }
+                                        else app?.networkRepository?.tracksForAlbum(album.id)?.takeIf { it.isNotEmpty() }
+                                            ?: album.trackIds.mapNotNull { id -> app?.repository?.getTrack(id) ?: library.tracks.find { it.id == id } }
+                                    } },
                                 )
                             }
                             if (filterTab == 3 && scopeTab == 1 && onlineAlbumsMore) {
@@ -1357,7 +1288,39 @@ fun SearchScreen(
                             }
                         }
 
-                        // 歌曲结果行（50dp 封面，正在播压暗叠白色跳动三柱 EQ + 琥珀金歌名 + ··· 弹全局 TrackMenu；受限/不可播曲目置灰禁点）
+                        if (filterTab == 0 && (artistsTotalDisplay > 3 || albumsTotalDisplay > 4)) item {
+                            FlowRow {
+                                if (artistsTotalDisplay > 3) PwaButton("全部 $artistsTotalDisplay 位歌手", kind = PwaBtnKind.Quiet, small = true, onClick = { filterTab = 2 })
+                                if (albumsTotalDisplay > 4) PwaButton("全部 $albumsTotalDisplay 张专辑", kind = PwaBtnKind.Quiet, small = true, onClick = { filterTab = 3 })
+                            }
+                        }
+                        if (filterTab >= 2) {
+                            val artist = filterTab == 2
+                            val error = if (scopeTab == 0) localError else if (artist) artistError else albumError
+                            val loading = if (scopeTab == 0) !localReady else if (artist) fetchingArtists else fetchingAlbums
+                            if (loading) item { PlaybackSpinner() }
+                            else if (error != null && scopeTab == 1) item {
+                                Text(error, color = palette.bad)
+                                PwaButton("再搜一次", onClick = { ask() })
+                            } else if (!showArtists && !showAlbums && (if (scopeTab == 0) localReady else asked == trimmed)) item {
+                                Text("${if (scopeTab == 0) "曲库里" else "在线"}没有名字带“$trimmed”的${if (artist) "歌手" else "专辑"}。", color = palette.ink2)
+                            }
+                        } else if (!showSongs) item {
+                            when {
+                                scopeTab == 0 && !localReady || scopeTab == 1 && onlineSearching -> PlaybackSpinner()
+                                scopeTab == 0 && localError == null -> Column {
+                                    Text("曲库里没有“$trimmed”", color = palette.ink2)
+                                    PwaButton("在线找", onClick = { scopeTab = 1; if (!answered && !onlineSearching) ask() })
+                                }
+                                scopeTab == 1 && answered -> Text(if (listen) "换个歌名或歌手试试" else "在线音源也没有找到。", color = palette.ink2)
+                            }
+                        }
+                        if (filterTab == 0 && activeTracks.size > 8) item {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("歌曲", style = sectionTitleStyle, color = palette.inkBright)
+                                PwaButton("看全部 ${activeTracks.size}${if (songsMoreFlag) "+" else ""}", kind = PwaBtnKind.Quiet, small = true, onClick = { filterTab = 1 })
+                            }
+                        }
                         if (showSongs) {
                             if (scopeTab == 0 && localSearchNear) {
                                 item(key = "search_near_notice") {
@@ -1369,137 +1332,12 @@ fun SearchScreen(
                                     )
                                 }
                             }
-                            keyedItemsIndexed(activeTracks, key = { idx, it -> "trk_${scopeTab}_${it.id}_$idx" }) { idx, track ->
-                                val isPlaying = track.id == currentTrackId
-                                val isUnavailable = track.restricted || track.dead.isNotBlank()
-                                val noteText = when {
-                                    track.dead.isNotBlank() -> "放不了"
-                                    track.restricted -> "要会员"
-                                    else -> track.note
-                                }
-                                val displaySourceName = if (scopeTab == 1) {
-                                    SourceCatalog.sourceDisplayName(track.sourceKey, track.origin, sourceCatalog)
-                                        .ifBlank { track.sourcePlatform }
-                                } else ""
-                                Column(modifier = Modifier.fillMaxWidth().alpha(if (isUnavailable) 0.50f else 1f)) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 64.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .clickable(enabled = !isUnavailable) {
-                                                recordHistory(trimmed)
-                                                recordSent(track)
-                                                onPlayTrack(track)
-                                            }
-                                            .padding(vertical = 7.dp, horizontal = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.size(50.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            if (scopeTab == 1 && track.coverUrl.isNullOrBlank()) {
-                                                SourceBadgeIcon(
-                                                    source = track.sourceKey,
-                                                    origin = track.origin,
-                                                    size = DesignTokens.Layout.trackCoverSizeDp,
-                                                )
-                                            } else {
-                                                CoverArtwork(artwork = track.artwork, size = 50.dp, cornerRadius = 9.dp, coverUrl = track.coverUrl)
-                                            }
-                                            if (isPlaying) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .clip(RoundedCornerShape(9.dp))
-                                                        .background(Color.Black.copy(alpha = 0.48f)),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    PlayingEqBars(color = Color.White, barWidth = 2.5.dp, maxHeight = 15.dp)
-                                                }
-                                            }
-                                        }
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = track.titleWithAlso,
-                                                color = if (isPlaying) palette.stone else palette.inkBright,
-                                                fontSize = DesignTokens.TypeSize.body,
-                                                fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Spacer(Modifier.height(2.dp))
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
-                                            ) {
-                                                Text(
-                                                    text = track.artist.ifBlank { "没有歌手信息" },
-                                                    color = palette.ink2,
-                                                    fontSize = DesignTokens.TypeSize.caption,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f, fill = false),
-                                                )
-                                                if (scopeTab == 1 && displaySourceName.isNotBlank()) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp),
-                                                    ) {
-                                                        SourceBadgeIcon(
-                                                            source = track.sourceKey,
-                                                            origin = track.origin,
-                                                            size = DesignTokens.Layout.gutterDp - DesignTokens.Layout.dockCapsulePaddingDp,
-                                                        )
-                                                        Text(
-                                                            text = displaySourceName,
-                                                            color = palette.ink3,
-                                                            fontSize = DesignTokens.TypeSize.dockLabel,
-                                                            maxLines = 1,
-                                                        )
-                                                    }
-                                                }
-                                                if (scopeTab == 1 && noteText.isNotBlank()) {
-                                                    Text(
-                                                        text = noteText,
-                                                        color = if (isUnavailable) palette.bad else palette.ink3,
-                                                        fontSize = DesignTokens.TypeSize.dockLabel,
-                                                        fontWeight = if (isUnavailable) FontWeight.Medium else FontWeight.Normal,
-                                                        maxLines = 1,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        MvTag(track, Modifier.padding(horizontal = DesignTokens.Layout.spaceSmDp))
-                                        // 对齐 Search.tsx:252：不可播（要会员/放不了）曲目隐藏右侧 ··· 菜单按钮
-                                        if (!isUnavailable) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .clip(CircleShape)
-                                                    .clickable {
-                                                        actions?.openSearchMenu(track, scopeTab == 1) ?: onEnqueueNext(track)
-                                                    },
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink2, size = 19.dp)
-                                            }
-                                        }
-                                    }
-                                    if (idx < activeTracks.lastIndex) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(start = 64.dp)
-                                                .height(0.5.dp)
-                                                .background(palette.lineSoft),
-                                        )
-                                    }
-                                }
+                            val shown = if (filterTab == 0) activeTracks.take(8) else activeTracks
+                            keyedItemsIndexed(shown, "hit", Track::id) { idx, track ->
+                                SearchHit(track, scopeTab == 1, track.id == currentTrackId, idx < shown.lastIndex,
+                                    feedback.waiting == track.id, busy, onEnqueueNext) { playHit(track, activeTracks) }
                             }
-                            if (scopeTab == 1 && onlineHasMore) {
+                            if (filterTab == 1 && scopeTab == 1 && onlineHasMore) {
                                 item(key = "online_load_more") {
                                     Box(
                                         modifier = Modifier
@@ -1517,8 +1355,11 @@ fun SearchScreen(
                                 }
                             }
                         }
+                        if (scopeTab == 1 && !onlineSearching && down.isNotEmpty()) item {
+                            Text("${down}这次没有回应。", color = palette.ink2)
+                            PwaButton("再搜一次", small = true, kind = PwaBtnKind.Quiet, onClick = { ask() })
+                        }
                     }
-                }
                 }
             }
             }
@@ -1538,6 +1379,8 @@ private fun SearchGroupRow(
     coverUrl: String? = null,
     isCircle: Boolean,
     showDivider: Boolean,
+    waiting: Boolean,
+    busy: Boolean,
     onClick: () -> Unit,
     onPlay: () -> Unit,
 ) {
@@ -1617,10 +1460,10 @@ private fun SearchGroupRow(
                     .clip(CircleShape)
                     .background(palette.elevated2.copy(alpha = 0.85f))
                     .border(0.6.dp, palette.lineSoft, CircleShape)
-                    .clickable(onClick = onPlay),
+                    .clickable(enabled = !busy, onClick = onPlay),
                 contentAlignment = Alignment.Center,
             ) {
-                TfVectorIcon(icon = TfIcon.Play, tint = palette.inkBright, size = 15.dp)
+                if (waiting) PlaybackSpinner() else TfVectorIcon(icon = TfIcon.Play, tint = palette.inkBright, size = 15.dp)
             }
         }
         if (showDivider) {
@@ -1635,32 +1478,163 @@ private fun SearchGroupRow(
     }
 }
 
-/** 所有在线音源均失败/超时/关闭时，从服务端 `sources` 汇总可读的失败原因；否则返回 null（视为正常无结果）。 */
-private fun summarizeOnlineSourceFailure(sources: org.json.JSONArray?): String? {
-    if (sources == null || sources.length() == 0) return null
-    var enabledCount = 0
-    val errors = mutableListOf<String>()
-    for (i in 0 until sources.length()) {
-        val o = sources.optJSONObject(i) ?: continue
-        val state = o.optString("state").lowercase()
-        if (state == "disabled" || state == "skipped") continue
-        enabledCount++
-        if (state == "error" || state == "timeout" || state == "open") {
-            val label = ClientApiService.sourcePlatformLabel(o.optString("source"))
-            val detail = o.optString("detail").ifBlank {
-                when (state) {
-                    "timeout" -> "超时"
-                    "open" -> "暂时熔断"
-                    else -> "请求失败"
+@Composable
+private fun SearchHit(track: Track, online: Boolean, isPlaying: Boolean, divider: Boolean,
+    waiting: Boolean, busy: Boolean, onEnqueueNext: (Track) -> Unit, onPlay: () -> Unit) {
+    val actions = LocalTrackFerryActions.current
+    val palette = LocalPalette.current
+    val sourceCatalog by SourceCatalog.state.collectAsState()
+    val isUnavailable = online && (track.restricted || track.dead.isNotBlank())
+    val noteText = when {
+        track.dead.isNotBlank() -> "放不了"
+        track.restricted -> "要会员"
+        else -> track.note
+    }
+    val displaySourceName = if (online) {
+        SourceCatalog.sourceDisplayName(track.sourceKey, track.origin, sourceCatalog)
+            .ifBlank { track.sourcePlatform }
+    } else ""
+    Column(modifier = Modifier.fillMaxWidth().alpha(if (isUnavailable) 0.50f else 1f)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 64.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(enabled = !isUnavailable && !busy) {
+                    onPlay()
+                }
+                .padding(vertical = 7.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier.size(50.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (online && track.coverUrl.isNullOrBlank()) {
+                    SourceBadgeIcon(
+                        source = track.sourceKey,
+                        origin = track.origin,
+                        size = DesignTokens.Layout.trackCoverSizeDp,
+                    )
+                } else {
+                    CoverArtwork(artwork = track.artwork, size = 50.dp, cornerRadius = 9.dp, coverUrl = track.coverUrl)
+                }
+                if (waiting) PlaybackSpinner() else if (isPlaying) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(Color.Black.copy(alpha = 0.48f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PlayingEqBars(color = Color.White, barWidth = 2.5.dp, maxHeight = 15.dp)
+                    }
                 }
             }
-            errors.add("$label（$detail）")
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.titleWithAlso,
+                    color = if (isPlaying) palette.stone else palette.inkBright,
+                    fontSize = DesignTokens.TypeSize.body,
+                    fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
+                ) {
+                    Text(
+                        text = artistCredits(track.artist).second.joinToString(" / ").ifBlank { "没有歌手信息" },
+                        color = palette.ink2,
+                        fontSize = DesignTokens.TypeSize.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (online && displaySourceName.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp),
+                        ) {
+                            SourceBadgeIcon(
+                                source = track.sourceKey,
+                                origin = track.origin,
+                                size = DesignTokens.Layout.gutterDp - DesignTokens.Layout.dockCapsulePaddingDp,
+                            )
+                            Text(
+                                text = displaySourceName,
+                                color = palette.ink3,
+                                fontSize = DesignTokens.TypeSize.dockLabel,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (track.album.isNotBlank()) Text(track.album, color = palette.ink2,
+                            fontSize = DesignTokens.TypeSize.caption, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false))
+                    if (online && noteText.isNotBlank()) {
+                        Text(
+                            text = noteText,
+                            color = if (isUnavailable) palette.bad else palette.ink3,
+                            fontSize = DesignTokens.TypeSize.dockLabel,
+                            fontWeight = if (isUnavailable) FontWeight.Medium else FontWeight.Normal,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            if (!online) MvTag(track, Modifier.padding(horizontal = DesignTokens.Layout.spaceSmDp))
+            // 对齐 Search.tsx:252：不可播（要会员/放不了）曲目隐藏右侧 ··· 菜单按钮
+            if (!isUnavailable) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            actions?.openSearchMenu(track, online) ?: onEnqueueNext(track)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink2, size = 19.dp)
+                }
+            }
+        }
+        if (divider) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 64.dp)
+                    .height(0.5.dp)
+                    .background(palette.lineSoft),
+            )
         }
     }
-    if (enabledCount == 0) return "服务端尚未启用任何在线音源"
-    if (errors.size == enabledCount) return errors.take(2).joinToString("；")
-    return null
 }
+
+internal fun searchQueue(query: String, chosen: Track, rows: List<Track>): Pair<List<Track>, Int> {
+    fun bare(s: String): String {
+        val low = s.lowercase()
+        val short = low.replace(Regex("""[(（\[【《〈<].*$|\s[-–—~～].*$|[-–—]\s*[《(（].*$"""), "")
+        return short.filter { it.isLetterOrDigit() }.ifBlank { low.filterNot(Char::isWhitespace) }
+    }
+    val k = bare(query)
+    val title = bare(chosen.title)
+    if (k.isBlank() || listOf(title, bare(chosen.also)).any { k in it || it.length >= 2 && it in k }) return listOf(chosen) to 0
+    val seen = hashSetOf(title)
+    val queue = rows.filter { it.id == chosen.id || !it.restricted && it.dead.isBlank() && seen.add(bare(it.title)) }
+    val at = queue.indexOfFirst { it.id == chosen.id }
+    return if (at < 0) listOf(chosen) to 0 else queue to at
+}
+
+internal fun unansweredSources(sources: org.json.JSONArray?) = buildList {
+    if (sources != null) for (i in 0 until sources.length()) {
+        val item = sources.optJSONObject(i) ?: continue
+        if (item.optString("state") in setOf("error", "open")) add(SourceCatalog.stopLabel(item.optString("source")))
+    }
+}.distinct().joinToString("、")
 
 /** 空态每段的标题行，同网页 `.search-head`：20 号标题，右边「清空」。 */
 @Composable

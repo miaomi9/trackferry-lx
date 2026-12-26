@@ -229,6 +229,11 @@ class AppPreferences(private val context: Context) {
         prefs.edit().putString("lyric_font_size", name).apply()
     }
 
+    fun lastChart(owner: String) = prefs.getString("chart.$owner", "").orEmpty()
+    fun saveLastChart(owner: String, platform: String, board: String) {
+        prefs.edit().putString("chart.$owner", "$platform/$board").apply()
+    }
+
     private fun historyKey(owner: String) = if (owner.isEmpty()) "search_history" else "search_history.$owner"
 
     fun loadSearchHistory(owner: String = ""): List<String> {

@@ -785,8 +785,6 @@ fun TrackFerryRoot(
 
                         if (mountedTabs[RootTab.Library] == true) {
                             KeepAliveTabSlot(active = activeTab == RootTab.Library, constrainWidth = true) {
-                                androidx.compose.runtime.key(serverConfig.serverId, serverConfig.lanUrl, serverConfig.wanUrl,
-                                    serverConfig.deviceToken.hashCode(), currentMe.userId, serverConfig.isSandboxMode, writingMode) {
                                 LibraryScreen(
                                     library = library,
                                     currentTrackId = currentTrack?.id,
@@ -806,13 +804,13 @@ fun TrackFerryRoot(
                                     },
                                     onToggleFavorite = { app.repository.getTrack(it)?.let(favorite) },
                                     onPageChange = { libraryPage = it },
+                                    onLibrarySettings = { pendingMoreSubPage = MoreSubPage.Settings; activeTab = RootTab.More },
                                     onToggleDownload = { app.repository.toggleDownload(it) },
                                     pendingRoute = pendingLibraryRoute,
                                     pendingOrigin = previousTab[0].takeUnless { it == RootTab.Library },
                                     onReturnToTab = { activeTab = it },
                                     onConsumePendingRoute = { pendingLibraryRoute = null },
                                 )
-                                }
                             }
                         }
 

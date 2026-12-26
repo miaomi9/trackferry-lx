@@ -39,10 +39,10 @@ internal fun rememberLibraryHead(app: TrackFerryApp?, live: Boolean, revision: A
                 val status = AdminApiHelper.requestJson(app, "GET", "/api/library").getOrNull()
                 val library = status?.optJSONObject("library") ?: break
                 // 来源只有能改设置的人读得到；读不到就不写，不猜
-                val from = if (listening || !me.canSettings) null
-                    else AdminApiHelper.requestJson(app, "GET", "/api/feiniu").getOrNull()
-                        ?.let { libraryFrom(it, library.optInt("tracks")) } ?: head?.from
-                val next = LibraryHead(libraryArtists(status), from, library.optBoolean("running"))
+                val fn = if (listening || !me.canSettings) null else AdminApiHelper.requestJson(app, "GET", "/api/feiniu").getOrNull()
+                val from = if (listening || !me.canSettings) null else fn?.let { libraryFrom(it, library.optInt("tracks")) }
+                val next = LibraryHead(libraryArtists(status), from, library.optBoolean("running"),
+                    fn?.optJSONObject("feiniu")?.optBoolean("expired") == true)
                 kept[key] = next
                 head = next
                 if (!next.running) break

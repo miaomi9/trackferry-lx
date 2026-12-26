@@ -557,7 +557,7 @@ internal fun LyricsPickerDialog(
     ) {
         GlassBottomSheet(
             visible = true,
-            title = "选择歌词来源",
+            title = "歌词来源",
             subtitle = "${track.title} · ${track.artist}",
             onDismiss = onDismiss,
         ) {
@@ -572,8 +572,9 @@ internal fun LyricsPickerDialog(
                         placeholder = "输入歌名或歌手重新匹配…",
                         modifier = Modifier.weight(1f),
                     )
+                    if (query.isNotEmpty()) PwaButton("清空", kind = PwaBtnKind.Quiet, small = true, onClick = { query = "" })
                     PwaButton(
-                        text = if (loading) "搜索中" else "重搜",
+                        text = if (loading) "搜索中" else "搜索",
                         kind = PwaBtnKind.Quiet,
                         small = true,
                         enabled = !loading && query.isNotBlank(),
@@ -601,7 +602,7 @@ internal fun LyricsPickerDialog(
                     }
                     if (shortTitle.isNotBlank() && query.trim() != shortTitle && !loading) {
                         PwaButton(
-                            text = "仅搜歌名",
+                            text = "仅搜「$shortTitle」",
                             kind = PwaBtnKind.Quiet,
                             small = true,
                             onClick = {
@@ -778,10 +779,12 @@ internal fun LyricsPickerDialog(
                     }
                 }
 
-                if (numericId != null && selectedId.isNotBlank() && selectedId != "auto") {
+                val manual = numericId != null && selectedId.isNotBlank() && selectedId != "auto"
+                Text(if (manual) "当前为手动指定歌词" else "当前为自动匹配模式", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                if (manual && numericId != null) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         PwaButton(
-                            text = if (savingId == "auto") "正在恢复…" else "恢复自动选择",
+                            text = if (savingId == "auto") "恢复中…" else "恢复自动匹配",
                             kind = PwaBtnKind.Quiet,
                             small = true,
                             enabled = savingId.isBlank(),
@@ -950,20 +953,26 @@ internal fun rememberDocumentSave(
 ): (String, suspend () -> ByteArray) -> Unit {
     val context = LocalContext.current
     val session = LocalListSession.current
-    val scope = androidx.compose.runtime.key(session) { rememberCoroutineScope() }
+    val app = context.applicationContext as? TrackFerryApp
+    val scope = app?.writeScope ?: rememberCoroutineScope()
+    val open = remember(session) { booleanArrayOf(true) }
+    DisposableEffect(session) { onDispose { open[0] = false } }
     var read by remember(session) { mutableStateOf<(suspend () -> ByteArray)?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime)) { uri ->
         val pending = read ?: return@rememberLauncherForActivityResult
         read = null
         if (uri == null) finish(null) else scope.launch {
-            finish(playbackResult {
+            val result = playbackResult {
                 withContext(Dispatchers.IO) {
                     session?.checkCurrent()
                     val bytes = pending()
                     session?.checkCurrent()
-                    context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: error("打不开这个位置")
+                    savePlaylistArchive(context.contentResolver, uri) { bytes.inputStream() }
                 }
-            })
+            }
+            if (session?.current() == false) return@launch
+            if (open[0]) finish(result) else result.onSuccess { app?.playbackStore?.showSuccess("文件已保存") }
+                .onFailure { app?.playbackStore?.setErrorMessage(it.message ?: "文件保存失败") }
         }
     }
     return { name, block ->
@@ -1182,7 +1191,7 @@ internal fun PlaylistImportDialog(
                     conflict = "merge"
                     activeListIdx = 0
                     visibleLimit = 80
-                    previewLists = parsed
+                    if (parsed.isEmpty()) errorMsg = "没有识别出歌单" else previewLists = parsed
                 }
                 .onFailure { err -> errorMsg = err.message ?: "解析失败" }
             busy = ""
@@ -1196,36 +1205,36 @@ internal fun PlaylistImportDialog(
             busy = "commit"
             errorMsg = ""
             val body = withContext(Dispatchers.Default) {
-            val plArr = JSONArray()
-            pls.forEachIndexed { pi, pl ->
-                val itArr = JSONArray()
-                pl.items.forEach { it ->
-                    val skip = isItemSkipped(pi, it)
-                    val id = versions["$pi:${it.index}"] ?: it.trackId
-                    itArr.put(
+                val plArr = JSONArray()
+                pls.forEachIndexed { pi, pl ->
+                    val itArr = JSONArray()
+                    pl.items.forEach { it ->
+                        val skip = isItemSkipped(pi, it)
+                        val id = versions["$pi:${it.index}"] ?: it.trackId
+                        itArr.put(
+                            JSONObject()
+                                .put("track_id", id.takeIf { it > 0 })
+                                .put("online_key", it.onlineKey.takeIf { key -> id <= 0 && key.isNotBlank() })
+                                .put("title", it.title)
+                                .put("artist", it.artist)
+                                .put("album", it.album)
+                                .put("duration_ms", it.durationMs)
+                                .put("skip", skip),
+                        )
+                    }
+                    plArr.put(
                         JSONObject()
-                            .put("track_id", id.takeIf { it > 0 })
-                            .put("online_key", it.onlineKey.takeIf { key -> id <= 0 && key.isNotBlank() })
-                            .put("title", it.title)
-                            .put("artist", it.artist)
-                            .put("album", it.album)
-                            .put("duration_ms", it.durationMs)
-                            .put("skip", skip),
+                            .put("name", finalName(pi, pl))
+                            .put("is_favorites", pl.isFavorites)
+                            .put("expected_id", pl.existingId.takeIf { unchanged(pi, pl) && it.isNotBlank() })
+                            .put("expected_hash", pl.existingHash.takeIf { unchanged(pi, pl) && it.isNotBlank() })
+                            .put("items", itArr),
                     )
                 }
-                plArr.put(
-                    JSONObject()
-                        .put("name", finalName(pi, pl))
-                        .put("is_favorites", pl.isFavorites)
-                        .put("expected_id", pl.existingId.takeIf { unchanged(pi, pl) && it.isNotBlank() })
-                        .put("expected_hash", pl.existingHash.takeIf { unchanged(pi, pl) && it.isNotBlank() })
-                        .put("items", itArr),
-                )
-            }
-            JSONObject()
-                .put("conflict", if (conflict == "replace" && !hasConflict(pls)) "merge" else conflict)
-                .put("include_fallback", includeFallback)
-                .put("playlists", plArr)
+                JSONObject()
+                    .put("conflict", if (conflict == "replace" && !hasConflict(pls)) "merge" else conflict)
+                    .put("include_fallback", includeFallback)
+                    .put("playlists", plArr)
             }
             playbackResult { checkNotNull(session) { "未连接服务器" }.request("POST", "/api/client/v1/playlists/import/commit", body) }
                 .onSuccess { res ->
@@ -1256,16 +1265,20 @@ internal fun PlaylistImportDialog(
         }
     }
 
+    val dismiss = { if (busy.isEmpty()) onDismiss() }
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         GlassBottomSheet(
             visible = true,
             title = if (doneSummary.isNotBlank()) "导入完成" else "导入歌单",
-            onDismiss = onDismiss,
+            onDismiss = dismiss,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
+            val scroll = rememberScrollState()
+            LaunchedEffect(previewLists != null, doneSummary.isNotBlank()) { scroll.scrollTo(0) }
+            Column(modifier = Modifier.fillMaxWidth().verticalScroll(scroll),
+                verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
                 if (doneSummary.isBlank()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("① 选择内容", color = if (previewLists == null) palette.stone else palette.ink2)
                     Text("② 预检与确认", color = if (previewLists != null) palette.stone else palette.ink2)
@@ -1298,7 +1311,7 @@ internal fun PlaylistImportDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp, Alignment.End),
                     ) {
-                        PwaButton(text = "取消", kind = PwaBtnKind.Quiet, small = true, onClick = onDismiss)
+                        PwaButton(text = "取消", kind = PwaBtnKind.Quiet, small = true, enabled = busy.isBlank(), onClick = dismiss)
                         PwaButton(
                             text = if (busy == "preview") "正在四级匹配…" else "解析并预检",
                             kind = PwaBtnKind.Primary,
@@ -1346,8 +1359,7 @@ internal fun PlaylistImportDialog(
                             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
                         ) {
                             pls.forEachIndexed { idx, pl ->
-                                val cnt = effectiveCount(idx, pl)
-                                PwaButton(
+                                        PwaButton(
                                     text = "${finalName(idx, pl)} (${pl.items.size})",
                                     kind = if (idx == safePlIdx) PwaBtnKind.Primary else PwaBtnKind.Quiet,
                                     small = true,
@@ -1488,7 +1500,7 @@ internal fun PlaylistImportDialog(
                                     text = label,
                                     kind = if (conflict == m) PwaBtnKind.Primary else PwaBtnKind.Quiet,
                                     small = true,
-                                    onClick = { conflict = m },
+                                    enabled = busy.isBlank(), onClick = { conflict = m },
                                 )
                             }
                         }
@@ -1497,7 +1509,7 @@ internal fun PlaylistImportDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { includeFallback = !includeFallback },
+                            .clickable(enabled = busy.isBlank()) { includeFallback = !includeFallback },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
                     ) {

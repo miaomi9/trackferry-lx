@@ -154,18 +154,24 @@ fun ChartsScreen(
     }
     val session = LocalListSession.current
     val active = LocalTabActive.current
-    var selectedPlatformKey by remember { mutableStateOf(platforms.first().key) }
-    var selectedBoardIdx by remember { mutableIntStateOf(0) }
+    val owner = remember(session) { app?.let {
+        val saved = it.serverConfig.value
+        "${saved.serverId.ifBlank { saved.lanUrl.hashCode().toString() }}:${it.currentMe.value.userId}:${saved.isSandboxMode}"
+    }.orEmpty() }
+    val last = remember(owner) { app?.preferences?.lastChart(owner).orEmpty() }
+    var selectedPlatformKey by remember(owner) { mutableStateOf(platforms.firstOrNull { it.key == last.substringBefore('/') }?.key ?: platforms.first().key) }
+    var selectedKey by remember(owner) { mutableStateOf(last.substringAfter('/', "")) }
+    var selectedBoardIdx by remember(owner) { mutableIntStateOf(0) }
     var onlyLibrary by remember { mutableStateOf(false) }
-    val scope = androidx.compose.runtime.key(selectedPlatformKey, selectedBoardIdx, active, session) { rememberCoroutineScope() }
+    val scope = androidx.compose.runtime.key(selectedPlatformKey, selectedBoardIdx, selectedKey, active, session) { rememberCoroutineScope() }
     var savedNotice by remember(scope) { mutableStateOf<String?>(null) }
     var savedList by remember(scope) { mutableStateOf<Pair<String, com.trackferry.nativeapp.model.Playlist>?>(null) }
     val saveCsv = rememberDocumentSave("text/csv") { result ->
         result?.onSuccess { savedNotice = "已导出缺失曲目 CSV" }?.onFailure { savedNotice = it.message ?: "导出失败" }
     }
     var saving by remember(scope) { mutableStateOf(false) }
-    var loadingBoard by remember(selectedPlatformKey, selectedBoardIdx, session) { mutableStateOf(false) }
-    var boardError by remember(selectedPlatformKey, selectedBoardIdx, session) { mutableStateOf<String?>(null) }
+    var loadingBoard by remember(selectedPlatformKey, selectedBoardIdx, selectedKey, session) { mutableStateOf(false) }
+    var boardError by remember(selectedPlatformKey, selectedBoardIdx, selectedKey, session) { mutableStateOf<String?>(null) }
     var retryTick by remember { mutableIntStateOf(0) }
 
     // 正式模式下缓存服务端返回的各平台榜单列表与单榜详情，彻底解决正式模式 100% 空白
@@ -234,7 +240,14 @@ fun ChartsScreen(
     } else {
         remember(activePlatform.name) { boardsProvider(activePlatform.name) }
     }
-    val activeBoard = boards.getOrNull(selectedBoardIdx) ?: boards.firstOrNull()
+    val boardIndex = boards.indexOfFirst { it.key.isNotBlank() && it.key == selectedKey }
+        .takeIf { it >= 0 } ?: selectedBoardIdx.takeIf { it in boards.indices } ?: 0
+    val activeBoard = boards.getOrNull(boardIndex)
+    LaunchedEffect(active, owner, selectedPlatformKey, activeBoard?.key) {
+        if (active && activeBoard != null && activeBoard.key.isNotBlank()) {
+            app?.preferences?.saveLastChart(owner, selectedPlatformKey, activeBoard.key)
+        }
+    }
 
     LaunchedEffect(selectedPlatformKey, activeBoard?.key, isLive, retryTick, session) {
         if (!isLive || app == null) return@LaunchedEffect
@@ -454,6 +467,7 @@ fun ChartsScreen(
                                     .clip(platPillShape)
                                     .clickable {
                                         selectedPlatformKey = spec.key
+                                        selectedKey = ""
                                         selectedBoardIdx = 0
                                         onlyLibrary = false
                                         savedNotice = null
@@ -497,9 +511,10 @@ fun ChartsScreen(
                     board.summary?.library
                         ?: board.items.count { it.state != "missing" && (it.state == "library" || it.track.id in libraryTrackIds || it.track.sourceKey == "library") }
                 },
-                selectedIdx = selectedBoardIdx,
+                selectedIdx = boardIndex,
                 onSelect = { idx ->
-                    if (selectedBoardIdx == idx && boardError != null) retryTick++
+                    if (boardIndex == idx && boardError != null) retryTick++
+                    selectedKey = boards.getOrNull(idx)?.key.orEmpty()
                     selectedBoardIdx = idx
                     onlyLibrary = false
                     savedNotice = null

@@ -15,7 +15,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import com.trackferry.nativeapp.model.PlaybackNotice
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -243,20 +242,11 @@ private fun PwaKindChips(
     }
 }
 
-/**
- * 1:1 移植 `web/src/pages/Library.tsx` 的 `PlaylistsPage`（全部歌单页）+ `NeteaseShelf` + `FollowNetease`：
- * - 顶部：纯文字 `← 曲库` + 输出设备胶囊；
- * - 右上角加号新建歌单，更多按钮打开歌单工具；
- * - 多来源时显示 `.kind-chips`（`全部歌单` / `TrackFerry 本地`）；
- * - 仅 `lists.size > 12` 时显示 `找歌单` 过滤框；
- * - 2 列歌单网格；
- * - 下方完整移植 `NeteaseShelf`（网易云歌单 + 添加/收起展开 `FollowNetease` + 2 列网格点击直达 `NeteasePlaylistDetailScreen`）。
- */
-@OptIn(ExperimentalLayoutApi::class)
-/** 新建歌单默认存到正在看的来源，同网页的 initial。这个来源不能新建时表单会退回本地。 */
+/** 用来源标识选中当前可写服务器。全部、只读或已停用的来源默认回到本地。 */
 internal fun createSourceFor(filter: String, sources: List<PlaylistSource>): String =
-    if (filter == "曲库歌单") sources.firstOrNull { it.id != "local" && it.canCreate }?.id ?: "local" else "local"
+    sources.firstOrNull { it.id == filter && it.canCreate }?.id ?: "local"
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlaylistsCatalogScreenV2(
     library: LibrarySnapshot,
@@ -1820,9 +1810,9 @@ internal fun LibraryCatalogScreen(
             }
 
             if (isTracks) {
-                songs.error?.let { item(key = "cat_songs_error") { Text(it, modifier = Modifier.clickable { songs.retry() }, color = palette.bad, fontSize = DesignTokens.TypeSize.body) } }
+                songs.error?.let { item(key = "cat_songs_error") { ListMessage(it, failed = true) { PwaButton("重试", small = true, onClick = songs::retry) } } }
                 if (songs.items.isEmpty() && songs.error == null) item(key = "cat_songs_empty") {
-                    Text(if (songs.loading) "正在加载歌曲…" else "曲库里还没有歌曲。", color = palette.ink3, fontSize = DesignTokens.TypeSize.body)
+                    if (songs.loading) LoadingState("正在加载歌曲…") else Text("曲库里还没有歌曲。", color = palette.ink3, fontSize = DesignTokens.TypeSize.body)
                 }
                 allSongsRows(songs, selection, DesignTokens.Layout.hairlineDp * 0, currentTrackId, onPlayQueue, onToggleFavorite, onOpenTrackMenu) { page ->
                     scope.launch { listState.scrollToItem(0) }
@@ -2116,15 +2106,17 @@ internal fun PlaylistDetailScreen(
     val isLive = AdminApiHelper.rememberIsLive(app)
     val tabActive = LocalTabActive.current
     var editingMode by remember(listGuid, tabActive, session) { mutableStateOf<PlaylistEdit?>(null) }
-    val writeScope = androidx.compose.runtime.key(listGuid, tabActive, session) { rememberCoroutineScope() }
-    var removing by remember(listGuid, tabActive, session) { mutableStateOf(false) }
-    var notice by remember(listGuid, tabActive, session) { mutableStateOf<PlaybackNotice?>(null) }
+    val pageScope = androidx.compose.runtime.key(listGuid, tabActive, session) { rememberCoroutineScope() }
+    var removing by remember(listGuid, session) { mutableStateOf(false) }
+    val reads = remember(listGuid, session) { LatestWriteGate() }
 
     suspend fun refreshPlaylist() {
         val readRevision = rules.revision
         if (!isLive || app == null || session == null) return
+        val turn = reads.begin()
         val encId = URLEncoder.encode(listGuid, "UTF-8").replace("+", "%20")
         playbackResult { session.request("GET", "/api/library/playlists/$encId") }.onSuccess { root ->
+            if (!reads.isCurrent(turn)) return@onSuccess
             about = ListAbout.from(root)
             val listName = root.optJSONObject("list")?.optString("name").orEmpty().ifBlank { root.optString("name") }
             listName.takeIf { it.isNotBlank() }?.let { displayName = it }
@@ -2156,6 +2148,7 @@ internal fun PlaylistDetailScreen(
                 }
                 Triple(parsed, byTrack, byTrack.values.count { it.why.isNotBlank() })
             }
+            if (!reads.isCurrent(turn) || !session.current()) return@onSuccess
             if (parsedTracks.isNotEmpty() || root.optInt("total", -1) == 0 || root.has("entries")) {
                 remoteTracks = parsedTracks
                 entryRows = rows
@@ -2182,23 +2175,13 @@ internal fun PlaylistDetailScreen(
         if (removing || !canManage || app == null || session == null || !session.current()) return
         removing = true
         val name = displayName
-        notice = PlaybackNotice("正在从「$name」里移除", failed = false)
-        writeScope.launch {
+        app.writeScope.launch {
             try {
-                playbackResult {
-                    if (app.serverConfig.value.isSandboxMode) {
-                        app.repository.removeTrackFromPlaylist(playlist.id, track.id)
-                        true
-                    } else app.networkRepository.removePlaylistEntry(session, listGuid, ref, track.id)
-                }.onSuccess { changed ->
-                    if (!session.current()) return@launch
+                val changed = removeSong(app, session, listGuid, name, track, ref) ?: return@launch
+                reads.begin()
+                pageScope.launch {
                     if (changed) remoteTracks = remoteTracks?.filterNot { it === track }
-                    removing = false
-                    notice = PlaybackNotice(if (changed) "已从「$name」里移除《${track.title}》"
-                        else "「$name」已有变化，《${track.title}》没有移除，正在重新读取", failed = !changed)
-                    writeScope.launch { refreshPlaylist() }
-                }.onFailure {
-                    if (session.current()) notice = PlaybackNotice(it.message ?: "移除失败", true)
+                    refreshPlaylist()
                 }
             } finally { removing = false }
         }
@@ -2466,18 +2449,18 @@ internal fun PlaylistDetailScreen(
             }
         }
 
-        notice?.let { shown ->
-            BottomNotice(shown, pending = removing, onDismiss = { if (notice === shown) notice = null },
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomClearance))
-        }
         editingMode?.takeIf { if (it == PlaylistEdit.Managers) allowManagers else canManage }?.let { mode ->
             androidx.compose.runtime.key(session, listGuid, mode) {
                 PlaylistEditDialog(mode, playlist.copy(name = displayName), managerIds.orEmpty(), onClose = { editingMode = null }) { name, picked ->
                     when (mode) {
-                        PlaylistEdit.Delete -> onDeletePlaylist()
+                        PlaylistEdit.Delete -> {
+                            onDeletePlaylist()
+                            reads.begin()
+                        }
                         PlaylistEdit.Rename -> {
                             onRenamePlaylist(name)
-                            displayName = app?.networkRepository?.library?.value?.playlists?.find { it.id == playlist.id }?.name ?: name
+                            reads.begin()
+                            if (session?.current() != false) displayName = app?.networkRepository?.library?.value?.playlists?.find { it.id == playlist.id }?.name ?: name
                         }
                         PlaylistEdit.Managers -> {
                             check(session != null && app != null && app.currentMe.value.let { it.isAdmin && !it.isLocalPlayer }) { "账号已变化，请重新打开" }
@@ -2485,7 +2468,7 @@ internal fun PlaylistDetailScreen(
                             val response = session.request("PUT", "/api/lists/$id/managers", JSONObject().put("user_ids", org.json.JSONArray(picked)))
                             managerIds = playlistManagerIds(response) ?: error("服务器未确认歌单管理者")
                             managerLabel = ClientApiService.managersLabelOf(response)
-                            writeScope.launch { refreshPlaylist(); if (session.current()) app.networkRepository.refreshPlaylists() }
+                            pageScope.launch { refreshPlaylist(); if (session.current()) app.networkRepository.refreshPlaylists() }
                         }
                     }
                 }

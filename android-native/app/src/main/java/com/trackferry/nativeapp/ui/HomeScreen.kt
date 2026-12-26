@@ -281,7 +281,7 @@ fun HomeScreen(
     var randomContextBusy by remember { mutableStateOf(false) }
     val sourceCatalog by SourceCatalog.state.collectAsState()
     val uiScope = rememberCoroutineScope()
-    var songTech by remember(track?.id, playback.qualityTier) { mutableStateOf<SongTech?>(null) }
+    var songTech by remember(track?.id, playback.qualityTier, activeOutput.id) { mutableStateOf<SongTech?>(null) }
     var acquireBusy by remember(track?.id) { mutableStateOf(false) }
     var acquireDone by remember(track?.id) { mutableStateOf(false) }
     val isLive = AdminApiHelper.rememberIsLive(app)
@@ -305,13 +305,13 @@ fun HomeScreen(
     }
 
     // 1:1 对齐 web/src/components/Quality.tsx:72-87：切歌或改本机音质时向 /api/tech 读取真实音质、存放来源与上游分类
-    LaunchedEffect(track?.id, playback.qualityTier) {
+    LaunchedEffect(track?.id, playback.qualityTier, activeOutput.id) {
         songTech = null
         val cur = track ?: return@LaunchedEffect
         val liveApp = app ?: return@LaunchedEffect
         if (liveApp.switchingRepository.isSandboxMode()) return@LaunchedEffect
         val isOnline = cur.id.contains(':') || (cur.id.toLongOrNull() == null)
-        val reqKbps = playback.qualityTier.bitrateKbps.takeIf { !isOnline && it > 0 }
+        val reqKbps = playback.qualityTier.bitrateKbps.takeIf { activeOutput.kind == OutputKind.Local && !isOnline && it > 0 }
         var tries = 0
         while (tries < 6) {
             val fetched = liveApp.networkRepository.fetchSongTech(cur, kbps = reqKbps, codec = "aac").getOrNull()
@@ -915,10 +915,18 @@ fun HomeScreen(
                     } else {
                         SourceCatalog.sourceDisplayName(playedFrom, resolvedUpstream, sourceCatalog)
                     }
+                    val remoteSong = if (activeOutput.kind == OutputKind.XiaoAi) app?.networkRepository?.liveState?.collectAsState()?.value?.onDeck(activeOutput.id) else null
+                    val mp3 = remoteSong?.convertedMp3 == true &&
+                        (remoteSong.trackId > 0 && remoteSong.trackId.toString() == track.id ||
+                            remoteSong.onlineKey.isNotBlank() && remoteSong.onlineKey.removePrefix("online:") == track.id.removePrefix("online:"))
                     val qualityText = when {
                         simulation.weakNetworkDowngrade -> "AAC 192k"
                         tech != null && tech.label.isNotBlank() -> {
-                            val base = tech.shortLabel()
+                            val base = when {
+                                tech.from.isNotBlank() -> "转码 ${tech.shortLabel()} · 原 ${tech.from}"
+                                mp3 && tech.tier in listOf("hires", "lossless") -> "转码 MP3 320k · 原 ${tech.label}"
+                                else -> tech.shortLabel()
+                            }
                             val off = if (simulation.offlineCacheHit || track.isOfflineCached) " · 离线" else ""
                             "$base$off"
                         }
@@ -1073,7 +1081,7 @@ fun HomeScreen(
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            TfVectorIcon(
+                            if (acquireBusy) PlaybackSpinner() else TfVectorIcon(
                                 icon = if (acquireDone) TfIcon.Check else TfIcon.Download,
                                 tint = if (acquireDone) palette.ok else palette.ink2,
                                 size = DesignTokens.Layout.chipRadiusDp,

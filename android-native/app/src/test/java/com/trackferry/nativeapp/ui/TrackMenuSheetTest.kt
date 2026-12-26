@@ -68,6 +68,24 @@ class TrackMenuSheetTest {
         assertEquals(listOf("speaker", "local"), sent)
     }
 
+    @Test fun onlineSearchHasImmediatePlayAndArtistSearchWithoutTail() {
+        val track = com.trackferry.nativeapp.data.SandboxRepository().library.value.tracks.first()
+            .copy(artist = "甲 & 乙", sourceKey = "netease")
+        var searched = ""
+        var played = false
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                TrackMenuSheetContent(track, emptyList(), PlaybackSnapshot(), entryMenu = true, searchOnline = true,
+                    onDismiss = {}, onSelectTarget = {}, onPlayNow = { played = true }, onPlayNext = {}, onAddToTail = {},
+                    onAddToPlaylist = {}, onViewAlbum = {}, onViewArtist = {}, onSearchTrack = { searched = it.artist })
+            }
+        }
+        rule.onNodeWithText("放到队尾").assertDoesNotExist()
+        rule.onNodeWithText("现在放").performClick()
+        rule.onNodeWithText("乙").performScrollTo().performClick()
+        rule.runOnIdle { assertTrue(played); assertEquals("乙", searched) }
+    }
+
     @Test
     fun shortScreenScrollsToSearchActionAndClicksIt() {
         val track = Track(

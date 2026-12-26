@@ -16,6 +16,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -848,21 +849,24 @@ fun ChartsScreen(
                                     else -> FontWeight(560)
                                 }
 
+                                val start: () -> Unit = {
+                                    if (isMissing) onSearchTrack?.invoke(searchText)
+                                    else {
+                                        val playable = visibleItems.filterNot { it.state == "missing" || it.track.sourceKey == "missing" }
+                                        val at = playable.indexOfFirst { it === item }
+                                        if (at >= 0) app?.playbackController?.playQueue(playable.map { it.track }, at) ?: onPlayTrack(item.track)
+                                    }
+                                }
+                                val menu: () -> Unit = {
+                                    val song = if (isMissing) item.track.copy(sourceKey = "missing", streamUrl = null) else item.track
+                                    if (actions != null) actions.openEntryMenu(song, start, null, null)
+                                    else if (!isMissing) onEnqueueNext(song)
+                                }
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable(enabled = !isMissing || (onSearchTrack != null && searchText.isNotBlank())) {
-                                                if (isMissing) {
-                                                    onSearchTrack?.invoke(searchText)
-                                                    return@clickable
-                                                }
-                                                val playable = visibleItems.filterNot { it.state == "missing" || it.track.sourceKey == "missing" }.map { it.track }
-                                                val targetIdx = playable.indexOfFirst { it.id == item.track.id }.coerceAtLeast(0)
-                                                if (playable.isNotEmpty()) {
-                                                    app?.playbackController?.playQueue(playable, targetIdx) ?: onPlayTrack(item.track)
-                                                }
-                                            }
+                                            .combinedClickable(onClick = start, onLongClick = menu)
                                             .padding(vertical = DesignTokens.Layout.folderIndentDp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
@@ -956,14 +960,10 @@ fun ChartsScreen(
                                                 .offset(x = DesignTokens.Layout.spaceSmDp)
                                                 .size(DesignTokens.Layout.sheetCloseDp)
                                                 .clip(CircleShape)
-                                                .clickable(enabled = !isMissing) {
-                                                    actions?.openTrackMenu(item.track) ?: onEnqueueNext(item.track)
-                                                },
+                                                .clickable(onClick = menu),
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            if (!isMissing) {
-                                                TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink2, size = DesignTokens.Layout.gutterDp)
-                                            }
+                                            TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink2, size = DesignTokens.Layout.gutterDp)
                                         }
                                     }
                                     if (idx < visibleItems.lastIndex) {

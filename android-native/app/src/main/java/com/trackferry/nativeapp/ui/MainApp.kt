@@ -164,6 +164,7 @@ enum class RootTab(val label: String, val iconPath: String) {
 @Immutable
 data class TrackFerryActions(
     val openTrackMenu: (Track) -> Unit,
+    val openSearchMenu: (Track, Boolean) -> Unit = { track, _ -> openTrackMenu(track) },
     val toggleFavorite: (Track) -> Unit = {},
     val openPlayerPanel: (SheetRoute) -> Unit = {},
     val openEntryMenu: (Track, () -> Unit, String?, (() -> Unit)?) -> Unit = { _, _, _, _ -> },
@@ -462,7 +463,7 @@ fun TrackFerryRoot(
 
         val entryScope = androidx.compose.runtime.key(listSession, activeTab, libraryPage) { rememberCoroutineScope() }
         var acquiringEntry by remember(listSession, activeTab, libraryPage) { mutableStateOf(false) }
-        val entryMenu = (currentSheetRoute as? SheetRoute.TrackMenu)?.takeIf { it.entryStart != null }
+        val entryMenu = (currentSheetRoute as? SheetRoute.TrackMenu)?.takeIf { it.entryStart != null || it.searchOnline != null }
         val favorite = androidx.compose.runtime.key(listSession, activeTab, libraryPage, entryMenu, currentTrack?.id.takeIf { activeTab == RootTab.Home }) {
             rememberFavoriteAction(app, listSession)
         }
@@ -470,6 +471,7 @@ fun TrackFerryRoot(
             TrackFerryActions(
                 toggleFavorite = favorite,
                 openTrackMenu = { t -> openRootSheet(SheetRoute.TrackMenu(t)) },
+                openSearchMenu = { track, online -> openRootSheet(SheetRoute.TrackMenu(track, searchOnline = online)) },
                 openPlayerPanel = { openRootSheet(it) },
                 openEntryMenu = { track, start, listName, remove ->
                     app.haptics.lightTick()
@@ -1071,7 +1073,7 @@ fun TrackFerryRoot(
                     null -> ""
                 }
                 val sheetSubtitle = when (displayRoute) {
-                    is SheetRoute.TrackMenu -> if (displayRoute.entryStart != null) null else listOf(
+                    is SheetRoute.TrackMenu -> if (displayRoute.entryStart != null || displayRoute.searchOnline != null) null else listOf(
                         displayRoute.track.artist,
                         formatTrackDurationText(displayRoute.track.durationMs),
                     ).filter { it.isNotBlank() }.joinToString("　")
@@ -1184,7 +1186,8 @@ fun TrackFerryRoot(
 
                                 is SheetRoute.TrackMenu -> TrackMenuSheetContent(
                                     track = route.track,
-                                    entryMenu = route.entryStart != null,
+                                    entryMenu = route.entryStart != null || route.searchOnline != null,
+                                    searchOnline = route.searchOnline,
                                     targets = outputs,
                                     playback = playback,
                                     liveSnapshot = liveSnapshot,
@@ -1237,7 +1240,7 @@ fun TrackFerryRoot(
                                         }
                                     },
                                     onSearchTrack = { t ->
-                                        pendingSearchQuery = listOf(t.title, t.artist).filter { it.isNotBlank() }.joinToString(" ")
+                                        pendingSearchQuery = if (route.searchOnline == true) t.artist else "${t.title} ${t.artist}".trim()
                                         activeTab = RootTab.Search
                                     },
                                     onViewAlbum = { t ->
@@ -1249,9 +1252,7 @@ fun TrackFerryRoot(
                                     },
                                     onViewArtist = { t ->
                                         val matched = library.artists.firstOrNull { it.name.equals(t.artist, ignoreCase = true) }
-                                            ?: app.networkRepository.findArtistByName(t.artist)
-                                            ?: app.networkRepository.findArtist(t.artistId)
-                                        pendingLibraryRoute = if (matched != null) LibraryRoute.ArtistDetail(matched.id, matched) else LibraryRoute.ArtistsCatalog
+                                        pendingLibraryRoute = LibraryRoute.ArtistDetail(matched?.id ?: "art-${kotlin.math.abs(t.artist.hashCode())}", matched, t.artist)
                                         activeTab = RootTab.Library
                                     },
                                 )

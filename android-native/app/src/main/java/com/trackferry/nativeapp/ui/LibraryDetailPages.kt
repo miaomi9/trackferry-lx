@@ -3532,6 +3532,8 @@ private fun DetailTrackRow(
 ) {
     val palette = LocalPalette.current
     val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp > DesignTokens.Layout.folderWideDp.value
+    val actions = LocalTrackFerryActions.current
+    val menu = { actions?.openEntryMenu?.invoke(track, onClick, null, null) ?: onOpenMenu() }
     val batch = selection?.let { batchRow(it, track) }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -3540,7 +3542,7 @@ private fun DetailTrackRow(
                 .heightIn(min = DesignTokens.Layout.dockHeightDp)
                 .then(batch?.modifier ?: Modifier
                     .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                    .clickable(onClick = onClick))
+                    .combinedClickable(onClick = onClick, onLongClick = menu))
                 .padding(vertical = DesignTokens.Layout.trackCoverRadiusDp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -3651,7 +3653,7 @@ private fun DetailTrackRow(
                     modifier = Modifier
                         .size(DesignTokens.Layout.sheetHandleWidthDp)
                         .clip(CircleShape)
-                        .clickable(onClick = onOpenMenu),
+                        .clickable(onClick = menu),
                     contentAlignment = Alignment.Center,
                 ) {
                     TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = DesignTokens.Layout.gutterDp)

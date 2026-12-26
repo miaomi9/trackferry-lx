@@ -155,6 +155,7 @@ sealed interface SheetRoute {
         val entryStart: (() -> Unit)? = null,
         val fromPlaylistName: String? = null,
         val removeEntry: (() -> Unit)? = null,
+        val searchOnline: Boolean? = null,
     ) : SheetRoute
     class AddToPlaylist(val track: Track) : SheetRoute {
         internal val write = PlaylistWriteState()
@@ -854,6 +855,7 @@ internal fun TrackMenuSheetContent(
     fromPlaylistName: String? = null,
     onRemoveFromPlaylist: (() -> Unit)? = null,
     entryMenu: Boolean = false,
+    searchOnline: Boolean? = null,
     onAcquireEntry: ((Track) -> Unit)? = null,
     onSearchTrack: ((Track) -> Unit)? = null,
     onViewAlbum: (Track) -> Unit,
@@ -866,10 +868,10 @@ internal fun TrackMenuSheetContent(
     var acquireNote by remember(track.id) { mutableStateOf<String?>(null) }
     var acquireBusy by remember(track.id) { mutableStateOf(false) }
     val missing = track.sourceKey == "missing"
-    val isOnlineTrack = !missing && if (entryMenu) track.id.toLongOrNull() == null && track.sourceKey != "library"
-        else track.sourceKey != "library" && track.sourceKey.isNotBlank()
+    val isOnlineTrack = !missing && (searchOnline ?: if (entryMenu) track.id.toLongOrNull() == null && track.sourceKey != "library"
+        else track.sourceKey != "library" && track.sourceKey.isNotBlank())
     val localSong = !missing && !isOnlineTrack
-    val canAcquire = isOnlineTrack || (entryMenu && missing)
+    val canAcquire = isOnlineTrack || (entryMenu && missing && track.title.isNotBlank())
     val session = LocalListSession.current
     val isLive = AdminApiHelper.rememberIsLive(app)
     val listen = LocalListening.current
@@ -882,12 +884,7 @@ internal fun TrackMenuSheetContent(
                 .getOrNull()?.optJSONObject("status")?.optBoolean("ready", false) == true
         }
     }
-    val artists = remember(track.artist) {
-        track.artist.split("/", "、", "&", " feat. ", " ft. ", " Feat. ")
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-    }
+    val artists = remember(track.artist) { artistCredits(track.artist).second }
     val glassHiBg = if (palette.isDark) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.80f)
     val glassHiRim = if (palette.isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.95f)
 
@@ -958,7 +955,7 @@ internal fun TrackMenuSheetContent(
                 TfVectorIcon(icon = TfIcon.Play, tint = palette.inkInv, size = 17.dp)
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "从这首开始",
+                    text = if (searchOnline != null) "现在放" else "从这首开始",
                     color = palette.inkInv,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -994,7 +991,7 @@ internal fun TrackMenuSheetContent(
 
         // 下方列表：「放到队尾」「加入歌单」「看专辑」「看歌手」
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (!missing) TrackMenuActionRow(
+            if (!missing && searchOnline != true) TrackMenuActionRow(
                 icon = TfIcon.Queue,
                 label = "放到队尾",
                 onClick = {
@@ -1077,28 +1074,19 @@ internal fun TrackMenuSheetContent(
                     },
                 )
             }
-            if (!missing && (!entryMenu || localSong) && artists.size > 1) {
+            if (!missing && (!entryMenu || localSong || searchOnline == true)) {
                 artists.forEach { singer ->
                     TrackMenuActionRow(
-                        icon = TfIcon.ChevronRight,
-                        label = "看歌手",
+                        icon = if (searchOnline == true) TfIcon.Search else TfIcon.ChevronRight,
+                        label = if (searchOnline == true) "搜这位歌手" else "看歌手",
                         detail = singer,
                         onClick = {
                             onDismiss()
-                            onViewArtist(track.copy(artist = singer))
+                            val chosen = track.copy(artist = singer)
+                            if (searchOnline == true) onSearchTrack?.invoke(chosen) else onViewArtist(chosen)
                         },
                     )
                 }
-            } else if (!missing && (!entryMenu || localSong) && track.artist.isNotBlank()) {
-                TrackMenuActionRow(
-                    icon = TfIcon.ChevronRight,
-                    label = "看歌手",
-                    detail = track.artist,
-                    onClick = {
-                        onDismiss()
-                        onViewArtist(track)
-                    },
-                )
             }
             if (fromPlaylistName != null && onRemoveFromPlaylist != null) {
                 TrackMenuActionRow(
@@ -1113,7 +1101,7 @@ internal fun TrackMenuSheetContent(
                     },
                 )
             }
-            if (onSearchTrack != null && (isOnlineTrack || track.sourceKey == "missing")) {
+            if (onSearchTrack != null && searchOnline == null && (isOnlineTrack || missing)) {
                 TrackMenuActionRow(
                     icon = TfIcon.Search,
                     label = "去搜一下",

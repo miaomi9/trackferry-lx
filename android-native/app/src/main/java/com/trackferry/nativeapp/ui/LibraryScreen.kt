@@ -22,6 +22,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1822,6 +1823,8 @@ private fun LibraryPagedTrackRow(
     onOpenMenu: () -> Unit,
 ) {
     val palette = LocalPalette.current
+    val actions = LocalTrackFerryActions.current
+    val menu = { actions?.openEntryMenu?.invoke(track, onClick, null, null) ?: onOpenMenu() }
     val batch = selection?.let { batchRow(it, track) }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -1830,7 +1833,7 @@ private fun LibraryPagedTrackRow(
                 .heightIn(min = DesignTokens.Layout.dockHeightDp)
                 .then(batch?.modifier ?: Modifier
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClick = onClick))
+                    .combinedClickable(onClick = onClick, onLongClick = menu))
                 .padding(vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1916,7 +1919,7 @@ private fun LibraryPagedTrackRow(
                     modifier = Modifier
                         .size(DesignTokens.Layout.folderSearchHeightDp)
                         .clip(CircleShape)
-                        .clickable(onClick = onOpenMenu),
+                        .clickable(onClick = menu),
                     contentAlignment = Alignment.Center,
                 ) {
                     TfVectorIcon(icon = TfIcon.MoreDots, tint = palette.ink3, size = 18.dp)

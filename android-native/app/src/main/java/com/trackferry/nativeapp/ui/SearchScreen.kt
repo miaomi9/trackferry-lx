@@ -863,7 +863,7 @@ fun SearchScreen(
                                                 .size(DesignTokens.Layout.sheetHandleWidthDp)
                                                 .clip(CircleShape)
                                                 .clickable {
-                                                    actions?.openTrackMenu(sentTrack) ?: onEnqueueNext(sentTrack)
+                                                    actions?.openSearchMenu(sentTrack, sentTrack.sourceKey != "library") ?: onEnqueueNext(sentTrack)
                                                 },
                                             contentAlignment = Alignment.Center,
                                         ) {
@@ -1480,7 +1480,7 @@ fun SearchScreen(
                                                     .size(36.dp)
                                                     .clip(CircleShape)
                                                     .clickable {
-                                                        actions?.openTrackMenu(track) ?: onEnqueueNext(track)
+                                                        actions?.openSearchMenu(track, scopeTab == 1) ?: onEnqueueNext(track)
                                                     },
                                                 contentAlignment = Alignment.Center,
                                             ) {
